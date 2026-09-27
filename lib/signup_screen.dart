@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'main.dart'; // To access AppColors
+import 'bouncing_button.dart';
 
 class SignupScreen extends StatefulWidget {
   const SignupScreen({super.key});
@@ -124,7 +125,7 @@ class _SignupScreenState extends State<SignupScreen> {
                       child: Row(
                         children: [
                           Expanded(
-                            child: GestureDetector(
+                            child: BouncingButton(
                               onTap: () => setState(() => isStudent = true),
                               child: Container(
                                 padding: const EdgeInsets.symmetric(vertical: 10),
@@ -138,7 +139,7 @@ class _SignupScreenState extends State<SignupScreen> {
                             ),
                           ),
                           Expanded(
-                            child: GestureDetector(
+                            child: BouncingButton(
                               onTap: () => setState(() => isStudent = false),
                               child: Container(
                                 padding: const EdgeInsets.symmetric(vertical: 10),
@@ -229,7 +230,7 @@ class _SignupScreenState extends State<SignupScreen> {
                               },
                             );
                             
-                            if (mounted) {
+                            if (context.mounted) {
                               showDialog(
                                 context: context,
                                 builder: (_) => AlertDialog(
@@ -248,9 +249,13 @@ class _SignupScreenState extends State<SignupScreen> {
                               );
                             }
                           } on AuthException catch (e) {
-                            ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.message)));
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.message)));
+                            }
                           } catch (e) {
-                            ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: ${e.toString()}')));
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: ${e.toString()}')));
+                            }
                           } finally {
                             if (mounted) setState(() => isLoading = false);
                           }

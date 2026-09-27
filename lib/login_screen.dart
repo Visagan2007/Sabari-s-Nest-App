@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'main.dart'; // To access AppColors
 import 'signup_screen.dart';
+import 'bouncing_button.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -54,56 +55,87 @@ class _LoginScreenState extends State<LoginScreen> {
               
               // Role Toggle
               Container(
+                height: 48,
                 padding: const EdgeInsets.all(4),
                 decoration: BoxDecoration(
                   color: AppColors.surfaceContainer,
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: GestureDetector(
-                        onTap: () => setState(() => isResident = true),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(vertical: 12),
-                          decoration: BoxDecoration(
-                            color: isResident ? AppColors.brand700 : Colors.transparent,
-                            borderRadius: BorderRadius.circular(8),
-                            boxShadow: isResident ? [BoxShadow(color: Colors.black.withValues(alpha: 0.1), blurRadius: 4, offset: const Offset(0, 2))] : null,
-                          ),
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Icon(Icons.person, color: isResident ? Colors.white : AppColors.ink700, size: 18),
-                              const SizedBox(width: 8),
-                              Text('Resident Sign In', style: TextStyle(color: isResident ? Colors.white : AppColors.ink700, fontWeight: FontWeight.bold, fontSize: 14)),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                    Expanded(
-                      child: GestureDetector(
-                        onTap: () => setState(() => isResident = false),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(vertical: 12),
-                          decoration: BoxDecoration(
-                            color: !isResident ? AppColors.brand700 : Colors.transparent,
-                            borderRadius: BorderRadius.circular(8),
-                            boxShadow: !isResident ? [BoxShadow(color: Colors.black.withValues(alpha: 0.1), blurRadius: 4, offset: const Offset(0, 2))] : null,
-                          ),
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Icon(Icons.admin_panel_settings, color: !isResident ? Colors.white : AppColors.ink700, size: 18),
-                              const SizedBox(width: 8),
-                              Text('Staff & Warden', style: TextStyle(color: !isResident ? Colors.white : AppColors.ink700, fontWeight: FontWeight.bold, fontSize: 14)),
-                            ],
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final tabWidth = constraints.maxWidth / 2;
+                    return Stack(
+                      children: [
+                        // Sliding active pill
+                        AnimatedPositioned(
+                          duration: const Duration(milliseconds: 250),
+                          curve: Curves.easeOutCubic,
+                          left: isResident ? 0 : tabWidth,
+                          top: 0,
+                          bottom: 0,
+                          width: tabWidth,
+                          child: Container(
+                            decoration: BoxDecoration(
+                              color: AppColors.brand700,
+                              borderRadius: BorderRadius.circular(8),
+                              boxShadow: [
+                                BoxShadow(color: Colors.black.withValues(alpha: 0.1), blurRadius: 4, offset: const Offset(0, 2))
+                              ],
+                            ),
                           ),
                         ),
-                      ),
-                    ),
-                  ],
+                        // Interactive tabs
+                        Row(
+                          children: [
+                            Expanded(
+                              child: BouncingButton(
+                                onTap: () => setState(() => isResident = true),
+                                child: Center(
+                                  child: Row(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      AnimatedSwitcher(
+                                        duration: const Duration(milliseconds: 250),
+                                        child: Icon(Icons.person, key: ValueKey(isResident ? 'res_on' : 'res_off'), color: isResident ? Colors.white : AppColors.ink700, size: 18),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      AnimatedDefaultTextStyle(
+                                        duration: const Duration(milliseconds: 250),
+                                        style: TextStyle(color: isResident ? Colors.white : AppColors.ink700, fontWeight: FontWeight.bold, fontSize: 14, fontFamily: 'Inter'),
+                                        child: const Text('Resident Sign In'),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                            Expanded(
+                              child: BouncingButton(
+                                onTap: () => setState(() => isResident = false),
+                                child: Center(
+                                  child: Row(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      AnimatedSwitcher(
+                                        duration: const Duration(milliseconds: 250),
+                                        child: Icon(Icons.admin_panel_settings, key: ValueKey(!isResident ? 'stf_on' : 'stf_off'), color: !isResident ? Colors.white : AppColors.ink700, size: 18),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      AnimatedDefaultTextStyle(
+                                        duration: const Duration(milliseconds: 250),
+                                        style: TextStyle(color: !isResident ? Colors.white : AppColors.ink700, fontWeight: FontWeight.bold, fontSize: 14, fontFamily: 'Inter'),
+                                        child: const Text('Staff & Warden'),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    );
+                  }
                 ),
               ),
               const SizedBox(height: 32),
@@ -120,7 +152,7 @@ class _LoginScreenState extends State<LoginScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('Email Address', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: AppColors.ink900)),
+                    Text('Email or Phone', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: AppColors.ink900)),
                     const SizedBox(height: 8),
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
@@ -131,7 +163,7 @@ class _LoginScreenState extends State<LoginScreen> {
                       ),
                       child: Row(
                         children: [
-                          Icon(Icons.email_outlined, color: AppColors.ink500),
+                          Icon(Icons.person_outline, color: AppColors.ink500),
                           const SizedBox(width: 12),
                           Expanded(
                             child: TextField(
@@ -140,7 +172,7 @@ class _LoginScreenState extends State<LoginScreen> {
                               style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: AppColors.ink900),
                               decoration: InputDecoration(
                                 border: InputBorder.none,
-                                hintText: 'Enter your email',
+                                hintText: 'Enter your email or 10-digit phone',
                                 hintStyle: TextStyle(color: AppColors.ink300, fontWeight: FontWeight.normal),
                               ),
                             ),
@@ -200,24 +232,53 @@ class _LoginScreenState extends State<LoginScreen> {
                           
                           setState(() => isLoading = true);
                           try {
-                            await _supabase.auth.signInWithPassword(
-                              email: _emailController.text.trim(),
+                            final input = _emailController.text.trim();
+                            final isPhone = RegExp(r'^[0-9]{10}$').hasMatch(input);
+                            
+                            // To bypass Supabase's disabled Phone Auth, we convert phone numbers into dummy emails
+                            final loginEmail = isPhone ? '$input@sabarisnest.admin' : input;
+                            
+                            final authResponse = await _supabase.auth.signInWithPassword(
+                              email: loginEmail,
                               password: _passwordController.text.trim(),
                             );
                             
-                            if (mounted) {
-                              Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const RoleSwitcher()));
+                            final role = authResponse.user?.userMetadata?['role']?.toString().toLowerCase() ?? 'student';
+                            final isUserAdmin = role == 'admin' || role == 'warden' || role == 'staff';
+
+                            if (isResident && isUserAdmin) {
+                              await _supabase.auth.signOut();
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please use the Staff & Warden login tab.')));
+                              }
+                              return;
+                            } else if (!isResident && !isUserAdmin) {
+                              await _supabase.auth.signOut();
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please use the Resident Sign In tab.')));
+                              }
+                              return;
+                            }
+                            
+                            if (context.mounted) {
+                              Navigator.of(context).popUntil((route) => route.isFirst);
                             }
                           } on AuthException catch (e) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(content: Text(e.message)),
-                            );
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(content: Text(e.message)),
+                              );
+                            }
                           } catch (e) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(content: Text('Error: ${e.toString()}')),
-                            );
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(content: Text('Error: ${e.toString()}')),
+                              );
+                            }
                           } finally {
-                            setState(() => isLoading = false);
+                            if (mounted) {
+                              setState(() => isLoading = false);
+                            }
                           }
                         },
                         style: ElevatedButton.styleFrom(

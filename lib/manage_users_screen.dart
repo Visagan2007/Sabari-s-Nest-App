@@ -1,0 +1,180 @@
+import 'package:flutter/material.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+import 'main.dart'; // To access AppColors
+
+class ManageUsersScreen extends StatefulWidget {
+  const ManageUsersScreen({super.key});
+
+  @override
+  State<ManageUsersScreen> createState() => _ManageUsersScreenState();
+}
+
+class _ManageUsersScreenState extends State<ManageUsersScreen> {
+  final _supabase = Supabase.instance.client;
+  List<Map<String, dynamic>> _users = [];
+  bool _isLoading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _fetchUsers();
+  }
+
+  Future<void> _fetchUsers() async {
+    setState(() => _isLoading = true);
+    try {
+      // Assuming you have a 'profiles' table that stores user data.
+      // If not, this might fail and need adjustment depending on your DB schema.
+      final response = await _supabase.from('profiles').select().neq('role', 'admin').neq('role', 'warden');
+      setState(() {
+        _users = List<Map<String, dynamic>>.from(response);
+      });
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error fetching users: $e')));
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
+    }
+  }
+
+  Future<void> _deleteUser(String userId, String userName) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Delete Resident?'),
+        content: Text('Are you sure you want to permanently delete $userName? This action cannot be undone and will remove all their data.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(context, true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.statusDanger,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm != true) return;
+
+    try {
+      // Call the RPC function we created in SQL
+      await _supabase.rpc('delete_user_by_id', params: {'target_user_id': userId});
+      
+      // Broadcast the deletion so the student's app logs them out in real-time
+      final channel = _supabase.channel('admin_actions');
+      await channel.subscribe((status, error) async {
+        if (status == RealtimeSubscribeStatus.subscribed) {
+          await channel.sendBroadcastMessage(
+            event: 'user_deleted',
+            payload: {'user_id': userId},
+          );
+        }
+      });
+      
+      // Remove from local list
+      setState(() {
+        _users.removeWhere((u) => u['id'] == userId);
+      });
+      
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$userName deleted successfully.')));
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error deleting user: $e')));
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: AppColors.surface,
+      appBar: AppBar(
+        backgroundColor: AppColors.surface0,
+        elevation: 1,
+        shadowColor: Colors.black.withValues(alpha: 0.05),
+        title: const Text('Manage Residents', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: AppColors.ink900)),
+        iconTheme: const IconThemeData(color: AppColors.brand700),
+      ),
+      body: _isLoading 
+        ? const Center(child: CircularProgressIndicator(color: AppColors.brand700))
+        : _users.isEmpty
+          ? const Center(child: Text('No residents found.', style: TextStyle(color: AppColors.ink500)))
+          : ListView.builder(
+              padding: const EdgeInsets.all(16),
+              itemCount: _users.length,
+              itemBuilder: (context, index) {
+                final user = _users[index];
+                final name = user['name'] ?? 'Unknown User';
+                final phone = user['phone'] ?? 'No phone';
+                final guardianPhone = user['guardian_phone'] ?? 'No guardian phone';
+                final role = user['role'] ?? 'Resident';
+                final avatarUrl = user['avatar_url'] as String?;
+                
+                return Container(
+                  margin: const EdgeInsets.only(bottom: 12),
+                  decoration: BoxDecoration(
+                    color: AppColors.surface0,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: AppColors.surfaceContainer),
+                    boxShadow: [
+                      BoxShadow(color: Colors.black.withValues(alpha: 0.02), blurRadius: 4, offset: const Offset(0, 2))
+                    ],
+                  ),
+                  child: ListTile(
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                    leading: CircleAvatar(
+                      backgroundColor: AppColors.mint100,
+                      backgroundImage: avatarUrl != null ? NetworkImage(avatarUrl) : null,
+                      child: avatarUrl == null ? Text(name.isNotEmpty ? name[0].toUpperCase() : 'U', style: const TextStyle(color: AppColors.brand700, fontWeight: FontWeight.bold)) : null,
+                    ),
+                    title: Text(name, style: const TextStyle(fontWeight: FontWeight.bold, color: AppColors.ink900)),
+                    subtitle: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const SizedBox(height: 4),
+                        Row(
+                          children: [
+                            const Icon(Icons.phone, size: 12, color: AppColors.ink500),
+                            const SizedBox(width: 4),
+                            Text(phone, style: const TextStyle(fontSize: 12, color: AppColors.ink700)),
+                          ],
+                        ),
+                        const SizedBox(height: 2),
+                        Row(
+                          children: [
+                            const Icon(Icons.family_restroom, size: 12, color: AppColors.ink500),
+                            const SizedBox(width: 4),
+                            Text('Guardian: $guardianPhone', style: const TextStyle(fontSize: 12, color: AppColors.ink700)),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(color: AppColors.surface50, borderRadius: BorderRadius.circular(6)),
+                          child: Text(role.toUpperCase(), style: const TextStyle(fontSize: 10, color: AppColors.ink500, fontWeight: FontWeight.bold)),
+                        ),
+                      ],
+                    ),
+                    trailing: IconButton(
+                      icon: const Icon(Icons.delete_outline, color: AppColors.statusDanger),
+                      tooltip: 'Delete Resident',
+                      onPressed: () => _deleteUser(user['id'], name),
+                    ),
+                  ),
+                );
+              },
+            ),
+    );
+  }
+}

@@ -1,15 +1,25 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/cupertino.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'student_dashboard.dart';
 import 'login_screen.dart';
+import 'manage_users_screen.dart';
+import 'mess_management_screen.dart';
+import 'room_matrix_screen.dart';
+import 'rent_ledger_screen.dart' as rent;
+import 'bouncing_button.dart';
+import 'time_service.dart';
+import 'package:intl/intl.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   
   await Supabase.initialize(
     url: 'https://kkqeociwezdviwulfybo.supabase.co',
-    anonKey: 'sb_publishable_aV_raM1jwTu_fEOtrA1rbw_6Z2f1u0T',
+    publishableKey: 'sb_publishable_aV_raM1jwTu_fEOtrA1rbw_6Z2f1u0T',
   );
+  
+  await TimeService.init();
 
   runApp(const HostelAdminApp());
 }
@@ -34,6 +44,10 @@ class AppColors {
   static const Color statusWarning = Color(0xFFD59B27);
   static const Color warningBg = Color(0xFFFEF7E8);
   
+  static const Color accentYellow = Color(0xFFE5A92A);
+  static const Color statusInfo = Color(0xFF5B8FA8);
+  static const Color secondary = Color(0xFF30685D);
+  
   static const Color ink900 = Color(0xFF202020);
   static const Color ink700 = Color(0xFF3F4542);
   static const Color ink500 = Color(0xFF6E7672);
@@ -53,79 +67,117 @@ class HostelAdminApp extends StatelessWidget {
         fontFamily: 'Inter',
         colorScheme: ColorScheme.fromSeed(
           seedColor: AppColors.brand700,
-          background: AppColors.surface,
           surface: AppColors.surface0,
           primary: AppColors.brand700,
         ),
+        pageTransitionsTheme: PageTransitionsTheme(
+          builders: <TargetPlatform, PageTransitionsBuilder>{
+            TargetPlatform.android: const ZoomPageTransitionsBuilder(),
+            TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
+            TargetPlatform.windows: const ZoomPageTransitionsBuilder(),
+            TargetPlatform.macOS: CupertinoPageTransitionsBuilder(),
+            TargetPlatform.linux: const ZoomPageTransitionsBuilder(),
+          },
+        ),
       ),
-      home: const LoginScreen(),
+      home: const AuthGate(),
       debugShowCheckedModeBanner: false,
     );
   }
 }
 
-class RoleSwitcher extends StatefulWidget {
-  const RoleSwitcher({super.key});
-
-  @override
-  State<RoleSwitcher> createState() => _RoleSwitcherState();
-}
-
-class _RoleSwitcherState extends State<RoleSwitcher> {
-  int _currentIndex = 1; 
-  
-  final List<Widget> _screens = [
-    const AdminDashboardScreen(),
-    const StudentDashboardScreen(),
-  ];
+class AuthGate extends StatelessWidget {
+  const AuthGate({super.key});
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      body: _screens[_currentIndex],
-      bottomNavigationBar: Container(
-        decoration: BoxDecoration(
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.05),
-              blurRadius: 12,
-              offset: const Offset(0, -2),
-            )
-          ],
-        ),
-        child: NavigationBar(
-          backgroundColor: AppColors.surface0, 
-          indicatorColor: AppColors.mint100,
-          selectedIndex: _currentIndex,
-          onDestinationSelected: (index) {
-            setState(() {
-              _currentIndex = index;
-            });
-          },
-          destinations: const [
-            NavigationDestination(
-              icon: Icon(Icons.admin_panel_settings_outlined, color: AppColors.ink500),
-              selectedIcon: Icon(Icons.admin_panel_settings, color: AppColors.brand700),
-              label: 'Admin',
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.school_outlined, color: AppColors.ink500),
-              selectedIcon: Icon(Icons.school, color: AppColors.brand700),
-              label: 'Student',
-            ),
-          ],
-        ),
-      ),
+    return StreamBuilder<AuthState>(
+      stream: Supabase.instance.client.auth.onAuthStateChange,
+      builder: (context, snapshot) {
+        final session = snapshot.data?.session ?? Supabase.instance.client.auth.currentSession;
+        if (session != null) {
+          final role = session.user.userMetadata?['role']?.toString().toLowerCase() ?? 'student';
+          final isAdmin = role == 'admin' || role == 'warden' || role == 'staff';
+          
+          if (isAdmin) {
+            return const AdminDashboardScreen();
+          } else {
+            return const StudentDashboardScreen();
+          }
+        } else {
+          return const LoginScreen();
+        }
+      },
     );
   }
 }
 
 // ADMIN UI (Pastel Greens & Pinks Style)
-class AdminDashboardScreen extends StatelessWidget {
+class AdminDashboardScreen extends StatefulWidget {
   const AdminDashboardScreen({super.key});
 
   @override
+  State<AdminDashboardScreen> createState() => _AdminDashboardScreenState();
+}
+
+class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
+  final _supabase = Supabase.instance.client;
+  int _occupiedBeds = 0;
+  final int _totalBeds = 44;
+  String _adminName = 'Admin';
+
+  @override
+  void initState() {
+    super.initState();
+    _fetchOccupancy();
+    _fetchProfile();
+  }
+
+  Future<void> _fetchProfile() async {
+    final user = _supabase.auth.currentUser;
+    if (user != null) {
+      try {
+        final res = await _supabase.from('profiles').select('name').eq('id', user.id).maybeSingle();
+        if (mounted && res != null && res['name'] != null) {
+          setState(() {
+            _adminName = (res['name'] as String).split(' ')[0];
+          });
+        }
+      } catch (e) {
+        debugPrint('Error fetching profile: $e');
+      }
+    }
+  }
+
+  Future<void> _fetchOccupancy() async {
+    try {
+      final res = await _supabase.from('profiles').select().neq('role', 'admin').neq('role', 'warden').not('room_no', 'is', null);
+      if (mounted) {
+        setState(() {
+          _occupiedBeds = (res as List).length;
+        });
+      }
+    } catch (e) {
+      debugPrint('Error fetching occupancy: $e');
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final int vacantBeds = _totalBeds - _occupiedBeds;
+    
+    final now = TimeService.now();
+    final hour = now.hour;
+    String greeting;
+    if (hour < 12) {
+      greeting = 'Good morning';
+    } else if (hour < 17) {
+      greeting = 'Good afternoon';
+    } else {
+      greeting = 'Good evening';
+    }
+    final formattedDate = DateFormat('EEEE, d MMMM yyyy').format(now);
+
     return Scaffold(
       backgroundColor: AppColors.surface,
       appBar: AppBar(
@@ -150,8 +202,9 @@ class AdminDashboardScreen extends StatelessWidget {
             icon: const Icon(Icons.notifications_outlined, color: AppColors.ink700),
             onPressed: () {},
           ),
+
           Padding(
-            padding: const EdgeInsets.only(right: 16.0, left: 8.0),
+            padding: const EdgeInsets.only(right: 16.0, left: 4.0),
             child: CircleAvatar(
               backgroundColor: AppColors.brand700,
               radius: 16,
@@ -165,14 +218,14 @@ class AdminDashboardScreen extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text(
-              'Good morning, Kavitha!',
-              style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: AppColors.ink900, letterSpacing: -0.5),
+            Text(
+              '$greeting, $_adminName!',
+              style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: AppColors.ink900, letterSpacing: -0.5),
             ),
             const SizedBox(height: 4),
-            const Text(
-              'Thursday, 24 October 2026',
-              style: TextStyle(fontSize: 14, color: AppColors.ink500),
+            Text(
+              formattedDate,
+              style: const TextStyle(fontSize: 14, color: AppColors.ink500),
             ),
             const SizedBox(height: 24),
             
@@ -184,10 +237,18 @@ class AdminDashboardScreen extends StatelessWidget {
               shrinkWrap: true,
               physics: const NeverScrollableScrollPhysics(),
               children: [
-                _buildStatCard(title: 'Occupancy', value: '86/94', subtitle: '8 Vacant', icon: Icons.bed, bgColor: AppColors.mint100, iconColor: AppColors.brand700),
+                _buildStatCard(title: 'Occupancy', value: '$_occupiedBeds/$_totalBeds', subtitle: '$vacantBeds Vacant', icon: Icons.bed, bgColor: AppColors.mint100, iconColor: AppColors.brand700),
                 _buildStatCard(title: 'Collections', value: '₹1.8L', subtitle: '₹32k Pending', icon: Icons.account_balance_wallet, bgColor: AppColors.pink100, iconColor: AppColors.statusDanger),
                 _buildStatCard(title: 'Tickets', value: '7', subtitle: '2 Urgent', icon: Icons.build_circle, bgColor: AppColors.warningBg, iconColor: AppColors.statusWarning),
-                _buildStatCard(title: 'Mess Count', value: '81', subtitle: '22 Opt-outs', icon: Icons.restaurant, bgColor: AppColors.mint100, iconColor: AppColors.brand700),
+              BouncingButton(
+                onTap: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (context) => const MessManagementScreen()),
+                  );
+                },
+                child: _buildStatCard(title: 'Mess Count', value: 'Manage', subtitle: 'View Opt-outs', icon: Icons.restaurant, bgColor: AppColors.mint100, iconColor: AppColors.brand700),
+              ),
               ],
             ),
             const SizedBox(height: 32),
@@ -197,19 +258,26 @@ class AdminDashboardScreen extends StatelessWidget {
               style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: AppColors.ink900),
             ),
             const SizedBox(height: 16),
-            
-            _buildActionTile(title: 'Room & Bed Matrix', subtitle: 'Manage allocations', icon: Icons.grid_view, bgColor: AppColors.mint100, iconColor: AppColors.brand700),
-            _buildActionTile(title: 'Rent Ledger', subtitle: 'Track payments & generate invoices', icon: Icons.receipt_long, bgColor: AppColors.mint100, iconColor: AppColors.brand700),
+            _buildActionTile(
+              title: 'Room & Bed Matrix', 
+              subtitle: 'Manage allocations', 
+              icon: Icons.grid_view, 
+              bgColor: AppColors.mint100, 
+              iconColor: AppColors.brand700, 
+              onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const RoomMatrixScreen())).then((_) => _fetchOccupancy()),
+            ),
+            _buildActionTile(title: 'Manage Residents', subtitle: 'View and delete user accounts', icon: Icons.group, bgColor: AppColors.mint100, iconColor: AppColors.brand700, onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ManageUsersScreen()))),
+            _buildActionTile(
+              title: 'Rent Ledger', 
+              subtitle: 'Track payments & generate invoices', 
+              icon: Icons.receipt_long, 
+              bgColor: AppColors.mint100, 
+              iconColor: AppColors.brand700,
+              onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const rent.RentLedgerScreen())),
+            ),
             _buildActionTile(title: 'Digital Outpasses', subtitle: '3 Pending Approvals', icon: Icons.badge, bgColor: AppColors.pink100, iconColor: AppColors.statusDanger),
           ],
         ),
-      ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: () {},
-        icon: const Icon(Icons.add),
-        label: const Text('New Resident', style: TextStyle(fontWeight: FontWeight.bold)),
-        backgroundColor: AppColors.brand700,
-        foregroundColor: Colors.white,
       ),
     );
   }
@@ -260,8 +328,10 @@ class AdminDashboardScreen extends StatelessWidget {
     );
   }
 
-  Widget _buildActionTile({required String title, required String subtitle, required IconData icon, required Color bgColor, required Color iconColor}) {
-    return Container(
+  Widget _buildActionTile({required String title, required String subtitle, required IconData icon, required Color bgColor, required Color iconColor, VoidCallback? onTap}) {
+    return BouncingButton(
+      onTap: onTap,
+      child: Container(
       margin: const EdgeInsets.only(bottom: 12.0),
       decoration: BoxDecoration(
         color: AppColors.surface0,
@@ -289,6 +359,7 @@ class AdminDashboardScreen extends StatelessWidget {
         subtitle: Text(subtitle, style: const TextStyle(color: AppColors.ink500, fontSize: 13)),
         trailing: const Icon(Icons.arrow_forward_ios_rounded, size: 16, color: AppColors.ink300),
       ),
+    ),
     );
   }
 }
