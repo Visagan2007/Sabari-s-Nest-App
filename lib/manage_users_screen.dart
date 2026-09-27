@@ -71,7 +71,7 @@ class _ManageUsersScreenState extends State<ManageUsersScreen> {
       
       // Broadcast the deletion so the student's app logs them out in real-time
       final channel = _supabase.channel('admin_actions');
-      await channel.subscribe((status, error) async {
+      channel.subscribe((status, error) async {
         if (status == RealtimeSubscribeStatus.subscribed) {
           await channel.sendBroadcastMessage(
             event: 'user_deleted',

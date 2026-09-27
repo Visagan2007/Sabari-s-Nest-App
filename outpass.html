@@ -1,0 +1,395 @@
+<!DOCTYPE html><html lang="en" style=""><head>
+<meta charset="utf-8">
+<meta content="width=device-width, initial-scale=1.0" name="viewport">
+<title>Sabari's Nest - Digital Outpass &amp; QR Gate Pass</title>
+<!-- Material Symbols Font -->
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet">
+<!-- Inter Google Font -->
+<link href="https://fonts.googleapis.com" rel="preconnect">
+<link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Noto+Sans:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet">
+<!-- Tailwind CSS CDN -->
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<!-- Tailwind Theme Configuration -->
+<script id="tailwind-config">
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          "colors": {
+            "brand-700": "#3A655B",
+            "pink-100": "#FCE8E9",
+            "on-secondary-fixed-variant": "#144f45",
+            "on-primary": "#ffffff",
+            "tertiary-fixed-dim": "#f8b6b8",
+            "surface-dim": "#dcd9d9",
+            "inverse-primary": "#a2d0c3",
+            "on-background": "#1b1c1c",
+            "tertiary-fixed": "#ffdada",
+            "status-success": "#3A655B",
+            "brand-600": "#4C786D",
+            "status-danger": "#C76565",
+            "accent-yellow": "#E5A92A",
+            "on-tertiary": "#ffffff",
+            "surface-50": "#F8FAF9",
+            "surface": "#fcf9f8",
+            "secondary-container": "#b4eee0",
+            "on-error": "#ffffff",
+            "on-primary-fixed": "#00201a",
+            "on-error-container": "#93000a",
+            "ink-700": "#3F4542",
+            "primary-fixed-dim": "#a2d0c3",
+            "border-card": "#E6ECE9",
+            "primary-container": "#3a655b",
+            "surface-container-lowest": "#ffffff",
+            "status-warning": "#D59B27",
+            "error": "#ba1a1a",
+            "surface-container-highest": "#e5e2e1",
+            "outline": "#717976",
+            "tertiary": "#67383b",
+            "error-container": "#ffdad6",
+            "on-tertiary-container": "#ffc9cb",
+            "ink-500": "#6E7672",
+            "surface-0": "#FFFFFF",
+            "on-secondary-container": "#376e63",
+            "status-info": "#5B8FA8",
+            "on-secondary": "#ffffff",
+            "primary-fixed": "#beecdf",
+            "background": "#fcf9f8",
+            "on-secondary-fixed": "#00201b",
+            "surface-100": "#F1F5F3",
+            "secondary-fixed": "#b4eee0",
+            "surface-bright": "#fcf9f8",
+            "on-tertiary-fixed-variant": "#68393c",
+            "inverse-surface": "#303030",
+            "on-surface": "#1b1c1c",
+            "mint-100": "#E8F3F0",
+            "ink-900": "#202020",
+            "on-primary-container": "#b2e0d3",
+            "brand-100": "#DDEBE7",
+            "surface-tint": "#3b665c",
+            "surface-container": "#f0eded",
+            "secondary": "#30685d",
+            "inverse-on-surface": "#f3f0ef",
+            "tertiary-container": "#824f51",
+            "on-surface-variant": "#404846",
+            "ink-300": "#B8BFBC",
+            "on-primary-fixed-variant": "#224e45",
+            "primary": "#214d44",
+            "surface-container-high": "#eae7e7",
+            "surface-container-low": "#f6f3f2",
+            "on-tertiary-fixed": "#340f13",
+            "surface-variant": "#e5e2e1",
+            "outline-variant": "#c0c8c5",
+            "secondary-fixed-dim": "#99d2c4",
+            "border-input": "#D8E1DD",
+            "pink-400": "#F5B3B5",
+            "mint-500": "#83BBAE"
+          },
+          "borderRadius": {
+            "DEFAULT": "0.25rem",
+            "lg": "0.5rem",
+            "xl": "0.75rem",
+            "full": "9999px"
+          },
+          "fontFamily": {
+            "sans": ["Inter", "Noto Sans", "sans-serif"]
+          }
+        },
+      },
+    }
+  </script>
+<style>
+    .material-symbols-outlined {
+      font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+      display: inline-block;
+      vertical-align: middle;
+      line-height: 1;
+    }
+    /* Ticket perforation cutout effect */
+    .perforated-edge {
+      position: relative;
+    }
+    .perforated-edge::before, .perforated-edge::after {
+      content: '';
+      position: absolute;
+      top: 50%;
+      width: 20px;
+      height: 20px;
+      background-color: #F8FAF9;
+      border-radius: 50%;
+      transform: translateY(-50%);
+      z-index: 10;
+    }
+    .perforated-edge::before {
+      left: -10px;
+      box-shadow: inset -2px 0 3px rgba(0,0,0,0.04);
+    }
+    .perforated-edge::after {
+      right: -10px;
+      box-shadow: inset 2px 0 3px rgba(0,0,0,0.04);
+    }
+  </style>
+<style>
+    body {
+      min-height: max(884px, 100dvh);
+    }
+  </style>
+  </head>
+<body class="bg-surface-50 text-ink-900 font-sans antialiased min-h-screen flex justify-center selection:bg-brand-100 selection:text-brand-700">
+<!-- Mobile Container Wrapper -->
+<div class="relative w-full max-w-md bg-surface-50 min-h-screen flex flex-col border-x border-border-card shadow-sm">
+<!-- Top App Header -->
+<header class="sticky top-0 z-30 bg-surface-50/95 backdrop-blur-md border-b border-border-card">
+<div class="flex items-center justify-between px-4 pt-3 pb-2">
+<button aria-label="Go Back" class="flex items-center justify-center size-10 rounded-full hover:bg-surface-100 text-ink-900 transition-colors">
+<span class="material-symbols-outlined text-[24px]">arrow_back</span>
+</button>
+<div class="text-center">
+<h1 class="text-base font-bold text-ink-900 leading-tight">Digital Outpass</h1>
+<p class="text-[11px] text-ink-500 font-medium leading-none mt-0.5">Sabari's Nest • Gate Desk</p>
+</div>
+<button aria-label="Notifications" class="flex items-center justify-center size-10 rounded-full hover:bg-surface-100 text-ink-900 transition-colors relative">
+<span class="material-symbols-outlined text-[24px]">notifications</span>
+<span class="absolute top-2.5 right-2.5 size-2 bg-accent-yellow rounded-full ring-2 ring-surface-50"></span>
+</button>
+</div>
+<!-- Segment Navigation Tabs -->
+<div class="px-4 pb-3 pt-1">
+<div class="flex h-10 w-full items-center rounded-xl bg-surface-100 p-1 border border-border-card">
+<button class="flex-1 h-full rounded-lg bg-surface-0 text-brand-700 font-semibold text-xs shadow-sm flex items-center justify-center gap-1.5 transition-all">
+<span class="size-1.5 rounded-full bg-brand-700 animate-pulse"></span>
+<span class="">Active Pass (1)</span>
+</button>
+<button class="flex-1 h-full rounded-lg text-ink-500 hover:text-ink-900 font-medium text-xs flex items-center justify-center transition-all">
+<span class="">New Request</span>
+</button>
+<button class="flex-1 h-full rounded-lg text-ink-500 hover:text-ink-900 font-medium text-xs flex items-center justify-center transition-all">
+<span class="">Past History (4)</span>
+</button>
+</div>
+</div>
+</header>
+<!-- Main Content Area -->
+<main class="flex-1 px-4 py-4 space-y-5 pb-24">
+<!-- HERO: Digital Boarding Pass / Gate Outpass Card -->
+<section class="bg-surface-0 rounded-2xl border border-border-card shadow-sm overflow-hidden">
+<!-- Ticket Header Banner -->
+<div class="bg-gradient-to-r from-brand-700 to-brand-600 px-4 py-3.5 text-on-primary">
+<div class="flex items-center justify-between">
+<div class="flex items-center gap-2">
+<span class="material-symbols-outlined text-mint-100 text-[20px]">badge</span>
+<span class="text-xs font-semibold uppercase tracking-wider text-mint-100">Live Gate Pass</span>
+</div>
+<span class="text-[11px] font-mono bg-white/20 backdrop-blur-sm px-2.5 py-0.5 rounded-full text-white font-semibold">
+              #OUT-8492-BLR
+            </span>
+</div>
+<div class="mt-2 flex items-baseline justify-between">
+<div>
+<h2 class="text-lg font-bold text-white">Weekend Hometown Leave</h2>
+<p class="text-xs text-mint-100/90 font-medium mt-0.5">Hostel Main Gate 1 Biometric Scanner</p>
+</div>
+<span class="px-2.5 py-1 rounded-full text-[11px] font-bold bg-mint-100 text-brand-700 flex items-center gap-1 shadow-sm shrink-0">
+<span class="size-1.5 rounded-full bg-brand-700 animate-ping"></span>
+              APPROVED
+            </span>
+</div>
+</div>
+<!-- Resident Profile Banner Strip -->
+<div class="bg-surface-100/80 px-4 py-2.5 border-b border-border-card flex items-center justify-between text-xs">
+<div class="flex items-center gap-2">
+<div class="size-7 rounded-full bg-brand-100 text-brand-700 font-bold flex items-center justify-center text-xs">
+              AS
+            </div>
+<div>
+<p class="font-bold text-ink-900 leading-tight">Ananya Sharma</p>
+<p class="text-[11px] text-ink-500 font-normal">Room 204 • Bed A (Block Jasmine)</p>
+</div>
+</div>
+<span class="text-[11px] font-medium text-brand-700 bg-brand-100 px-2 py-0.5 rounded">Resident</span>
+</div>
+<!-- QR Code Body -->
+<div class="p-5 flex flex-col items-center justify-center bg-surface-0">
+
+<!-- Expiration countdown timer chip -->
+<div class="mt-3 flex items-center gap-1.5 text-xs text-status-warning bg-amber-50 px-3 py-1.5 rounded-full border border-amber-200">
+<span class="material-symbols-outlined text-amber-600 text-[16px]">schedule</span>
+<span class="font-semibold text-amber-900">Valid till: 27 Oct, 9:30 PM</span>
+<span class="text-amber-700 text-[11px]">• 3h 45m left</span>
+</div>
+</div>
+<!-- Ticket Perforation Divider Line -->
+<div class="perforated-edge relative border-t-2 border-dashed border-border-card my-1 mx-2"></div>
+<!-- Journey & Destination Specifications -->
+<div class="p-4 bg-surface-0 space-y-3">
+<div class="grid grid-cols-2 gap-3 text-xs">
+<div class="bg-surface-50 p-2.5 rounded-xl border border-border-card">
+<span class="text-ink-500 font-medium block text-[11px] mb-0.5">Destination</span>
+<span class="font-bold text-ink-900 flex items-center gap-1">
+<span class="material-symbols-outlined text-brand-700 text-[14px]">location_on</span>
+                Coimbatore (Home)
+              </span>
+</div>
+<div class="bg-surface-50 p-2.5 rounded-xl border border-border-card">
+<span class="text-ink-500 font-medium block text-[11px] mb-0.5">Purpose</span>
+<span class="font-bold text-ink-900 flex items-center gap-1">
+<span class="material-symbols-outlined text-accent-yellow text-[14px]">celebration</span>
+                Diwali Family Trip
+              </span>
+</div>
+</div>
+<!-- Schedule Times -->
+<div class="grid grid-cols-2 gap-3 text-xs">
+<div class="bg-surface-50 p-2.5 rounded-xl border border-border-card">
+<span class="text-ink-500 font-medium block text-[11px] mb-0.5">Out Time</span>
+<span class="font-semibold text-ink-900">Fri, 25 Oct • 5:00 PM</span>
+</div>
+<div class="bg-pink-100/50 p-2.5 rounded-xl border border-pink-400/40">
+<span class="text-tertiary font-semibold block text-[11px] mb-0.5">Return By (Curfew)</span>
+<span class="font-bold text-tertiary">Sun, 27 Oct • 8:30 PM</span>
+</div>
+</div>
+<!-- Verification Checkpoints Box -->
+<div class="bg-mint-100/60 rounded-xl p-3 border border-mint-500/30 space-y-2">
+<div class="flex items-start gap-2">
+<span class="material-symbols-outlined text-brand-700 text-[18px] shrink-0 mt-0.5" style="font-variation-settings: 'FILL' 1;">check_circle</span>
+<div class="text-[12px] text-ink-700">
+<span class="font-bold text-brand-700">Parent Consent:</span> Verified via SMS &amp; IVR Automated Call (+91 98401 23456)
+              </div>
+</div>
+<div class="flex items-start gap-2">
+<span class="material-symbols-outlined text-brand-700 text-[18px] shrink-0 mt-0.5" style="font-variation-settings: 'FILL' 1;">check_circle</span>
+<div class="text-[12px] text-ink-700">
+<span class="font-bold text-brand-700">Warden Approval:</span> Digitally approved by Warden Kavitha R. (Sign #W-419)
+              </div>
+</div>
+</div>
+<!-- Action Buttons -->
+<div class="pt-2 space-y-2">
+<button class="w-full bg-brand-700 hover:bg-brand-600 text-white font-bold py-3 px-4 rounded-xl flex items-center justify-center gap-2 shadow-sm transition-colors text-sm">
+<span class="material-symbols-outlined text-[20px]">qr_code_scanner</span>
+<span class="">Present at Gate Scanner</span>
+</button>
+<div class="grid grid-cols-2 gap-2">
+<button class="w-full bg-surface-50 hover:bg-surface-100 text-ink-700 border border-border-card font-semibold py-2 px-3 rounded-lg flex items-center justify-center gap-1.5 text-xs transition-colors">
+<span class="material-symbols-outlined text-[16px]">download</span>
+<span class="">Download Pass</span>
+</button>
+<button class="w-full bg-surface-50 hover:bg-surface-100 text-ink-700 border border-border-card font-semibold py-2 px-3 rounded-lg flex items-center justify-center gap-1.5 text-xs transition-colors">
+<span class="material-symbols-outlined text-[16px]">share</span>
+<span class="">Share WhatsApp</span>
+</button>
+</div>
+</div>
+</div>
+</section>
+<!-- SECTION 2: Apply for New Outpass Interactive Card -->
+
+<!-- SECTION 3: Recent Outpass History & Gate Log -->
+<section class="space-y-3">
+<div class="flex items-center justify-between">
+<h3 class="text-xs font-bold uppercase tracking-wider text-ink-500">Recent Gate History</h3>
+<a class="text-xs font-semibold text-brand-700 hover:underline" href="#">View All (4)</a>
+</div>
+<!-- Past Item 1 -->
+<div class="bg-surface-0 border border-border-card rounded-xl p-3.5 shadow-sm space-y-2">
+<div class="flex items-center justify-between">
+<div class="flex items-center gap-2">
+<span class="size-2 rounded-full bg-brand-700"></span>
+<p class="text-xs font-bold text-ink-900">Late Curfew • Office Hackathon</p>
+</div>
+<span class="text-[10px] font-bold text-brand-700 bg-mint-100 px-2 py-0.5 rounded-full">
+              Checked In (On Time)
+            </span>
+</div>
+<div class="flex items-center justify-between text-[11px] text-ink-500">
+<span class="">Date: 18 Oct 2024</span>
+<span class="">Return Scanned: 11:15 PM</span>
+</div>
+<div class="text-[11px] text-ink-700 pt-1 border-t border-border-card flex items-center justify-between">
+<span class="">Verified: Biometric Gate 1</span>
+<span class="font-mono text-[10px] text-ink-500">Token: #OUT-8120</span>
+</div>
+</div>
+<!-- Past Item 2 -->
+<div class="bg-surface-0 border border-border-card rounded-xl p-3.5 shadow-sm space-y-2">
+<div class="flex items-center justify-between">
+<div class="flex items-center gap-2">
+<span class="size-2 rounded-full bg-ink-500"></span>
+<p class="text-xs font-bold text-ink-900">Night Out • Sister's Residence (Velachery)</p>
+</div>
+<span class="text-[10px] font-bold text-ink-700 bg-surface-100 px-2 py-0.5 rounded-full">
+              Completed
+            </span>
+</div>
+<div class="flex items-center justify-between text-[11px] text-ink-500">
+<span class="">05 Oct - 06 Oct 2024</span>
+<span class="">Approved by Warden Kavitha</span>
+</div>
+</div>
+</section>
+<!-- SECTION 4: Emergency & Warden Contact Footer Banner -->
+<section class="bg-gradient-to-r from-pink-100 to-surface-0 rounded-2xl border border-pink-400/40 p-3.5 flex items-center justify-between">
+<div class="flex items-center gap-2.5">
+<div class="size-9 rounded-full bg-pink-400/30 text-tertiary flex items-center justify-center shrink-0">
+<span class="material-symbols-outlined text-[20px]">phone_in_talk</span>
+</div>
+<div>
+<p class="text-xs font-bold text-ink-900 leading-tight">Delayed or Transit Emergency?</p>
+<p class="text-[11px] text-ink-700 mt-0.5">Warden Desk 24/7: +91 94440 98765</p>
+</div>
+</div>
+<a class="bg-tertiary hover:bg-tertiary-container text-white px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1 transition-colors shrink-0 shadow-sm" href="tel:+919444098765">
+<span class="">Call</span>
+<span class="material-symbols-outlined text-[14px]">call</span>
+</a>
+</section>
+</main>
+<!-- Fixed Shared Component: BottomNavBar (Preserved from Shared Library) -->
+<div class="sticky bottom-0 z-40 bg-[#f9fafa] border-t border-[#ebefee]">
+<div class="flex gap-2 bg-[#f9fafa] px-4 pb-3 pt-2">
+<a class="just flex flex-1 flex-col items-center justify-end gap-1 text-[#667f79]" href="#">
+<div class="text-[#667f79] flex h-8 items-center justify-center" data-icon="House" data-size="24px" data-weight="regular">
+<svg fill="currentColor" height="24px" viewBox="0 0 256 256" width="24px" xmlns="http://www.w3.org/2000/svg">
+<path d="M218.83,103.77l-80-75.48a1.14,1.14,0,0,1-.11-.11,16,16,0,0,0-21.53,0l-.11.11L37.17,103.77A16,16,0,0,0,32,115.55V208a16,16,0,0,0,16,16H96a16,16,0,0,0,16-16V160h32v48a16,16,0,0,0,16,16h48a16,16,0,0,0,16-16V115.55A16,16,0,0,0,218.83,103.77ZM208,208H160V160a16,16,0,0,0-16-16H112a16,16,0,0,0-16,16v48H48V115.55l.11-.1L128,40l79.9,75.43.11.1Z"></path>
+</svg>
+</div>
+<p class="text-[#667f79] text-xs font-medium leading-normal tracking-[0.015em]">Home</p>
+</a>
+<a class="just flex flex-1 flex-col items-center justify-end gap-1 rounded-full text-[#121716]" href="#">
+<div class="text-[#121716] flex h-8 items-center justify-center" data-icon="QrCode" data-size="24px" data-weight="fill">
+<svg fill="currentColor" height="24px" viewBox="0 0 256 256" width="24px" xmlns="http://www.w3.org/2000/svg">
+<rect height="80" rx="16" width="80" x="40" y="40"></rect>
+<rect height="80" rx="16" width="80" x="40" y="136"></rect>
+<rect height="80" rx="16" width="80" x="136" y="40"></rect>
+<path d="M144,184a8,8,0,0,0,8-8V144a8,8,0,0,0-16,0v32A8,8,0,0,0,144,184Z"></path>
+<path d="M208,152H184v-8a8,8,0,0,0-16,0v56H144a8,8,0,0,0,0,16h32a8,8,0,0,0,8-8V168h24a8,8,0,0,0,0-16Z"></path>
+<path d="M208,184a8,8,0,0,0-8,8v16a8,8,0,0,0,16,0V192A8,8,0,0,0,208,184Z"></path>
+</svg>
+</div>
+<p class="text-[#121716] text-xs font-medium leading-normal tracking-[0.015em]">Outpass</p>
+</a>
+<a class="just flex flex-1 flex-col items-center justify-end gap-1 text-[#667f79]" href="#">
+<div class="text-[#667f79] flex h-8 items-center justify-center" data-icon="ArrowsLeftRight" data-size="24px" data-weight="regular">
+<svg fill="currentColor" height="24px" viewBox="0 0 256 256" width="24px" xmlns="http://www.w3.org/2000/svg">
+<path d="M213.66,181.66l-32,32a8,8,0,0,1-11.32-11.32L188.69,184H48a8,8,0,0,1,0-16H188.69l-18.35-18.34a8,8,0,0,1,11.32-11.32l32,32A8,8,0,0,1,213.66,181.66Zm-139.32-64a8,8,0,0,0,11.32-11.32L67.31,88H208a8,8,0,0,0,0-16H67.31L85.66,53.66A8,8,0,0,0,74.34,42.34l-32,32a8,8,0,0,0,0,11.32Z"></path>
+</svg>
+</div>
+<p class="text-[#667f79] text-xs font-medium leading-normal tracking-[0.015em]">Mess Menu</p>
+</a>
+<a class="just flex flex-1 flex-col items-center justify-end gap-1 text-[#667f79]" href="#">
+<div class="text-[#667f79] flex h-8 items-center justify-center" data-icon="User" data-size="24px" data-weight="regular">
+<svg fill="currentColor" height="24px" viewBox="0 0 256 256" width="24px" xmlns="http://www.w3.org/2000/svg">
+<path d="M230.92,212c-15.23-26.33-38.7-45.21-66.09-54.16a72,72,0,1,0-73.66,0C63.78,166.78,40.31,185.66,25.08,212a8,8,0,1,0,13.85,8c18.84-32.56,52.14-52,89.07-52s70.23,19.44,89.07,52a8,8,0,1,0,13.85-8ZM72,96a56,56,0,1,1,56,56A56.06,56.06,0,0,1,72,96Z"></path>
+</svg>
+</div>
+<p class="text-[#667f79] text-xs font-medium leading-normal tracking-[0.015em]">Profile</p>
+</a>
+</div>
+</div>
+</div>
+
+
+</body></html>

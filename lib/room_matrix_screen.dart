@@ -14,6 +14,7 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
   final _supabase = Supabase.instance.client;
   bool _isLoading = true;
   List<Map<String, dynamic>> _residents = [];
+  final Map<String, Map<String, dynamic>> _occupantsByBed = {};
 
   // Base Template
   final List<Map<String, dynamic>> _floorsTemplate = [
@@ -47,9 +48,13 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
     setState(() => _isLoading = true);
     try {
       final res = await _supabase.from('profiles').select().neq('role', 'admin').neq('role', 'warden');
-      setState(() {
         _residents = List<Map<String, dynamic>>.from(res);
-      });
+        _occupantsByBed.clear();
+        for (var r in _residents) {
+          if (r['room_no'] != null && r['bed_no'] != null) {
+            _occupantsByBed['${r['room_no']}_${r['bed_no']}'] = r;
+          }
+        }
     } catch (e) {
       debugPrint('Error fetching residents: $e');
     }
@@ -58,11 +63,7 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
 
   // Helper to get occupant of a specific room and bed
   Map<String, dynamic>? _getOccupant(String roomNo, String bedNo) {
-    try {
-      return _residents.firstWhere((r) => r['room_no'] == roomNo && r['bed_no'] == bedNo);
-    } catch (_) {
-      return null;
-    }
+    return _occupantsByBed['${roomNo}_$bedNo'];
   }
 
   Future<void> _assignResident(String roomNo, String bedNo) async {

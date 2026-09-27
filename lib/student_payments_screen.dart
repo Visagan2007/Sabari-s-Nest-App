@@ -16,6 +16,7 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
   final _supabase = Supabase.instance.client;
   bool _isLoading = true;
   List<Map<String, dynamic>> _invoices = [];
+  Map<String, dynamic>? _profile;
   
   int _totalDue = 0;
   bool _showBankDetails = false;
@@ -38,9 +39,12 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
             .eq('resident_id', user.id)
             .order('created_at', ascending: false);
             
+        final profileRes = await _supabase.from('profiles').select().eq('id', user.id).maybeSingle();
+            
         if (mounted) {
           setState(() {
             _invoices = List<Map<String, dynamic>>.from(res);
+            _profile = profileRes;
             _totalDue = 0;
             for (var inv in _invoices) {
               if (inv['status'] != 'paid') {
@@ -66,12 +70,6 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: AppColors.surface50,
-      appBar: AppBar(
-        backgroundColor: AppColors.surface0,
-        title: const Text('Payments', style: TextStyle(color: AppColors.ink900, fontWeight: FontWeight.bold, fontSize: 18)),
-        iconTheme: const IconThemeData(color: AppColors.ink900),
-        elevation: 1,
-      ),
       body: _isLoading 
         ? const Center(child: CircularProgressIndicator(color: AppColors.brand700))
         : SingleChildScrollView(
@@ -121,36 +119,27 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
                 width: 44,
                 height: 44,
                 decoration: const BoxDecoration(
-                  color: AppColors.mint100,
+                  color: Colors.white,
                   shape: BoxShape.circle,
+                  image: DecorationImage(image: AssetImage('assets/images/logo.png'), fit: BoxFit.cover),
                 ),
-                child: const Icon(Icons.person, color: AppColors.brand700),
               ),
               const SizedBox(width: 12),
               Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Row(
-                    children: [
-                      const Text('Resident', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: AppColors.ink900)),
-                      const SizedBox(width: 8),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                        decoration: BoxDecoration(color: AppColors.mint100, borderRadius: BorderRadius.circular(12)),
-                        child: const Text('Active', style: TextStyle(color: AppColors.brand700, fontSize: 11, fontWeight: FontWeight.bold)),
-                      )
-                    ],
-                  ),
-                  const Text('Security Deposit Locked', style: TextStyle(color: AppColors.ink500, fontSize: 12)),
+                  const Text("Sabari's Nest", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: AppColors.ink900)),
+                  const SizedBox(height: 4),
+                  Text((_profile?['deposit_paid'] == true) ? 'Security Deposit Locked' : 'Security Deposit Unpaid', style: TextStyle(color: (_profile?['deposit_paid'] == true) ? AppColors.ink500 : AppColors.statusDanger, fontSize: 12)),
                 ],
               ),
             ],
           ),
           Column(
             crossAxisAlignment: CrossAxisAlignment.end,
-            children: const [
-              Text('DEPOSIT HELD', style: TextStyle(color: AppColors.ink500, fontSize: 10, fontWeight: FontWeight.bold)),
-              Text('₹10,000', style: TextStyle(color: AppColors.brand700, fontSize: 16, fontWeight: FontWeight.bold)),
+            children: [
+              Text((_profile?['deposit_paid'] == true) ? 'DEPOSIT HELD' : 'DEPOSIT PENDING', style: TextStyle(color: (_profile?['deposit_paid'] == true) ? AppColors.ink500 : AppColors.statusDanger, fontSize: 10, fontWeight: FontWeight.bold)),
+              Text('₹${_profile?['security_deposit'] ?? 10000}', style: TextStyle(color: (_profile?['deposit_paid'] == true) ? AppColors.brand700 : AppColors.statusDanger, fontSize: 16, fontWeight: FontWeight.bold)),
             ],
           )
         ],

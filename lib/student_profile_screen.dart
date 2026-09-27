@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:image_picker/image_picker.dart';
+import 'dart:ui' as ui;
+import 'dart:typed_data';
+import 'package:crop_image/crop_image.dart';
 import 'main.dart'; // To access AppColors
 import 'bouncing_button.dart';
 
@@ -48,25 +51,65 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
     if (user == null) return;
 
     final picker = ImagePicker();
-    final image = await picker.pickImage(source: ImageSource.gallery, imageQuality: 50, maxWidth: 400);
+    final image = await picker.pickImage(source: ImageSource.gallery);
     if (image == null) return;
+
+    final bytes = await image.readAsBytes();
+
+    // Show cropper dialog
+    if (!mounted) return;
+    final controller = CropController(aspectRatio: 1.0);
+    final Uint8List? croppedBytes = await showDialog<Uint8List>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppColors.surface,
+        title: const Text('Crop Profile Picture'),
+        content: SizedBox(
+          width: 400,
+          height: 400,
+          child: CropImage(
+            controller: controller,
+            image: Image.memory(bytes),
+            paddingSize: 25.0,
+            alwaysMove: true,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, null),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: AppColors.brand700, foregroundColor: Colors.white),
+            onPressed: () async {
+              final bitmap = await controller.croppedBitmap();
+              final data = await bitmap.toByteData(format: ui.ImageByteFormat.png);
+              if (!ctx.mounted) return;
+              Navigator.pop(ctx, data!.buffer.asUint8List());
+            },
+            child: const Text('Crop & Upload'),
+          ),
+        ],
+      ),
+    );
+
+    if (croppedBytes == null) return;
 
     setState(() => _isUploadingAvatar = true);
     try {
-      final bytes = await image.readAsBytes();
-      final fileExt = image.path.split('.').last;
-      final fileName = '${user.id}_avatar.${fileExt.isEmpty ? 'jpg' : fileExt}';
+      final fileName = '${user.id}_avatar.png';
       final filePath = fileName;
 
       // Upload to storage
       await _supabase.storage.from('avatars').uploadBinary(
         filePath,
-        bytes,
-        fileOptions: const FileOptions(upsert: true),
+        croppedBytes,
+        fileOptions: const FileOptions(upsert: true, contentType: 'image/png'),
       );
 
-      // Get public URL
-      final avatarUrl = _supabase.storage.from('avatars').getPublicUrl(filePath);
+      // Get public URL (add timestamp to bust cache)
+      final avatarUrl = '${_supabase.storage.from('avatars').getPublicUrl(filePath)}?t=${DateTime.now().millisecondsSinceEpoch}';
 
       // Update profile
       await _supabase.from('profiles').update({'avatar_url': avatarUrl}).eq('id', user.id);
@@ -85,6 +128,96 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
       if (mounted) {
         setState(() => _isUploadingAvatar = false);
       }
+    }
+  }
+
+  void _showProfilePicOptions() {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: AppColors.surface,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (context) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (_profile?['avatar_url'] != null)
+              ListTile(
+                leading: const Icon(Icons.fullscreen, color: AppColors.brand700),
+                title: const Text('View Photo'),
+                onTap: () {
+                  Navigator.pop(context);
+                  _viewPhotoFullscreen();
+                },
+              ),
+            ListTile(
+              leading: const Icon(Icons.photo_camera, color: AppColors.brand700),
+              title: const Text('Change Photo'),
+              onTap: () {
+                Navigator.pop(context);
+                _pickAndUploadAvatar();
+              },
+            ),
+            if (_profile?['avatar_url'] != null)
+              ListTile(
+                leading: const Icon(Icons.delete, color: AppColors.statusDanger),
+                title: const Text('Remove Photo', style: TextStyle(color: AppColors.statusDanger)),
+                onTap: () {
+                  Navigator.pop(context);
+                  _removeAvatar();
+                },
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _viewPhotoFullscreen() {
+    if (_profile?['avatar_url'] == null) return;
+    showDialog(
+      context: context,
+      builder: (_) => Dialog(
+        backgroundColor: Colors.transparent,
+        insetPadding: EdgeInsets.zero,
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            InteractiveViewer(
+              child: Image.network(
+                _profile!['avatar_url'], 
+                fit: BoxFit.contain, 
+                width: double.infinity, 
+                height: double.infinity
+              ),
+            ),
+            Positioned(
+              top: 40,
+              right: 20,
+              child: IconButton(
+                icon: const Icon(Icons.close, color: Colors.white, size: 30),
+                onPressed: () => Navigator.pop(context),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _removeAvatar() async {
+    final user = _supabase.auth.currentUser;
+    if (user == null) return;
+    
+    setState(() => _isUploadingAvatar = true);
+    try {
+      await _supabase.from('profiles').update({'avatar_url': null}).eq('id', user.id);
+      await _fetchProfile();
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Profile photo removed')));
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e')));
+    } finally {
+      if (mounted) setState(() => _isUploadingAvatar = false);
     }
   }
 
@@ -146,7 +279,7 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       BouncingButton(
-                        onTap: _isUploadingAvatar ? null : _pickAndUploadAvatar,
+                        onTap: _isUploadingAvatar ? null : _showProfilePicOptions,
                         child: Stack(
                           alignment: Alignment.center,
                           children: [
@@ -163,14 +296,22 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                             ),
                             if (_isUploadingAvatar)
                               const CircularProgressIndicator(color: AppColors.brand700, strokeWidth: 3)
-                            else if (_profile?['avatar_url'] == null)
+                            else
                               Positioned(
                                 bottom: 0,
                                 right: 0,
                                 child: Container(
                                   padding: const EdgeInsets.all(4),
-                                  decoration: const BoxDecoration(color: AppColors.brand700, shape: BoxShape.circle),
-                                  child: const Icon(Icons.camera_alt, size: 12, color: Colors.white),
+                                  decoration: BoxDecoration(
+                                    color: _profile?['avatar_url'] == null ? AppColors.brand700 : AppColors.surface0, 
+                                    shape: BoxShape.circle,
+                                    border: _profile?['avatar_url'] == null ? null : Border.all(color: AppColors.surfaceContainer, width: 1.5),
+                                  ),
+                                  child: Icon(
+                                    _profile?['avatar_url'] == null ? Icons.camera_alt : Icons.edit, 
+                                    size: 14, 
+                                    color: _profile?['avatar_url'] == null ? Colors.white : AppColors.ink500
+                                  ),
                                 ),
                               ),
                           ],
@@ -352,8 +493,8 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        const Text('Security Deposit Held', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500, color: AppColors.ink700)),
-                        const Text('₹10,000', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: AppColors.brand700)),
+                        Text((_profile?['deposit_paid'] == true) ? 'Security Deposit Held' : 'Security Deposit Pending', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500, color: (_profile?['deposit_paid'] == true) ? AppColors.ink700 : AppColors.statusDanger)),
+                        Text('₹${_profile?['security_deposit'] ?? 10000}', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: (_profile?['deposit_paid'] == true) ? AppColors.brand700 : AppColors.statusDanger)),
                       ],
                     ),
                   ),

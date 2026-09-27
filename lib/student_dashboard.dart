@@ -9,7 +9,6 @@ import 'student_complaints_screen.dart';
 import 'student_outpass_screen.dart';
 import 'bouncing_button.dart';
 import 'time_service.dart';
-import 'package:intl/intl.dart';
 import 'dart:async';
 
 class StudentDashboardScreen extends StatefulWidget {
@@ -31,7 +30,6 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
   String? _rentStatus;
   
   int _currentIndex = 0;
-  StreamSubscription? _rentSubscription;
   RealtimeChannel? _adminChannel;
 
   @override
@@ -142,21 +140,46 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
         currentBody = _buildHomeBody();
     }
 
+    String pageTitle;
+    IconData pageIcon;
+    switch (_currentIndex) {
+      case 1:
+        pageTitle = 'My Room';
+        pageIcon = Icons.hotel;
+        break;
+      case 2:
+        pageTitle = 'Payment';
+        pageIcon = Icons.account_balance_wallet;
+        break;
+      case 3:
+        pageTitle = 'Complaints';
+        pageIcon = Icons.support_agent;
+        break;
+      case 4:
+        pageTitle = 'Outpass';
+        pageIcon = Icons.qr_code_scanner;
+        break;
+      case 0:
+      default:
+        pageTitle = 'Home';
+        pageIcon = Icons.home;
+    }
+
     return Scaffold(
       backgroundColor: AppColors.surface,
-      appBar: _currentIndex == 0 ? AppBar(
+      appBar: AppBar(
         backgroundColor: AppColors.surface0,
         elevation: 1,
         shadowColor: Colors.black.withValues(alpha: 0.2),
         title: Row(
           children: [
-            const Icon(Icons.home, color: AppColors.brand700),
+            Icon(pageIcon, color: AppColors.brand700),
             const SizedBox(width: 8),
             Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const Text("Sabari's Nest", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: AppColors.brand700)),
-                const Text("Home", style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: AppColors.ink900)),
+                Text(pageTitle, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: AppColors.ink900)),
               ],
             ),
           ],
@@ -188,7 +211,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
             ),
           )
         ],
-      ) : null, // Hide AppBar on other tabs since they might have their own
+      ),
       body: currentBody,
       bottomNavigationBar: Container(
         decoration: BoxDecoration(

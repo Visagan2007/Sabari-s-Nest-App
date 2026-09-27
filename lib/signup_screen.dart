@@ -68,14 +68,9 @@ class _SignupScreenState extends State<SignupScreen> {
                 ),
                 child: Row(
                   children: [
-                    Container(
-                      width: 48,
-                      height: 48,
-                      decoration: BoxDecoration(
-                        color: AppColors.brand100,
-                        shape: BoxShape.circle,
-                      ),
-                      child: const Icon(Icons.nest_cam_wired_stand, color: AppColors.brand700),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(24),
+                      child: Image.asset('assets/images/logo.png', width: 48, height: 48, fit: BoxFit.cover),
                     ),
                     const SizedBox(width: 16),
                     Expanded(

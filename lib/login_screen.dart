@@ -44,9 +44,12 @@ class _LoginScreenState extends State<LoginScreen> {
               Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  const Icon(Icons.apartment, color: AppColors.brand700, size: 28),
-                  const SizedBox(width: 8),
-                  Text("Sabari's Nest", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 22, color: AppColors.brand700)),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: Image.asset('assets/images/logo.png', height: 48, width: 48, fit: BoxFit.cover),
+                  ),
+                  const SizedBox(width: 12),
+                  const Text("Sabari's Nest", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 22, color: AppColors.brand700)),
                 ],
               ),
               const SizedBox(height: 4),

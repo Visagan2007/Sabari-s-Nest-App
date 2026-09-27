@@ -53,11 +53,6 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: AppColors.surface,
-      appBar: AppBar(
-        backgroundColor: AppColors.surface0,
-        title: const Text('My Room', style: TextStyle(color: AppColors.ink900, fontWeight: FontWeight.bold, fontSize: 18)),
-        elevation: 1,
-      ),
       body: _isLoading 
         ? const Center(child: CircularProgressIndicator(color: AppColors.brand700))
         : _roomNo == null 

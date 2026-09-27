@@ -17,7 +17,7 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
   bool _isLoading = true;
   
   List<Map<String, dynamic>> _residents = [];
-  Map<String, Map<String, dynamic>> _currentMonthInvoices = {};
+  final Map<String, Map<String, dynamic>> _currentMonthInvoices = {};
   late String _currentMonthStr;
   
   @override
@@ -65,7 +65,7 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
 
   Future<void> _broadcastRentUpdate() async {
     final channel = _supabase.channel('admin_actions');
-    await channel.subscribe((status, error) async {
+    channel.subscribe((status, error) async {
       if (status == RealtimeSubscribeStatus.subscribed) {
         await channel.sendBroadcastMessage(
           event: 'rent_updated',
@@ -93,43 +93,80 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
     }
   }
 
-  Future<void> _editInvoiceAmount(String recordId, String name, int currentAmount) async {
-    final amountController = TextEditingController(text: currentAmount.toString());
+  Future<void> _editFinances(String residentId, String name, String recordId, int currentRent, int currentDeposit, bool currentDepositPaid) async {
+    final rentController = TextEditingController(text: currentRent.toString());
+    final depositController = TextEditingController(text: currentDeposit.toString());
+    bool isDepositPaid = currentDepositPaid;
 
     final bool? confirm = await showDialog<bool>(
       context: context,
       builder: (context) {
-        return AlertDialog(
-          title: Text('Edit Amount for $name'),
-          content: TextField(
-            controller: amountController,
-            keyboardType: TextInputType.number,
-            decoration: const InputDecoration(labelText: 'New Amount Due (₹)', border: OutlineInputBorder()),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-            ElevatedButton(
-              onPressed: () => Navigator.pop(context, true),
-              style: ElevatedButton.styleFrom(backgroundColor: AppColors.brand700, foregroundColor: Colors.white),
-              child: const Text('Save'),
-            ),
-          ],
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            return AlertDialog(
+              title: Text('Edit Finances for $name'),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextField(
+                    controller: rentController,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(labelText: 'Monthly Rent (₹)', border: OutlineInputBorder()),
+                  ),
+                  const SizedBox(height: 16),
+                  TextField(
+                    controller: depositController,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(labelText: 'Security Deposit (₹)', border: OutlineInputBorder()),
+                  ),
+                  const SizedBox(height: 8),
+                  SwitchListTile(
+                    title: const Text('Deposit Paid?', style: TextStyle(fontSize: 14)),
+                    contentPadding: EdgeInsets.zero,
+                    value: isDepositPaid,
+                    activeThumbColor: AppColors.brand700,
+                    onChanged: (val) {
+                      setDialogState(() {
+                        isDepositPaid = val;
+                      });
+                    },
+                  ),
+                ],
+              ),
+              actions: [
+                TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+                ElevatedButton(
+                  onPressed: () => Navigator.pop(context, true),
+                  style: ElevatedButton.styleFrom(backgroundColor: AppColors.brand700, foregroundColor: Colors.white),
+                  child: const Text('Save'),
+                ),
+              ],
+            );
+          }
         );
       }
     );
 
     if (confirm == true) {
-      final newAmount = int.tryParse(amountController.text);
-      if (newAmount != null && newAmount != currentAmount) {
+      final newRent = int.tryParse(rentController.text);
+      final newDeposit = int.tryParse(depositController.text);
+      
+      if (newRent != null && newDeposit != null) {
         setState(() => _isLoading = true);
         try {
-          await _supabase.from('rent_ledger').update({
-            'amount_due': newAmount
-          }).eq('id', recordId);
+          if (newRent != currentRent) {
+            await _supabase.from('rent_ledger').update({'amount_due': newRent}).eq('id', recordId);
+          }
+          if (newDeposit != currentDeposit || isDepositPaid != currentDepositPaid) {
+            await _supabase.from('profiles').update({
+              'security_deposit': newDeposit,
+              'deposit_paid': isDepositPaid,
+            }).eq('id', residentId);
+          }
           await _fetchData();
           await _broadcastRentUpdate();
           if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Updated rent for $name!')));
+            ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Updated finances for $name!')));
           }
         } catch (e) {
           if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e')));
@@ -411,7 +448,17 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
               children: [
                 Text(name, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: AppColors.ink900)),
                 const SizedBox(height: 2),
-                Text('Bed $bedNo', style: const TextStyle(color: AppColors.ink500, fontSize: 12)),
+                Row(
+                  children: [
+                    Text('Bed $bedNo', style: const TextStyle(color: AppColors.ink500, fontSize: 12)),
+                    const SizedBox(width: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      decoration: BoxDecoration(color: (resident['deposit_paid'] == true) ? AppColors.mint100 : AppColors.pink100, borderRadius: BorderRadius.circular(4)),
+                      child: Text('Dep: ₹${resident['security_deposit'] ?? 10000} ${(resident['deposit_paid'] == true) ? '(Paid)' : '(Unpaid)'}', style: TextStyle(color: (resident['deposit_paid'] == true) ? AppColors.brand700 : AppColors.statusDanger, fontSize: 10, fontWeight: FontWeight.bold)),
+                    ),
+                  ],
+                ),
               ],
             ),
           ),
@@ -438,7 +485,7 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
                     Text('₹$amount', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: AppColors.ink900)),
                     const SizedBox(width: 4),
                     InkWell(
-                      onTap: () => _editInvoiceAmount(invoice['id'], name, amount),
+                      onTap: () => _editFinances(residentId, name, invoice['id'], amount, resident['security_deposit'] ?? 10000, resident['deposit_paid'] ?? false),
                       borderRadius: BorderRadius.circular(12),
                       child: const Padding(
                         padding: EdgeInsets.all(4.0),

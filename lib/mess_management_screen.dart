@@ -58,10 +58,13 @@ class _MessManagementScreenState extends State<MessManagementScreen> {
       setState(() => _isLoading = true);
     }
     try {
-      // Get total residents
       final profilesRes = await _supabase.from('profiles').select('id, name, role, avatar_url');
       final residents = profilesRes.where((p) => p['role'] == 'student' || p['role'] == 'professional').toList();
       _totalResidents = residents.length;
+      
+      final Map<String, dynamic> residentsById = {
+        for (var p in residents) p['id'] as String: p
+      };
 
       // Get opt-ins for selected date
       final dateStr = DateFormat('yyyy-MM-dd').format(_selectedDate);
@@ -88,7 +91,7 @@ class _MessManagementScreenState extends State<MessManagementScreen> {
         
         if (!userMeals.containsKey(rId)) {
           userMeals[rId] = [];
-          final userProfile = residents.firstWhere((p) => p['id'] == rId, orElse: () => {'name': 'Unknown Resident'});
+          final userProfile = residentsById[rId] ?? {'name': 'Unknown Resident'};
           userNames[rId] = userProfile['name'];
           userAvatars[rId] = userProfile['avatar_url'] as String?;
         }

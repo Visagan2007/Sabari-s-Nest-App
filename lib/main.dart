@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+
 import 'student_dashboard.dart';
 import 'login_screen.dart';
 import 'manage_users_screen.dart';
@@ -9,16 +10,17 @@ import 'room_matrix_screen.dart';
 import 'rent_ledger_screen.dart' as rent;
 import 'bouncing_button.dart';
 import 'time_service.dart';
+
 import 'package:intl/intl.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  
+
   await Supabase.initialize(
     url: 'https://kkqeociwezdviwulfybo.supabase.co',
     publishableKey: 'sb_publishable_aV_raM1jwTu_fEOtrA1rbw_6Z2f1u0T',
   );
-  
+
   await TimeService.init();
 
   runApp(const HostelAdminApp());
@@ -31,23 +33,26 @@ class AppColors {
   static const Color surfaceContainer = Color(0xFFF0EDED);
   static const Color surface50 = Color(0xFFF8FAF9);
   static const Color surface100 = Color(0xFFF1F5F3);
-  
+
   static const Color brand700 = Color(0xFF3A655B);
   static const Color brand600 = Color(0xFF4C786D);
   static const Color brand100 = Color(0xFFDDEBE7);
-  
+
   static const Color mint500 = Color(0xFF83BBAE);
   static const Color mint100 = Color(0xFFE8F3F0);
-  
+
+  static const Color pink400 = Color(0xFFF5B3B5);
   static const Color pink100 = Color(0xFFFCE8E9);
   static const Color statusDanger = Color(0xFFC76565);
   static const Color statusWarning = Color(0xFFD59B27);
   static const Color warningBg = Color(0xFFFEF7E8);
-  
+
   static const Color accentYellow = Color(0xFFE5A92A);
   static const Color statusInfo = Color(0xFF5B8FA8);
   static const Color secondary = Color(0xFF30685D);
-  
+  static const Color tertiary = Color(0xFF67383B);
+  static const Color borderCard = Color(0xFFE6ECE9);
+
   static const Color ink900 = Color(0xFF202020);
   static const Color ink700 = Color(0xFF3F4542);
   static const Color ink500 = Color(0xFF6E7672);
@@ -94,11 +99,16 @@ class AuthGate extends StatelessWidget {
     return StreamBuilder<AuthState>(
       stream: Supabase.instance.client.auth.onAuthStateChange,
       builder: (context, snapshot) {
-        final session = snapshot.data?.session ?? Supabase.instance.client.auth.currentSession;
+        final session =
+            snapshot.data?.session ??
+            Supabase.instance.client.auth.currentSession;
         if (session != null) {
-          final role = session.user.userMetadata?['role']?.toString().toLowerCase() ?? 'student';
-          final isAdmin = role == 'admin' || role == 'warden' || role == 'staff';
-          
+          final role =
+              session.user.userMetadata?['role']?.toString().toLowerCase() ??
+              'student';
+          final isAdmin =
+              role == 'admin' || role == 'warden' || role == 'staff';
+
           if (isAdmin) {
             return const AdminDashboardScreen();
           } else {
@@ -126,18 +136,47 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   final int _totalBeds = 44;
   String _adminName = 'Admin';
 
+  RealtimeChannel? _adminChannel;
+
   @override
   void initState() {
     super.initState();
     _fetchOccupancy();
     _fetchProfile();
+    _fetchCollections();
+    _setupAdminChannel();
+  }
+
+  void _setupAdminChannel() {
+    _adminChannel = _supabase.channel('admin_actions');
+    _adminChannel!
+        .onBroadcast(
+          event: 'rent_updated',
+          callback: (payload) {
+            // Whenever rent is updated anywhere, refresh the dashboard stats!
+            _fetchCollections();
+          },
+        )
+        .subscribe();
+  }
+
+  @override
+  void dispose() {
+    if (_adminChannel != null) {
+      _supabase.removeChannel(_adminChannel!);
+    }
+    super.dispose();
   }
 
   Future<void> _fetchProfile() async {
     final user = _supabase.auth.currentUser;
     if (user != null) {
       try {
-        final res = await _supabase.from('profiles').select('name').eq('id', user.id).maybeSingle();
+        final res = await _supabase
+            .from('profiles')
+            .select('name')
+            .eq('id', user.id)
+            .maybeSingle();
         if (mounted && res != null && res['name'] != null) {
           setState(() {
             _adminName = (res['name'] as String).split(' ')[0];
@@ -151,7 +190,12 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
 
   Future<void> _fetchOccupancy() async {
     try {
-      final res = await _supabase.from('profiles').select().neq('role', 'admin').neq('role', 'warden').not('room_no', 'is', null);
+      final res = await _supabase
+          .from('profiles')
+          .select()
+          .neq('role', 'admin')
+          .neq('role', 'warden')
+          .not('room_no', 'is', null);
       if (mounted) {
         setState(() {
           _occupiedBeds = (res as List).length;
@@ -162,10 +206,54 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     }
   }
 
+  int _collectedAmount = 0;
+  int _pendingAmount = 0;
+
+  Future<void> _fetchCollections() async {
+    try {
+      final currentMonthStr = DateFormat('MMMM yyyy').format(TimeService.now());
+      final res = await _supabase
+          .from('rent_ledger')
+          .select()
+          .eq('month_year', currentMonthStr);
+
+      int collected = 0;
+      int pending = 0;
+      for (var invoice in res as List) {
+        final amountDue = invoice['amount_due'] as int? ?? 0;
+        final status = invoice['status'] as String? ?? '';
+
+        if (status == 'paid') {
+          collected += amountDue;
+        } else {
+          pending += amountDue;
+        }
+      }
+
+      if (mounted) {
+        setState(() {
+          _collectedAmount = collected;
+          _pendingAmount = pending;
+        });
+      }
+    } catch (e) {
+      debugPrint('Error fetching collections: $e');
+    }
+  }
+
+  String _formatAmount(int amount) {
+    if (amount >= 100000) {
+      return '₹${(amount / 100000).toStringAsFixed(1)}L'.replaceAll('.0L', 'L');
+    } else if (amount >= 1000) {
+      return '₹${(amount / 1000).toStringAsFixed(1)}k'.replaceAll('.0k', 'k');
+    }
+    return '₹$amount';
+  }
+
   @override
   Widget build(BuildContext context) {
     final int vacantBeds = _totalBeds - _occupiedBeds;
-    
+
     final now = TimeService.now();
     final hour = now.hour;
     String greeting;
@@ -191,15 +279,28 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
             Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text("Sabari's Nest", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: AppColors.ink900)),
-                Text("Block A • Admin", style: TextStyle(fontSize: 12, color: AppColors.ink500)),
+                const Text(
+                  "Sabari's Nest",
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 16,
+                    color: AppColors.ink900,
+                  ),
+                ),
+                Text(
+                  "Block A • Admin",
+                  style: TextStyle(fontSize: 12, color: AppColors.ink500),
+                ),
               ],
             ),
           ],
         ),
         actions: [
           IconButton(
-            icon: const Icon(Icons.notifications_outlined, color: AppColors.ink700),
+            icon: const Icon(
+              Icons.notifications_outlined,
+              color: AppColors.ink700,
+            ),
             onPressed: () {},
           ),
 
@@ -210,7 +311,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
               radius: 16,
               child: const Icon(Icons.person, color: Colors.white, size: 20),
             ),
-          )
+          ),
         ],
       ),
       body: SingleChildScrollView(
@@ -220,7 +321,12 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
           children: [
             Text(
               '$greeting, $_adminName!',
-              style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: AppColors.ink900, letterSpacing: -0.5),
+              style: const TextStyle(
+                fontSize: 24,
+                fontWeight: FontWeight.bold,
+                color: AppColors.ink900,
+                letterSpacing: -0.5,
+              ),
             ),
             const SizedBox(height: 4),
             Text(
@@ -228,61 +334,127 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
               style: const TextStyle(fontSize: 14, color: AppColors.ink500),
             ),
             const SizedBox(height: 24),
-            
+
             // Stats Grid
             GridView.count(
               crossAxisCount: 2,
               crossAxisSpacing: 16.0,
               mainAxisSpacing: 16.0,
+              childAspectRatio: 1.0,
               shrinkWrap: true,
               physics: const NeverScrollableScrollPhysics(),
               children: [
-                _buildStatCard(title: 'Occupancy', value: '$_occupiedBeds/$_totalBeds', subtitle: '$vacantBeds Vacant', icon: Icons.bed, bgColor: AppColors.mint100, iconColor: AppColors.brand700),
-                _buildStatCard(title: 'Collections', value: '₹1.8L', subtitle: '₹32k Pending', icon: Icons.account_balance_wallet, bgColor: AppColors.pink100, iconColor: AppColors.statusDanger),
-                _buildStatCard(title: 'Tickets', value: '7', subtitle: '2 Urgent', icon: Icons.build_circle, bgColor: AppColors.warningBg, iconColor: AppColors.statusWarning),
-              BouncingButton(
-                onTap: () {
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(builder: (context) => const MessManagementScreen()),
-                  );
-                },
-                child: _buildStatCard(title: 'Mess Count', value: 'Manage', subtitle: 'View Opt-outs', icon: Icons.restaurant, bgColor: AppColors.mint100, iconColor: AppColors.brand700),
-              ),
+                _buildStatCard(
+                  title: 'Occupancy',
+                  value: '$_occupiedBeds/$_totalBeds',
+                  subtitle: '$vacantBeds Vacant',
+                  icon: Icons.bed,
+                  bgColor: AppColors.mint100,
+                  iconColor: AppColors.brand700,
+                ),
+                _buildStatCard(
+                  title: 'Collections',
+                  value: _formatAmount(_collectedAmount),
+                  subtitle: '${_formatAmount(_pendingAmount)} Pending',
+                  icon: Icons.account_balance_wallet,
+                  bgColor: AppColors.pink100,
+                  iconColor: AppColors.statusDanger,
+                ),
+                _buildStatCard(
+                  title: 'Outpasses',
+                  value: '3',
+                  subtitle: 'Pending',
+                  icon: Icons.badge,
+                  bgColor: AppColors.pink100,
+                  iconColor: AppColors.statusDanger,
+                ),
+                BouncingButton(
+                  onTap: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (context) => const MessManagementScreen(),
+                      ),
+                    );
+                  },
+                  child: _buildStatCard(
+                    title: 'Mess Count',
+                    value: 'Manage',
+                    subtitle: 'View Opt-outs',
+                    icon: Icons.restaurant,
+                    bgColor: AppColors.mint100,
+                    iconColor: AppColors.brand700,
+                  ),
+                ),
               ],
             ),
             const SizedBox(height: 32),
-            
+
             const Text(
               'Operations',
-              style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: AppColors.ink900),
+              style: TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.bold,
+                color: AppColors.ink900,
+              ),
             ),
             const SizedBox(height: 16),
             _buildActionTile(
-              title: 'Room & Bed Matrix', 
-              subtitle: 'Manage allocations', 
-              icon: Icons.grid_view, 
-              bgColor: AppColors.mint100, 
-              iconColor: AppColors.brand700, 
-              onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const RoomMatrixScreen())).then((_) => _fetchOccupancy()),
-            ),
-            _buildActionTile(title: 'Manage Residents', subtitle: 'View and delete user accounts', icon: Icons.group, bgColor: AppColors.mint100, iconColor: AppColors.brand700, onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ManageUsersScreen()))),
-            _buildActionTile(
-              title: 'Rent Ledger', 
-              subtitle: 'Track payments & generate invoices', 
-              icon: Icons.receipt_long, 
-              bgColor: AppColors.mint100, 
+              title: 'Room & Bed Matrix',
+              subtitle: 'Manage allocations',
+              icon: Icons.grid_view,
+              bgColor: AppColors.mint100,
               iconColor: AppColors.brand700,
-              onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const rent.RentLedgerScreen())),
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const RoomMatrixScreen()),
+              ).then((_) => _fetchOccupancy()),
             ),
-            _buildActionTile(title: 'Digital Outpasses', subtitle: '3 Pending Approvals', icon: Icons.badge, bgColor: AppColors.pink100, iconColor: AppColors.statusDanger),
+            _buildActionTile(
+              title: 'Manage Residents',
+              subtitle: 'View and delete user accounts',
+              icon: Icons.group,
+              bgColor: AppColors.mint100,
+              iconColor: AppColors.brand700,
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const ManageUsersScreen()),
+              ),
+            ),
+            _buildActionTile(
+              title: 'Rent Ledger',
+              subtitle: 'Track payments & generate invoices',
+              icon: Icons.receipt_long,
+              bgColor: AppColors.mint100,
+              iconColor: AppColors.brand700,
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => const rent.RentLedgerScreen(),
+                ),
+              ).then((_) => _fetchCollections()),
+            ),
+            _buildActionTile(
+              title: 'Tickets',
+              subtitle: '7 Tickets (2 Urgent)',
+              icon: Icons.build_circle,
+              bgColor: AppColors.warningBg,
+              iconColor: AppColors.statusWarning,
+            ),
           ],
         ),
       ),
     );
   }
 
-  Widget _buildStatCard({required String title, required String value, required String subtitle, required IconData icon, required Color bgColor, required Color iconColor}) {
+  Widget _buildStatCard({
+    required String title,
+    required String value,
+    required String subtitle,
+    required IconData icon,
+    required Color bgColor,
+    required Color iconColor,
+  }) {
     return Container(
       decoration: BoxDecoration(
         color: AppColors.surface0,
@@ -293,8 +465,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
             color: Colors.black.withValues(alpha: 0.02),
             blurRadius: 8,
             offset: const Offset(0, 2),
-          )
-        ]
+          ),
+        ],
       ),
       padding: const EdgeInsets.all(16.0),
       child: Column(
@@ -317,10 +489,32 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(value, style: const TextStyle(fontSize: 26, fontWeight: FontWeight.bold, color: AppColors.ink900)),
-              Text(title, style: const TextStyle(fontSize: 12, color: AppColors.ink500, fontWeight: FontWeight.w600, letterSpacing: 0.5)),
+              Text(
+                value,
+                style: const TextStyle(
+                  fontSize: 26,
+                  fontWeight: FontWeight.bold,
+                  color: AppColors.ink900,
+                ),
+              ),
+              Text(
+                title,
+                style: const TextStyle(
+                  fontSize: 12,
+                  color: AppColors.ink500,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 0.5,
+                ),
+              ),
               const SizedBox(height: 4),
-              Text(subtitle, style: TextStyle(fontSize: 12, color: iconColor, fontWeight: FontWeight.w600)),
+              Text(
+                subtitle,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: iconColor,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
             ],
           ),
         ],
@@ -328,38 +522,62 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     );
   }
 
-  Widget _buildActionTile({required String title, required String subtitle, required IconData icon, required Color bgColor, required Color iconColor, VoidCallback? onTap}) {
+  Widget _buildActionTile({
+    required String title,
+    required String subtitle,
+    required IconData icon,
+    required Color bgColor,
+    required Color iconColor,
+    VoidCallback? onTap,
+  }) {
     return BouncingButton(
       onTap: onTap,
       child: Container(
-      margin: const EdgeInsets.only(bottom: 12.0),
-      decoration: BoxDecoration(
-        color: AppColors.surface0,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: AppColors.surfaceContainer),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.02),
-            blurRadius: 8,
-            offset: const Offset(0, 2),
-          )
-        ]
-      ),
-      child: ListTile(
-        contentPadding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 8.0),
-        leading: Container(
-          padding: const EdgeInsets.all(10),
-          decoration: BoxDecoration(
-            color: bgColor,
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: Icon(icon, color: iconColor),
+        margin: const EdgeInsets.only(bottom: 12.0),
+        decoration: BoxDecoration(
+          color: AppColors.surface0,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: AppColors.surfaceContainer),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.02),
+              blurRadius: 8,
+              offset: const Offset(0, 2),
+            ),
+          ],
         ),
-        title: Text(title, style: const TextStyle(fontWeight: FontWeight.bold, color: AppColors.ink900, fontSize: 16)),
-        subtitle: Text(subtitle, style: const TextStyle(color: AppColors.ink500, fontSize: 13)),
-        trailing: const Icon(Icons.arrow_forward_ios_rounded, size: 16, color: AppColors.ink300),
+        child: ListTile(
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 16.0,
+            vertical: 8.0,
+          ),
+          leading: Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: bgColor,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Icon(icon, color: iconColor),
+          ),
+          title: Text(
+            title,
+            style: const TextStyle(
+              fontWeight: FontWeight.bold,
+              color: AppColors.ink900,
+              fontSize: 16,
+            ),
+          ),
+          subtitle: Text(
+            subtitle,
+            style: const TextStyle(color: AppColors.ink500, fontSize: 13),
+          ),
+          trailing: const Icon(
+            Icons.arrow_forward_ios_rounded,
+            size: 16,
+            color: AppColors.ink300,
+          ),
+        ),
       ),
-    ),
     );
   }
 }
