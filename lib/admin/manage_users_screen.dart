@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
-import 'main.dart'; // To access AppColors
+import '../main.dart'; // To access AppColors
 
 class ManageUsersScreen extends StatefulWidget {
   const ManageUsersScreen({super.key});
@@ -44,12 +44,12 @@ class _ManageUsersScreenState extends State<ManageUsersScreen> {
     final confirm = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Delete Resident?'),
+        title: Text('Delete Resident?'),
         content: Text('Are you sure you want to permanently delete $userName? This action cannot be undone and will remove all their data.'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
+            child: Text('Cancel'),
           ),
           ElevatedButton(
             onPressed: () => Navigator.pop(context, true),
@@ -57,7 +57,7 @@ class _ManageUsersScreenState extends State<ManageUsersScreen> {
               backgroundColor: AppColors.statusDanger,
               foregroundColor: Colors.white,
             ),
-            child: const Text('Delete'),
+            child: Text('Delete'),
           ),
         ],
       ),
@@ -70,13 +70,16 @@ class _ManageUsersScreenState extends State<ManageUsersScreen> {
       await _supabase.rpc('delete_user_by_id', params: {'target_user_id': userId});
       
       // Broadcast the deletion so the student's app logs them out in real-time
-      final channel = _supabase.channel('admin_actions');
+      // Bug 2 Fix: Use a one-shot channel and properly remove it after broadcast
+      final channel = _supabase.channel('admin_actions_delete_${DateTime.now().millisecondsSinceEpoch}');
       channel.subscribe((status, error) async {
         if (status == RealtimeSubscribeStatus.subscribed) {
           await channel.sendBroadcastMessage(
             event: 'user_deleted',
             payload: {'user_id': userId},
           );
+          // Clean up: remove the channel from Supabase client registry
+          await _supabase.removeChannel(channel);
         }
       });
       
@@ -98,18 +101,18 @@ class _ManageUsersScreenState extends State<ManageUsersScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: AppColors.surface,
+      backgroundColor: ThemeColors.surface,
       appBar: AppBar(
-        backgroundColor: AppColors.surface0,
+        backgroundColor: ThemeColors.surface0,
         elevation: 1,
         shadowColor: Colors.black.withValues(alpha: 0.05),
-        title: const Text('Manage Residents', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: AppColors.ink900)),
-        iconTheme: const IconThemeData(color: AppColors.brand700),
+        title: Text('Manage Residents', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: ThemeColors.ink900)),
+        iconTheme: IconThemeData(color: ThemeColors.brand700),
       ),
       body: _isLoading 
-        ? const Center(child: CircularProgressIndicator(color: AppColors.brand700))
+        ? Center(child: CircularProgressIndicator(color: ThemeColors.brand700))
         : _users.isEmpty
-          ? const Center(child: Text('No residents found.', style: TextStyle(color: AppColors.ink500)))
+          ? Center(child: Text('No residents found.', style: TextStyle(color: ThemeColors.ink500)))
           : ListView.builder(
               padding: const EdgeInsets.all(16),
               itemCount: _users.length,
@@ -124,50 +127,50 @@ class _ManageUsersScreenState extends State<ManageUsersScreen> {
                 return Container(
                   margin: const EdgeInsets.only(bottom: 12),
                   decoration: BoxDecoration(
-                    color: AppColors.surface0,
+                    color: ThemeColors.cardColor,
                     borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: AppColors.surfaceContainer),
+                    border: Border.all(color: ThemeColors.isDark ? const Color(0xFF26322D) : ThemeColors.surfaceContainer),
                     boxShadow: [
                       BoxShadow(color: Colors.black.withValues(alpha: 0.02), blurRadius: 4, offset: const Offset(0, 2))
                     ],
                   ),
                   child: ListTile(
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                    contentPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                     leading: CircleAvatar(
-                      backgroundColor: AppColors.mint100,
+                      backgroundColor: ThemeColors.mint100,
                       backgroundImage: avatarUrl != null ? NetworkImage(avatarUrl) : null,
-                      child: avatarUrl == null ? Text(name.isNotEmpty ? name[0].toUpperCase() : 'U', style: const TextStyle(color: AppColors.brand700, fontWeight: FontWeight.bold)) : null,
+                      child: avatarUrl == null ? Text(name.isNotEmpty ? name[0].toUpperCase() : 'U', style: TextStyle(color: ThemeColors.brand700, fontWeight: FontWeight.bold)) : null,
                     ),
-                    title: Text(name, style: const TextStyle(fontWeight: FontWeight.bold, color: AppColors.ink900)),
+                    title: Text(name, style: TextStyle(fontWeight: FontWeight.bold, color: ThemeColors.ink900)),
                     subtitle: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         const SizedBox(height: 4),
                         Row(
                           children: [
-                            const Icon(Icons.phone, size: 12, color: AppColors.ink500),
+                            Icon(Icons.phone, size: 12, color: ThemeColors.ink500),
                             const SizedBox(width: 4),
-                            Text(phone, style: const TextStyle(fontSize: 12, color: AppColors.ink700)),
+                            Text(phone, style: TextStyle(fontSize: 12, color: ThemeColors.ink700)),
                           ],
                         ),
                         const SizedBox(height: 2),
                         Row(
                           children: [
-                            const Icon(Icons.family_restroom, size: 12, color: AppColors.ink500),
+                            Icon(Icons.family_restroom, size: 12, color: ThemeColors.ink500),
                             const SizedBox(width: 4),
-                            Text('Guardian: $guardianPhone', style: const TextStyle(fontSize: 12, color: AppColors.ink700)),
+                            Text('Guardian: $guardianPhone', style: TextStyle(fontSize: 12, color: ThemeColors.ink700)),
                           ],
                         ),
                         const SizedBox(height: 6),
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                          decoration: BoxDecoration(color: AppColors.surface50, borderRadius: BorderRadius.circular(6)),
-                          child: Text(role.toUpperCase(), style: const TextStyle(fontSize: 10, color: AppColors.ink500, fontWeight: FontWeight.bold)),
+                          decoration: BoxDecoration(color: ThemeColors.surface50, borderRadius: BorderRadius.circular(6)),
+                          child: Text(role.toUpperCase(), style: TextStyle(fontSize: 10, color: ThemeColors.ink500, fontWeight: FontWeight.bold)),
                         ),
                       ],
                     ),
                     trailing: IconButton(
-                      icon: const Icon(Icons.delete_outline, color: AppColors.statusDanger),
+                      icon: Icon(Icons.delete_outline, color: ThemeColors.statusDanger),
                       tooltip: 'Delete Resident',
                       onPressed: () => _deleteUser(user['id'], name),
                     ),

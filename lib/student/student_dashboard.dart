@@ -1,15 +1,17 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
-import 'main.dart'; // To access AppColors
+import 'dart:ui'; // To access ImageFilter for frosted glass
+import '../main.dart'; // To access AppColors
 import 'student_profile_screen.dart';
-import 'mess_menu_card.dart'; // Ensure correct import
+import '../features/mess_menu_card.dart'; // Ensure correct import
 import 'student_payments_screen.dart';
 import 'student_room_screen.dart';
-import 'student_complaints_screen.dart';
-import 'student_outpass_screen.dart';
-import 'bouncing_button.dart';
-import 'time_service.dart';
+import 'student_tickets_screen.dart';
+import '../features/student_outpass_screen.dart';
+import '../shared/bouncing_button.dart';
+import '../shared/time_service.dart';
 import 'dart:async';
+import '../shared/frosted_glass_card.dart';
 
 class StudentDashboardScreen extends StatefulWidget {
   const StudentDashboardScreen({super.key});
@@ -93,15 +95,27 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
         }
         
         // Fetch rent
-        final rentRes = await _supabase.from('rent_ledger').select().eq('resident_id', user.id).order('created_at', ascending: false).limit(1).maybeSingle();
-        if (mounted && rentRes != null) {
+        final rentRes = await _supabase.from('rent_ledger').select().eq('resident_id', user.id).order('created_at', ascending: false);
+        if (mounted && rentRes.isNotEmpty) {
           setState(() {
-            _amountDue = rentRes['amount_due'] as int?;
-            _rentMonth = rentRes['month_year'] as String?;
-            _rentStatus = rentRes['status'] as String?;
+            int totalDue = 0;
+            Map<String, dynamic>? latestUnpaid;
             
-            if (rentRes['due_date'] != null) {
-              final due = DateTime.parse(rentRes['due_date']);
+            for (var inv in rentRes) {
+              if (inv['status'] != 'paid') {
+                totalDue += ((inv['amount_due'] as num?)?.toInt() ?? 0) - ((inv['amount_paid'] as num?)?.toInt() ?? 0);
+                latestUnpaid ??= inv;
+              }
+            }
+            
+            final displayInv = latestUnpaid ?? rentRes.first;
+            
+            _amountDue = totalDue > 0 ? totalDue : (displayInv['amount_due'] as int?);
+            _rentMonth = displayInv['month_year'] as String?;
+            _rentStatus = totalDue > 0 ? 'pending' : 'paid';
+            
+            if (displayInv['due_date'] != null) {
+              final due = DateTime.parse(displayInv['due_date']);
               final diff = due.difference(TimeService.now()).inDays;
               if (diff < 0) {
                 _dueDateStr = 'Overdue by ${-diff} days';
@@ -121,24 +135,9 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
 
   @override
   Widget build(BuildContext context) {
-    Widget currentBody;
-    switch (_currentIndex) {
-      case 1:
-        currentBody = const StudentRoomScreen();
-        break;
-      case 2:
-        currentBody = const StudentPaymentsScreen();
-        break;
-      case 3:
-        currentBody = const StudentComplaintsScreen();
-        break;
-      case 4:
-        currentBody = const StudentOutpassScreen();
-        break;
-      case 0:
-      default:
-        currentBody = _buildHomeBody();
-    }
+    // Bug 4 Fix: Use IndexedStack to preserve tab state instead of rebuilding
+    // screens from scratch on every tab switch. This prevents state loss,
+    // scroll position resets, and redundant network queries.
 
     String pageTitle;
     IconData pageIcon;
@@ -164,32 +163,30 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
         pageTitle = 'Home';
         pageIcon = Icons.home;
     }
-
-    return Scaffold(
-      backgroundColor: AppColors.surface,
+    return ValueListenableBuilder<bool>(
+      valueListenable: isBlackAndWhiteTheme,
+      builder: (context, isBw, _) {
+        return Scaffold(
+          extendBody: true,
+      backgroundColor: ThemeColors.surface,
       appBar: AppBar(
-        backgroundColor: AppColors.surface0,
+        backgroundColor: ThemeColors.surface0,
         elevation: 1,
         shadowColor: Colors.black.withValues(alpha: 0.2),
         title: Row(
           children: [
-            Icon(pageIcon, color: AppColors.brand700),
+            Icon(pageIcon, color: ThemeColors.brand700),
             const SizedBox(width: 8),
             Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text("Sabari's Nest", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: AppColors.brand700)),
-                Text(pageTitle, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: AppColors.ink900)),
+                Text("Sabari's Nest", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: ThemeColors.brand700)),
+                Text(pageTitle, style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: ThemeColors.ink900)),
               ],
             ),
           ],
         ),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.notifications_outlined, color: AppColors.ink700),
-            onPressed: () {},
-          ),
-
           Padding(
             padding: const EdgeInsets.only(right: 16.0, left: 4.0),
             child: BouncingButton(
@@ -203,7 +200,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
                 });
               },
               child: CircleAvatar(
-                backgroundColor: AppColors.brand700,
+                backgroundColor: ThemeColors.brand700,
                 radius: 16,
                 backgroundImage: _avatarUrl != null ? NetworkImage(_avatarUrl!) : null,
                 child: _avatarUrl == null ? const Icon(Icons.person, color: Colors.white, size: 20) : null,
@@ -212,58 +209,120 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
           )
         ],
       ),
-      body: currentBody,
-      bottomNavigationBar: Container(
-        decoration: BoxDecoration(
-          color: Colors.white,
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.05),
-              blurRadius: 10,
-              offset: const Offset(0, -4),
-            )
-          ],
+      // Bug 4 Fix: IndexedStack preserves the state of all child screens
+      body: IndexedStack(
+        index: _currentIndex,
+        children: [
+          _buildHomeBody(),
+          const StudentRoomScreen(),
+          const StudentPaymentsScreen(),
+          const StudentTicketsScreen(),
+          const StudentOutpassScreen(),
+        ],
+      ),
+      bottomNavigationBar: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.only(left: 16, right: 16, bottom: 16),
+          child: Container(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(30),
+              boxShadow: [
+                BoxShadow(
+                  color: ThemeColors.isDark 
+                      ? Colors.black.withValues(alpha: 0.3) 
+                      : ThemeColors.brand700.withValues(alpha: 0.15),
+                  blurRadius: 24,
+                  spreadRadius: 0,
+                  offset: const Offset(0, 8),
+                )
+              ],
+            ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(30),
+            child: BackdropFilter(
+              filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 400),
+                curve: Curves.easeInOut,
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                decoration: BoxDecoration(
+                  color: ThemeColors.isDark ? Colors.black.withValues(alpha: 0.65) : const Color.fromARGB(124, 255, 255, 255).withValues(alpha: 0.55),
+                  borderRadius: BorderRadius.circular(30),
+                  border: Border.all(color: ThemeColors.isDark ? Colors.white.withValues(alpha: 0.1) : Colors.white.withValues(alpha: 0.4)),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceAround,
+                  children: [
+                    _buildNavItem(Icons.home_outlined, Icons.home, 'Home', 0),
+                    _buildNavItem(Icons.door_front_door_outlined, Icons.door_front_door, 'My Room', 1),
+                    _buildNavItem(Icons.payments_outlined, Icons.payments, 'Payments', 2),
+                    _buildNavItem(Icons.support_agent_outlined, Icons.support_agent, 'Complaints', 3),
+                    _buildNavItem(Icons.badge_outlined, Icons.badge, 'Outpass', 4),
+                  ],
+                ),
+              ),
+            ),
+          ),
         ),
-        child: BottomNavigationBar(
-          currentIndex: _currentIndex,
-          onTap: (index) {
-            setState(() {
-              _currentIndex = index;
-            });
-          },
-          backgroundColor: Colors.white,
-          selectedItemColor: AppColors.brand700,
-          unselectedItemColor: AppColors.ink500,
-          type: BottomNavigationBarType.fixed,
-          selectedFontSize: 11,
-          unselectedFontSize: 11,
-          selectedLabelStyle: const TextStyle(fontWeight: FontWeight.bold),
-          unselectedLabelStyle: const TextStyle(fontWeight: FontWeight.w600),
-          items: const [
-            BottomNavigationBarItem(
-              icon: Icon(Icons.home_outlined),
-              activeIcon: Icon(Icons.home),
-              label: 'Home',
+      ),
+    ),
+  );
+      }
+    );
+}
+
+  Widget _buildNavItem(IconData icon, IconData activeIcon, String label, int index) {
+    final isSelected = _currentIndex == index;
+    return Expanded(
+      child: BouncingButton(
+        onTap: () {
+          setState(() {
+            _currentIndex = index;
+          });
+        },
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 300),
+              curve: Curves.easeOutCubic,
+              padding: EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+              decoration: BoxDecoration(
+                color: isSelected 
+                    ? (ThemeColors.isDark ? ThemeColors.mint500.withValues(alpha: 0.15) : ThemeColors.brand700.withValues(alpha: 0.15))
+                    : (ThemeColors.isDark ? ThemeColors.mint500.withValues(alpha: 0.0) : ThemeColors.brand700.withValues(alpha: 0.0)),
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: Icon(
+                isSelected ? activeIcon : icon,
+                color: isSelected 
+                    ? (ThemeColors.isDark ? ThemeColors.mint500 : ThemeColors.brand700) 
+                    : ThemeColors.ink500,
+                size: 24,
+              ),
             ),
-            BottomNavigationBarItem(
-              icon: Icon(Icons.door_front_door_outlined),
-              activeIcon: Icon(Icons.door_front_door),
-              label: 'My Room',
-            ),
-            BottomNavigationBarItem(
-              icon: Icon(Icons.payments_outlined),
-              activeIcon: Icon(Icons.payments),
-              label: 'Payments',
-            ),
-            BottomNavigationBarItem(
-              icon: Icon(Icons.support_agent_outlined),
-              activeIcon: Icon(Icons.support_agent),
-              label: 'Complaints',
-            ),
-            BottomNavigationBarItem(
-              icon: Icon(Icons.badge_outlined),
-              activeIcon: Icon(Icons.badge),
-              label: 'Outpass',
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 300),
+              curve: Curves.easeOutCubic,
+              height: isSelected ? 18 : 0,
+              child: AnimatedOpacity(
+                duration: const Duration(milliseconds: 200),
+                opacity: isSelected ? 1.0 : 0.0,
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text(
+                    label,
+                    style: TextStyle(
+                      color: ThemeColors.isDark ? ThemeColors.mint500 : ThemeColors.brand700,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 10,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ),
             ),
           ],
         ),
@@ -302,7 +361,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
 
     return SingleChildScrollView(
       physics: const BouncingScrollPhysics(),
-      padding: const EdgeInsets.all(20.0),
+      padding: const EdgeInsets.only(left: 20.0, right: 20.0, top: 20.0, bottom: 120.0),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -313,11 +372,11 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
               Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('$greeting, $_firstName! 🌸', style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: AppColors.ink900, letterSpacing: -0.5)),
+                  Text('$greeting, $_firstName! 🌸', style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: ThemeColors.ink900, letterSpacing: -0.5)),
                   const SizedBox(height: 4),
                   Text(
                     _roomNo != null && _bedNo != null ? 'Room $_roomNo • Bed $_bedNo' : 'Room not assigned yet',
-                    style: const TextStyle(fontSize: 13, color: AppColors.ink500),
+                    style: TextStyle(fontSize: 13, color: ThemeColors.ink500),
                   ),
                 ],
               ),
@@ -325,10 +384,10 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
                 width: 48,
                 height: 48,
                 decoration: BoxDecoration(
-                  color: AppColors.pink100,
+                  color: ThemeColors.pink100,
                   borderRadius: BorderRadius.circular(24),
                 ),
-                child: const Icon(Icons.hotel, color: AppColors.statusDanger),
+                child: Icon(Icons.hotel, color: ThemeColors.statusDanger),
               )
             ],
           ),
@@ -337,9 +396,9 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
           // Micro Badges
           Row(
             children: [
-              _buildMicroBadge('Resident Active', AppColors.mint100, AppColors.brand700, Icons.check_circle, AppColors.brand700),
+              _buildMicroBadge('Resident Active', ThemeColors.mint100, ThemeColors.brand700, Icons.check_circle, ThemeColors.brand700),
               const SizedBox(width: 8),
-              _buildMicroBadge('Curfew: 8:30 PM', AppColors.surfaceContainer, AppColors.ink700, Icons.nightlight, AppColors.statusWarning),
+              _buildMicroBadge('Curfew: 8:30 PM', ThemeColors.surfaceContainer, ThemeColors.ink700, Icons.nightlight, ThemeColors.statusWarning),
             ],
           ),
           const SizedBox(height: 24),
@@ -357,39 +416,28 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
                 MaterialPageRoute(builder: (context) => const MessMealPlanScreen()),
               );
             },
-            child: Container(
+            child: FrostedGlassCard(
+              borderRadius: 20,
               padding: const EdgeInsets.all(20),
-              decoration: BoxDecoration(
-                color: AppColors.surface0,
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(color: AppColors.surfaceContainer),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.02),
-                    blurRadius: 8,
-                    offset: const Offset(0, 2),
-                  )
-                ]
-              ),
               child: Row(
                 children: [
                   Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(color: AppColors.mint100, borderRadius: BorderRadius.circular(12)),
-                    child: const Icon(Icons.restaurant_menu, color: AppColors.brand700, size: 24),
+                    padding: EdgeInsets.all(12),
+                    decoration: BoxDecoration(color: ThemeColors.mint100, borderRadius: BorderRadius.circular(12)),
+                    child: Icon(Icons.restaurant_menu, color: ThemeColors.brand700, size: 24),
                   ),
                   const SizedBox(width: 16),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text("Mess Meal Plan", style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: AppColors.ink900)),
+                        Text("Mess Meal Plan", style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: ThemeColors.ink900)),
                         const SizedBox(height: 4),
-                        const Text("Tap here to opt-in or view your meals", style: TextStyle(fontSize: 12, color: AppColors.ink500)),
+                        Text("Tap here to opt-in or view your meals", style: TextStyle(fontSize: 12, color: ThemeColors.ink500)),
                       ],
                     ),
                   ),
-                  const Icon(Icons.chevron_right, color: AppColors.ink500),
+                  Icon(Icons.chevron_right, color: ThemeColors.ink500),
                 ],
               ),
             ),
@@ -404,23 +452,33 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
       return const SizedBox.shrink(); // Hide if no rent due
     }
     
-    return Container(
-      padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          colors: [AppColors.brand700, AppColors.brand600],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-        ),
-        borderRadius: BorderRadius.circular(20),
-        boxShadow: [
-          BoxShadow(
-            color: AppColors.brand700.withValues(alpha: 0.3),
-            blurRadius: 12,
-            offset: const Offset(0, 4),
-          )
-        ]
+    return BouncingButton(
+      onTap: () {
+        setState(() {
+          _currentIndex = 2;
+        });
+      },
+      child: FrostedGlassCard(
+        borderRadius: 20,
+        padding: const EdgeInsets.all(20),
+      gradient: LinearGradient(
+        colors: ThemeColors.isDark 
+            ? [const Color(0xFF19221E), const Color(0xFF19221E)] 
+            : [const Color(0xFF3A655B).withValues(alpha: 0.88), const Color(0xFF4C786D).withValues(alpha: 0.88)],
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
       ),
+      border: Border.all(
+        color: ThemeColors.isDark ? const Color(0xFF283630) : Colors.white.withValues(alpha: 0.25),
+        width: 1.0,
+      ),
+      boxShadow: [
+        BoxShadow(
+          color: ThemeColors.isDark ? Colors.black.withValues(alpha: 0.5) : const Color(0xFF3A655B).withValues(alpha: 0.3),
+          blurRadius: 16,
+          offset: const Offset(0, 6),
+        )
+      ],
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -430,7 +488,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
               Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text("SABARI'S NEST DUES", style: TextStyle(color: AppColors.mint100, fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 1)),
+                  Text("SABARI'S NEST DUES", style: TextStyle(color: ThemeColors.isDark ? ThemeColors.brand700 : ThemeColors.mint500, fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 1)),
                   const SizedBox(height: 2),
                   Text("$_rentMonth Rent", style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
                 ],
@@ -439,19 +497,19 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                   decoration: BoxDecoration(
-                    color: AppColors.pink100,
+                    color: ThemeColors.pink100,
                     borderRadius: BorderRadius.circular(12),
                   ),
-                  child: Text(_dueDateStr ?? 'Due Soon', style: const TextStyle(color: AppColors.statusDanger, fontWeight: FontWeight.bold, fontSize: 11)),
+                  child: Text(_dueDateStr ?? 'Due Soon', style: TextStyle(color: ThemeColors.statusDanger, fontWeight: FontWeight.bold, fontSize: 11)),
                 )
               else
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                   decoration: BoxDecoration(
-                    color: AppColors.mint100,
+                    color: Colors.white.withValues(alpha: 0.15),
                     borderRadius: BorderRadius.circular(12),
                   ),
-                  child: const Text('PAID', style: TextStyle(color: AppColors.brand700, fontWeight: FontWeight.bold, fontSize: 11)),
+                  child: const Text('PAID', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 11)),
                 )
             ],
           ),
@@ -468,18 +526,21 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
           ),
           const SizedBox(height: 20),
           if (_rentStatus != 'paid')
-            SizedBox(
-              width: double.infinity,
-              height: 48,
-              child: ElevatedButton.icon(
-                onPressed: () {},
-                icon: const Icon(Icons.bolt, color: AppColors.statusWarning),
-                label: const Text('Pay via UPI / GPay', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.white,
-                  foregroundColor: AppColors.brand700,
-                  elevation: 0,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            BouncingButton(
+              onTap: () {},
+              child: SizedBox(
+                width: double.infinity,
+                height: 48,
+                child: ElevatedButton.icon(
+                  onPressed: null, // Disabled so BouncingButton handles the tap
+                  icon: Icon(Icons.bolt, color: ThemeColors.statusWarning),
+                  label: const Text('Pay via UPI / GPay', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+                  style: ElevatedButton.styleFrom(
+                    disabledBackgroundColor: ThemeColors.isDark ? ThemeColors.brand700 : Colors.white,
+                    disabledForegroundColor: ThemeColors.isDark ? const Color(0xFF121A18) : const Color(0xFF3A655B),
+                    elevation: 0,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
                 ),
               ),
             )
@@ -489,10 +550,11 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
               height: 48,
               child: ElevatedButton.icon(
                 onPressed: null,
-                icon: const Icon(Icons.check_circle, color: AppColors.brand700),
-                label: const Text('Payment Successful', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: AppColors.brand700)),
+                icon: Icon(Icons.check_circle, color: ThemeColors.isDark ? Colors.white54 : ThemeColors.brand700.withValues(alpha: 0.5)),
+                label: const Text('Payment Successful', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
                 style: ElevatedButton.styleFrom(
-                  disabledBackgroundColor: Colors.white.withValues(alpha: 0.9),
+                  disabledBackgroundColor: ThemeColors.isDark ? Colors.white.withValues(alpha: 0.1) : ThemeColors.surface100,
+                  disabledForegroundColor: ThemeColors.isDark ? Colors.white54 : ThemeColors.brand700.withValues(alpha: 0.5),
                   elevation: 0,
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                 ),
@@ -500,7 +562,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
             )
         ],
       ),
-    );
+    ));
   }
 
 

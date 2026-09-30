@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:intl/intl.dart';
-import 'main.dart'; // AppColors
-import 'bouncing_button.dart';
-import 'time_service.dart';
+import '../main.dart'; // AppColors
+import '../shared/bouncing_button.dart';
+import '../shared/time_service.dart';
+import '../shared/frosted_glass_card.dart';
+import 'payment_history_screen.dart';
 
 class StudentPaymentsScreen extends StatefulWidget {
   const StudentPaymentsScreen({super.key});
@@ -21,7 +23,6 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
   int _totalDue = 0;
   bool _showBankDetails = false;
   bool _autopayEnabled = false;
-  String _activeFilter = 'all';
 
   @override
   void initState() {
@@ -69,9 +70,9 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: AppColors.surface50,
+      backgroundColor: ThemeColors.surface,
       body: _isLoading 
-        ? const Center(child: CircularProgressIndicator(color: AppColors.brand700))
+        ? Center(child: CircularProgressIndicator(color: ThemeColors.brand700))
         : SingleChildScrollView(
             padding: const EdgeInsets.all(16),
             physics: const BouncingScrollPhysics(),
@@ -88,8 +89,8 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
                 const SizedBox(height: 16),
                 _buildBankTransfer(),
                 const SizedBox(height: 16),
-                _buildPaymentHistory(),
-                const SizedBox(height: 40),
+                _buildPaymentHistoryButton(),
+                const SizedBox(height: 120),
               ],
             ),
           ),
@@ -97,19 +98,9 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
   }
 
   Widget _buildResidentBanner() {
-    return Container(
+    return FrostedGlassCard(
       padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: AppColors.surface0,
-        borderRadius: BorderRadius.circular(16),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.04),
-            blurRadius: 8,
-            offset: const Offset(0, 1),
-          )
-        ]
-      ),
+      borderRadius: 16,
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
@@ -118,8 +109,8 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
               Container(
                 width: 44,
                 height: 44,
-                decoration: const BoxDecoration(
-                  color: Colors.white,
+                decoration: BoxDecoration(
+                  color: ThemeColors.cardColor,
                   shape: BoxShape.circle,
                   image: DecorationImage(image: AssetImage('assets/images/logo.png'), fit: BoxFit.cover),
                 ),
@@ -128,9 +119,9 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
               Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text("Sabari's Nest", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: AppColors.ink900)),
+                  Text("Sabari's Nest", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: ThemeColors.ink900)),
                   const SizedBox(height: 4),
-                  Text((_profile?['deposit_paid'] == true) ? 'Security Deposit Locked' : 'Security Deposit Unpaid', style: TextStyle(color: (_profile?['deposit_paid'] == true) ? AppColors.ink500 : AppColors.statusDanger, fontSize: 12)),
+                  Text((_profile?['deposit_paid'] == true) ? 'Security Deposit Locked' : 'Security Deposit Unpaid', style: TextStyle(color: (_profile?['deposit_paid'] == true) ? ThemeColors.ink500 : ThemeColors.statusDanger, fontSize: 12)),
                 ],
               ),
             ],
@@ -138,8 +129,8 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
           Column(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
-              Text((_profile?['deposit_paid'] == true) ? 'DEPOSIT HELD' : 'DEPOSIT PENDING', style: TextStyle(color: (_profile?['deposit_paid'] == true) ? AppColors.ink500 : AppColors.statusDanger, fontSize: 10, fontWeight: FontWeight.bold)),
-              Text('₹${_profile?['security_deposit'] ?? 10000}', style: TextStyle(color: (_profile?['deposit_paid'] == true) ? AppColors.brand700 : AppColors.statusDanger, fontSize: 16, fontWeight: FontWeight.bold)),
+              Text((_profile?['deposit_paid'] == true) ? 'DEPOSIT HELD' : 'DEPOSIT PENDING', style: TextStyle(color: (_profile?['deposit_paid'] == true) ? ThemeColors.ink500 : ThemeColors.statusDanger, fontSize: 10, fontWeight: FontWeight.bold)),
+              Text('₹${_profile?['security_deposit'] ?? 10000}', style: TextStyle(color: (_profile?['deposit_paid'] == true) ? ThemeColors.brand700 : ThemeColors.statusDanger, fontSize: 16, fontWeight: FontWeight.bold)),
             ],
           )
         ],
@@ -154,23 +145,27 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
     
     return Column(
       children: [
-        Container(
+        FrostedGlassCard(
           padding: const EdgeInsets.all(20),
-          decoration: BoxDecoration(
-            gradient: const LinearGradient(
-              colors: [AppColors.brand700, AppColors.brand600],
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-            ),
-            borderRadius: BorderRadius.circular(16),
-            boxShadow: [
-              BoxShadow(
-                color: AppColors.brand700.withValues(alpha: 0.3),
-                blurRadius: 12,
-                offset: const Offset(0, 4),
-              )
-            ]
+          borderRadius: 16,
+          gradient: LinearGradient(
+            colors: ThemeColors.isDark 
+                ? [const Color(0xFF19221E), const Color(0xFF19221E)] 
+                : [const Color(0xFF3A655B).withValues(alpha: 0.88), const Color(0xFF4C786D).withValues(alpha: 0.88)],
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
           ),
+          border: Border.all(
+            color: ThemeColors.isDark ? const Color(0xFF283630) : Colors.white.withValues(alpha: 0.25),
+            width: 1.0,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: ThemeColors.isDark ? Colors.black.withValues(alpha: 0.5) : const Color(0xFF3A655B).withValues(alpha: 0.3),
+              blurRadius: 16,
+              offset: const Offset(0, 6),
+            )
+          ],
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -181,21 +176,21 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
                   Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text('MONTHLY DUES • CYCLE', style: TextStyle(color: AppColors.mint100, fontSize: 11, fontWeight: FontWeight.bold)),
+                      Text('MONTHLY DUES • CYCLE', style: TextStyle(color: ThemeColors.isDark ? ThemeColors.brand700 : ThemeColors.mint100, fontSize: 11, fontWeight: FontWeight.bold)),
                       Text(monthStr, style: const TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.bold)),
                     ],
                   ),
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                     decoration: BoxDecoration(
-                      color: AppColors.accentYellow.withValues(alpha: 0.2),
+                      color: ThemeColors.accentYellow.withValues(alpha: 0.2),
                       borderRadius: BorderRadius.circular(12),
                     ),
                     child: Row(
                       children: [
-                        Container(width: 6, height: 6, decoration: const BoxDecoration(color: AppColors.accentYellow, shape: BoxShape.circle)),
+                        Container(width: 6, height: 6, decoration: BoxDecoration(color: ThemeColors.accentYellow, shape: BoxShape.circle)),
                         const SizedBox(width: 6),
-                        const Text('Due soon', style: TextStyle(color: AppColors.accentYellow, fontSize: 11, fontWeight: FontWeight.bold)),
+                        Text('Due soon', style: TextStyle(color: ThemeColors.accentYellow, fontSize: 11, fontWeight: FontWeight.bold)),
                       ],
                     ),
                   )
@@ -209,7 +204,7 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
                   Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text('Total Payable Amount', style: TextStyle(color: Colors.white.withValues(alpha: 0.9), fontSize: 13)),
+                      const Text('Total Payable Amount', style: TextStyle(color: Colors.white70, fontSize: 13)),
                       Row(
                         crossAxisAlignment: CrossAxisAlignment.center,
                         children: [
@@ -227,18 +222,30 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
                 ],
               ),
               const SizedBox(height: 20),
-              SizedBox(
-                width: double.infinity,
-                height: 48,
-                child: ElevatedButton.icon(
-                  onPressed: _totalDue > 0 ? () => _showToast('Redirecting to secure Razorpay UPI gateway...') : null,
-                  icon: const Icon(Icons.bolt, color: AppColors.brand700),
-                  label: const Text('Pay Now via UPI / GPay / PhonePe', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.white,
-                    foregroundColor: AppColors.brand700,
-                    elevation: 0,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              BouncingButton(
+                onTap: _totalDue > 0 ? () => _showToast('Redirecting to secure Razorpay UPI gateway...') : null,
+                child: SizedBox(
+                  width: double.infinity,
+                  height: 48,
+                  child: ElevatedButton.icon(
+                    onPressed: null,
+                    icon: _totalDue > 0 
+                        ? Icon(Icons.bolt, color: ThemeColors.isDark ? const Color(0xFF121A18) : const Color(0xFF121A18))
+                        : Icon(Icons.check_circle, color: ThemeColors.isDark ? Colors.white54 : ThemeColors.brand700.withValues(alpha: 0.5)),
+                    label: Text(
+                      _totalDue > 0 ? 'Pay Now via UPI / GPay / PhonePe' : 'Payment Successful', 
+                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)
+                    ),
+                    style: ElevatedButton.styleFrom(
+                      disabledBackgroundColor: _totalDue > 0 
+                          ? (ThemeColors.isDark ? ThemeColors.brand700 : ThemeColors.mint500)
+                          : (ThemeColors.isDark ? Colors.white.withValues(alpha: 0.1) : ThemeColors.surface100),
+                      disabledForegroundColor: _totalDue > 0
+                          ? const Color(0xFF121A18)
+                          : (ThemeColors.isDark ? Colors.white54 : ThemeColors.brand700.withValues(alpha: 0.5)),
+                      elevation: 0,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    ),
                   ),
                 ),
               ),
@@ -246,29 +253,35 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
               Row(
                 children: [
                   Expanded(
-                    child: ElevatedButton.icon(
-                      onPressed: () => _showToast('Link copied to share with parents!'),
-                      icon: const Icon(Icons.share, size: 16),
-                      label: const Text('Send to Parent', style: TextStyle(fontSize: 12)),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.white.withValues(alpha: 0.1),
-                        foregroundColor: Colors.white,
-                        elevation: 0,
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                    child: BouncingButton(
+                      onTap: () => _showToast('Link copied to share with parents!'),
+                      child: ElevatedButton.icon(
+                        onPressed: null,
+                        icon: Icon(Icons.share, size: 16),
+                        label: Text('Send to Parent', style: TextStyle(fontSize: 12)),
+                        style: ElevatedButton.styleFrom(
+                          disabledBackgroundColor: Colors.white.withValues(alpha: 0.1),
+                          disabledForegroundColor: Colors.white,
+                          elevation: 0,
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                        ),
                       ),
                     ),
                   ),
                   const SizedBox(width: 8),
                   Expanded(
-                    child: ElevatedButton.icon(
-                      onPressed: () => _showToast('Generating invoice...'),
-                      icon: const Icon(Icons.download, size: 16),
-                      label: const Text('Invoice PDF', style: TextStyle(fontSize: 12)),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.white.withValues(alpha: 0.1),
-                        foregroundColor: Colors.white,
-                        elevation: 0,
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                    child: BouncingButton(
+                      onTap: () => _showToast('Generating invoice...'),
+                      child: ElevatedButton.icon(
+                        onPressed: null,
+                        icon: Icon(Icons.download, size: 16),
+                        label: Text('Invoice PDF', style: TextStyle(fontSize: 12)),
+                        style: ElevatedButton.styleFrom(
+                          disabledBackgroundColor: Colors.white.withValues(alpha: 0.1),
+                          disabledForegroundColor: Colors.white,
+                          elevation: 0,
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                        ),
                       ),
                     ),
                   ),
@@ -284,37 +297,33 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
 
 
   Widget _buildUPIApps() {
-    return Container(
+    return FrostedGlassCard(
       padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: AppColors.surface0,
-        borderRadius: BorderRadius.circular(16),
-        boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.04), blurRadius: 8)]
-      ),
+      borderRadius: 16,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: const [
+            children: [
               Row(
                 children: [
-                  Icon(Icons.account_balance_wallet, color: AppColors.brand700, size: 20),
+                  Icon(Icons.account_balance_wallet, color: ThemeColors.brand700, size: 20),
                   SizedBox(width: 8),
-                  Text('Instant UPI Payment', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: AppColors.ink900)),
+                  Text('Instant UPI Payment', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: ThemeColors.ink900)),
                 ],
               ),
-              Text('Zero Surcharge', style: TextStyle(color: AppColors.mint500, fontSize: 12, fontWeight: FontWeight.bold)),
+              Text('Zero Surcharge', style: TextStyle(color: ThemeColors.mint500, fontSize: 12, fontWeight: FontWeight.bold)),
             ],
           ),
           const SizedBox(height: 16),
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceAround,
             children: [
-              _buildUPIAppBtn(Icons.payments, 'GPay', AppColors.statusInfo, assetPath: 'assets/images/gpay.png'),
-              _buildUPIAppBtn(Icons.contactless, 'PhonePe', AppColors.secondary, assetPath: 'assets/images/phonepe.png'),
-              _buildUPIAppBtn(Icons.account_balance, 'Paytm', AppColors.statusInfo),
-              _buildUPIAppBtn(Icons.qr_code_scanner, 'Any UPI', AppColors.accentYellow),
+              _buildUPIAppBtn(Icons.payments, 'GPay', ThemeColors.statusInfo, assetPath: 'assets/images/gpay.png'),
+              _buildUPIAppBtn(Icons.contactless, 'PhonePe', ThemeColors.secondary, assetPath: 'assets/images/phonepe.png'),
+              _buildUPIAppBtn(Icons.account_balance, 'Paytm', ThemeColors.statusInfo),
+              _buildUPIAppBtn(Icons.qr_code_scanner, 'Any UPI', ThemeColors.accentYellow),
             ],
           )
         ],
@@ -333,7 +342,7 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
               width: 44,
               height: 44,
               decoration: BoxDecoration(
-                color: AppColors.surface0,
+                color: ThemeColors.surface0,
                 shape: BoxShape.circle,
                 boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.05), blurRadius: 4)]
               ),
@@ -342,7 +351,7 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
                   : Icon(icon, color: color),
             ),
             const SizedBox(height: 8),
-            Text(name, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: AppColors.ink900)),
+            Text(name, style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: ThemeColors.ink900)),
           ],
         ),
       ),
@@ -350,9 +359,9 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
   }
 
   Widget _buildAutopayCard() {
-    return Container(
+    return FrostedGlassCard(
       padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(color: AppColors.surface50, borderRadius: BorderRadius.circular(12)),
+      borderRadius: 12,
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
@@ -361,15 +370,15 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
               Container(
                 width: 32,
                 height: 32,
-                decoration: BoxDecoration(color: AppColors.mint100, borderRadius: BorderRadius.circular(8)),
-                child: const Icon(Icons.verified_user, color: AppColors.brand700, size: 16),
+                decoration: BoxDecoration(color: ThemeColors.mint100, borderRadius: BorderRadius.circular(8)),
+                child: Icon(Icons.verified_user, color: ThemeColors.brand700, size: 16),
               ),
               const SizedBox(width: 12),
               Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
-                children: const [
-                  Text('UPI Autopay via Razorpay', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: AppColors.ink900)),
-                  Text('Auto-debit on 5th • Never miss rent', style: TextStyle(fontSize: 11, color: AppColors.ink500)),
+                children: [
+                  Text('UPI Autopay via Razorpay', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: ThemeColors.ink900)),
+                  Text('Auto-debit on 5th • Never miss rent', style: TextStyle(fontSize: 11, color: ThemeColors.ink500)),
                 ],
               )
             ],
@@ -380,7 +389,7 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
               setState(() => _autopayEnabled = val);
               _showToast(val ? 'Autopay enabled!' : 'Autopay disabled');
             },
-            activeThumbColor: AppColors.brand700,
+            activeThumbColor: ThemeColors.brand700,
           )
         ],
       ),
@@ -398,21 +407,21 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Row(
-                  children: const [
-                    Icon(Icons.account_balance, color: AppColors.ink500, size: 18),
+                  children: [
+                    Icon(Icons.account_balance, color: ThemeColors.ink500, size: 18),
                     SizedBox(width: 8),
-                    Text('Need Direct NEFT / RTGS Bank Details?', style: TextStyle(color: AppColors.ink700, fontSize: 13, fontWeight: FontWeight.bold)),
+                    Text('Need Direct NEFT / RTGS Bank Details?', style: TextStyle(color: ThemeColors.ink700, fontSize: 13, fontWeight: FontWeight.bold)),
                   ],
                 ),
-                Icon(_showBankDetails ? Icons.expand_less : Icons.expand_more, color: AppColors.ink500),
+                Icon(_showBankDetails ? Icons.expand_less : Icons.expand_more, color: ThemeColors.ink500),
               ],
             ),
           ),
         ),
         if (_showBankDetails)
-          Container(
+          FrostedGlassCard(
             padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(color: AppColors.surface100, borderRadius: BorderRadius.circular(12)),
+            borderRadius: 12,
             child: Column(
               children: [
                 _buildBankRow('Account Name:', 'Sabari Hostels Pvt Ltd'),
@@ -432,15 +441,15 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Text(label, style: const TextStyle(color: AppColors.ink500, fontSize: 13)),
+          Text(label, style: TextStyle(color: ThemeColors.ink500, fontSize: 13)),
           Row(
             children: [
-              Text(val, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: AppColors.ink900)),
+              Text(val, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: ThemeColors.ink900)),
               if (isCopy) ...[
-                const SizedBox(width: 8),
+                SizedBox(width: 8),
                 BouncingButton(
                   onTap: () => _showToast('Copied to clipboard'),
-                  child: const Icon(Icons.content_copy, size: 16, color: AppColors.brand700),
+                  child: Icon(Icons.content_copy, size: 16, color: ThemeColors.brand700),
                 )
               ]
             ],
@@ -450,146 +459,36 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
     );
   }
 
-  Widget _buildPaymentHistory() {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: AppColors.surface0,
-        borderRadius: BorderRadius.circular(16),
-        boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.04), blurRadius: 8)]
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Row(
-                children: const [
-                  Icon(Icons.history, color: AppColors.brand700, size: 20),
-                  SizedBox(width: 8),
-                  Text('Payment History', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: AppColors.ink900)),
-                ],
-              ),
-              Text('${_invoices.length} Receipts', style: const TextStyle(color: AppColors.ink500, fontSize: 12)),
-            ],
-          ),
-          const SizedBox(height: 12),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
+  Widget _buildPaymentHistoryButton() {
+    return BouncingButton(
+      onTap: () {
+        Navigator.push(
+          context,
+          MaterialPageRoute(builder: (context) => const PaymentHistoryScreen()),
+        );
+      },
+      child: FrostedGlassCard(
+        padding: const EdgeInsets.all(16),
+        borderRadius: 16,
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Row(
               children: [
-                _buildFilterTab('all', 'All'),
-                const SizedBox(width: 8),
-                _buildFilterTab('rent', 'Rent & Mess'),
-                const SizedBox(width: 8),
-                _buildFilterTab('deposit', 'Security Deposit'),
+                Icon(Icons.history, color: ThemeColors.brand700, size: 24),
+                const SizedBox(width: 12),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Payment History', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: ThemeColors.ink900)),
+                    const SizedBox(height: 2),
+                    Text('View all past receipts', style: TextStyle(color: ThemeColors.ink500, fontSize: 12)),
+                  ],
+                ),
               ],
             ),
-          ),
-          const SizedBox(height: 16),
-          if (_invoices.isEmpty)
-            const Padding(
-              padding: EdgeInsets.all(16.0),
-              child: Center(child: Text('No invoices yet', style: TextStyle(color: AppColors.ink500))),
-            )
-          else
-            ListView.builder(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              itemCount: _invoices.length,
-              itemBuilder: (context, index) {
-                final inv = _invoices[index];
-                final bool isPaid = inv['status'] == 'paid';
-                final dueAmt = inv['amount_due'];
-                final month = inv['month_year'];
-                
-                String dueDateStr = 'Unknown';
-                if (inv['due_date'] != null) {
-                  dueDateStr = DateFormat('dd MMM yyyy').format(DateTime.parse(inv['due_date']));
-                }
-
-                return Container(
-                  margin: const EdgeInsets.only(bottom: 12),
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: AppColors.surface50,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Row(
-                    children: [
-                      Container(
-                        width: 36,
-                        height: 36,
-                        decoration: BoxDecoration(
-                          color: isPaid ? AppColors.mint100 : AppColors.pink100,
-                          shape: BoxShape.circle,
-                        ),
-                        child: Icon(
-                          isPaid ? Icons.check_circle : Icons.warning_rounded, 
-                          color: isPaid ? AppColors.brand700 : AppColors.statusDanger,
-                          size: 20,
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text("$month Rent", style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: AppColors.ink900)),
-                            const SizedBox(height: 2),
-                            Text(isPaid ? "Paid via UPI" : "Due: $dueDateStr", style: const TextStyle(color: AppColors.ink500, fontSize: 11)),
-                          ],
-                        ),
-                      ),
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.end,
-                        children: [
-                          Text("₹$dueAmt", style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: AppColors.ink900)),
-                          const SizedBox(height: 4),
-                          BouncingButton(
-                            onTap: () => _showToast('Downloading receipt...'),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                              decoration: BoxDecoration(color: AppColors.surface0, borderRadius: BorderRadius.circular(6), boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.05), blurRadius: 2)]),
-                              child: Row(
-                                children: const [
-                                  Icon(Icons.receipt_long, size: 12, color: AppColors.brand700),
-                                  SizedBox(width: 4),
-                                  Text('PDF', style: TextStyle(color: AppColors.brand700, fontSize: 10, fontWeight: FontWeight.bold))
-                                ],
-                              ),
-                            ),
-                          )
-                        ],
-                      )
-                    ],
-                  ),
-                );
-              },
-            )
-        ],
-      ),
-    );
-  }
-
-  Widget _buildFilterTab(String id, String label) {
-    bool isActive = _activeFilter == id;
-    return BouncingButton(
-      onTap: () => setState(() => _activeFilter = id),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-        decoration: BoxDecoration(
-          color: isActive ? AppColors.brand700 : AppColors.surface100,
-          borderRadius: BorderRadius.circular(20),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            color: isActive ? Colors.white : AppColors.ink700,
-            fontWeight: isActive ? FontWeight.bold : FontWeight.w600,
-            fontSize: 12,
-          ),
+            Icon(Icons.chevron_right, color: ThemeColors.ink500),
+          ],
         ),
       ),
     );

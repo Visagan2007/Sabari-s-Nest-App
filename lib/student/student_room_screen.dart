@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
-import 'main.dart'; // AppColors
+import '../main.dart'; // AppColors
+import '../shared/frosted_glass_card.dart';
+import '../shared/bouncing_button.dart';
 
 class StudentRoomScreen extends StatefulWidget {
   const StudentRoomScreen({super.key});
@@ -52,9 +54,9 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: AppColors.surface,
+      backgroundColor: ThemeColors.surface,
       body: _isLoading 
-        ? const Center(child: CircularProgressIndicator(color: AppColors.brand700))
+        ? Center(child: CircularProgressIndicator(color: ThemeColors.brand700))
         : _roomNo == null 
           ? _buildNotAssigned()
           : _buildRoomDetails(),
@@ -66,9 +68,9 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Icon(Icons.hotel_outlined, size: 64, color: AppColors.ink500.withValues(alpha: 0.5)),
+          Icon(Icons.hotel_outlined, size: 64, color: ThemeColors.ink500.withValues(alpha: 0.5)),
           const SizedBox(height: 16),
-          const Text('You have not been assigned a room yet.', style: TextStyle(color: AppColors.ink700, fontSize: 16)),
+          Text('You have not been assigned a room yet.', style: TextStyle(color: ThemeColors.ink700, fontSize: 16)),
         ],
       ),
     );
@@ -80,34 +82,45 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Container(
+          FrostedGlassCard(
             width: double.infinity,
             padding: const EdgeInsets.all(24),
-            decoration: BoxDecoration(
-              gradient: const LinearGradient(
-                colors: [AppColors.brand700, AppColors.brand600],
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-              ),
-              borderRadius: BorderRadius.circular(20),
+            borderRadius: 20,
+            gradient: LinearGradient(
+              colors: ThemeColors.isDark 
+                  ? [const Color(0xFF19221E), const Color(0xFF19221E)] 
+                  : [const Color(0xFF3A655B).withValues(alpha: 0.88), const Color(0xFF4C786D).withValues(alpha: 0.88)],
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
             ),
+            border: Border.all(
+              color: ThemeColors.isDark ? const Color(0xFF283630) : Colors.white.withValues(alpha: 0.25),
+              width: 1.0,
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: ThemeColors.isDark ? Colors.black.withValues(alpha: 0.5) : const Color(0xFF3A655B).withValues(alpha: 0.3),
+                blurRadius: 16,
+                offset: const Offset(0, 6),
+              )
+            ],
             child: Column(
               children: [
                 const Icon(Icons.meeting_room, color: Colors.white, size: 48),
                 const SizedBox(height: 12),
                 Text('Room $_roomNo', style: const TextStyle(color: Colors.white, fontSize: 28, fontWeight: FontWeight.bold)),
                 const SizedBox(height: 4),
-                Text('${_roommates.length + 1} Occupants', style: const TextStyle(color: AppColors.mint100, fontSize: 14)),
+                Text('${_roommates.length + 1} Occupants', style: TextStyle(color: ThemeColors.isDark ? ThemeColors.brand700 : ThemeColors.mint500, fontSize: 14)),
               ],
             ),
           ),
           const SizedBox(height: 32),
-          const Text('Your Roommates', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: AppColors.ink900)),
+          Text('Your Roommates', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: ThemeColors.ink900)),
           const SizedBox(height: 16),
           if (_roommates.isEmpty)
-            const Padding(
+            Padding(
               padding: EdgeInsets.all(16.0),
-              child: Text("You don't have any roommates yet.", style: TextStyle(color: AppColors.ink500)),
+              child: Text("You don't have any roommates yet.", style: TextStyle(color: ThemeColors.ink500)),
             )
           else
             ListView.builder(
@@ -116,21 +129,17 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
               itemCount: _roommates.length,
               itemBuilder: (context, index) {
                 final r = _roommates[index];
-                return Container(
+                return FrostedGlassCard(
                   margin: const EdgeInsets.only(bottom: 12),
                   padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: AppColors.surfaceContainer),
-                  ),
+                  borderRadius: 16,
                   child: Row(
                     children: [
                       CircleAvatar(
-                        backgroundColor: AppColors.mint100,
+                        backgroundColor: ThemeColors.mint100,
                         backgroundImage: r['avatar_url'] != null ? NetworkImage(r['avatar_url']) : null,
                         child: r['avatar_url'] == null 
-                          ? Text(r['name']?.substring(0, 1) ?? 'U', style: const TextStyle(color: AppColors.brand700, fontWeight: FontWeight.bold))
+                          ? Text(r['name']?.substring(0, 1) ?? 'U', style: TextStyle(color: ThemeColors.brand700, fontWeight: FontWeight.bold))
                           : null,
                       ),
                       const SizedBox(width: 16),
@@ -138,17 +147,18 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(r['name'] ?? 'Unknown', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: AppColors.ink900)),
+                            Text(r['name'] ?? 'Unknown', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: ThemeColors.ink900)),
                             const SizedBox(height: 4),
-                            Text('Bed ${r['bed_no'] ?? '?'}', style: const TextStyle(color: AppColors.ink500, fontSize: 13)),
+                            Text('Bed ${r['bed_no'] ?? '?'}', style: TextStyle(color: ThemeColors.ink500, fontSize: 13)),
                           ],
                         ),
                       ),
-                      IconButton(
-                        icon: const Icon(Icons.phone, color: AppColors.brand700),
-                        onPressed: () {
-                          // Could launch url tel:
-                        },
+                      BouncingButton(
+                        onTap: () {},
+                        child: IconButton(
+                          icon: Icon(Icons.phone, color: ThemeColors.brand700),
+                          onPressed: null,
+                        ),
                       )
                     ],
                   ),

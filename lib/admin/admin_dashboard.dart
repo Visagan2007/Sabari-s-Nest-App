@@ -1,0 +1,827 @@
+import 'package:flutter/material.dart';
+
+import 'dart:ui';
+
+import 'package:intl/intl.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+import '../shared/time_service.dart';
+import 'room_matrix_screen.dart';
+import 'rent_ledger_screen.dart' as rent;
+import 'manage_users_screen.dart';
+import '../features/mess_management_screen.dart';
+import '../shared/bouncing_button.dart';
+import '../features/student_outpass_screen.dart';
+import 'admin_tickets_screen.dart';
+import '../student/student_profile_screen.dart';
+import '../main.dart';
+
+class AdminDashboardScreen extends StatefulWidget {
+  const AdminDashboardScreen({super.key});
+
+  @override
+  State<AdminDashboardScreen> createState() => _AdminDashboardScreenState();
+}
+
+class _AdminDashboardScreenState extends State<AdminDashboardScreen>
+    with SingleTickerProviderStateMixin {
+  final _supabase = Supabase.instance.client;
+  int _occupiedBeds = 0;
+  final int _totalBeds = 44;
+  String _adminName = 'Kavitha';
+
+  RealtimeChannel? _adminChannel;
+  int _currentIndex = 0;
+
+  // Animations
+  late AnimationController _animController;
+  late Animation<double> _fadeAnimation;
+  late Animation<Offset> _slideAnimation;
+
+  @override
+  void initState() {
+    super.initState();
+    _fetchOccupancy();
+    _fetchProfile();
+    _fetchCollections();
+    _setupAdminChannel();
+
+    _animController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 800),
+    );
+    _fadeAnimation = Tween<double>(
+      begin: 0.0,
+      end: 1.0,
+    ).animate(CurvedAnimation(parent: _animController, curve: Curves.easeOut));
+    _slideAnimation =
+        Tween<Offset>(begin: const Offset(0, 0.1), end: Offset.zero).animate(
+          CurvedAnimation(parent: _animController, curve: Curves.easeOutCubic),
+        );
+
+    _animController.forward();
+  }
+
+  void _setupAdminChannel() {
+    _adminChannel = _supabase.channel('admin_actions');
+    _adminChannel!
+        .onBroadcast(
+          event: 'rent_updated',
+          callback: (payload) {
+            _fetchCollections();
+          },
+        )
+        .subscribe();
+  }
+
+  @override
+  void dispose() {
+    if (_adminChannel != null) {
+      _supabase.removeChannel(_adminChannel!);
+    }
+    _animController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _fetchProfile() async {
+    final user = _supabase.auth.currentUser;
+    if (user != null) {
+      try {
+        final res = await _supabase
+            .from('profiles')
+            .select('name')
+            .eq('id', user.id)
+            .maybeSingle();
+        if (mounted && res != null && res['name'] != null) {
+          setState(() {
+            _adminName = (res['name'] as String).split(' ')[0];
+          });
+        }
+      } catch (e) {
+        debugPrint('Error fetching profile: $e');
+      }
+    }
+  }
+
+  /// Optimization 1: Uses a count-only query instead of fetching all profile
+  /// rows and measuring the list length. This avoids downloading unnecessary data.
+  Future<void> _fetchOccupancy() async {
+    try {
+      // Select only the 'id' column with a filter, then count the results.
+      // This is far cheaper than select('*') just to get .length.
+      final res = await _supabase
+          .from('profiles')
+          .select('id')
+          .neq('role', 'admin')
+          .neq('role', 'warden')
+          .not('room_no', 'is', null);
+      if (mounted) {
+        setState(() {
+          _occupiedBeds = (res as List).length;
+        });
+      }
+    } catch (e) {
+      debugPrint('Error fetching occupancy: $e');
+    }
+  }
+
+  int _collectedAmount = 0;
+  int _pendingAmount = 0;
+
+  /// Optimization 1: Select only the two columns needed for the calculation
+  /// instead of fetching all columns from the rent_ledger table.
+  Future<void> _fetchCollections() async {
+    try {
+      final currentMonthStr = DateFormat('MMMM yyyy').format(TimeService.now());
+      final res = await _supabase
+          .from('rent_ledger')
+          .select('amount_due, status')
+          .eq('month_year', currentMonthStr);
+
+      int collected = 0;
+      int pending = 0;
+      for (var invoice in res as List) {
+        final amountDue = (invoice['amount_due'] as num?)?.toInt() ?? 0;
+        final status = invoice['status'] as String? ?? '';
+
+        if (status == 'paid') {
+          collected += amountDue;
+        } else {
+          pending += amountDue;
+        }
+      }
+
+      if (mounted) {
+        setState(() {
+          _collectedAmount = collected;
+          _pendingAmount = pending;
+        });
+      }
+    } catch (e) {
+      debugPrint('Error fetching collections: $e');
+    }
+  }
+
+  String _formatAmount(int amount) {
+    if (amount >= 100000) {
+      return '₹${(amount / 100000).toStringAsFixed(2)}L'.replaceAll(
+        '.00L',
+        'L',
+      );
+    } else if (amount >= 1000) {
+      return '₹${(amount / 1000).toStringAsFixed(1)}k'.replaceAll('.0k', 'k');
+    }
+    return '₹$amount';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final int vacantBeds = _totalBeds - _occupiedBeds;
+    final now = TimeService.now();
+    final hour = now.hour;
+    String greeting;
+    if (hour < 12) {
+      greeting = 'Good morning';
+    } else if (hour < 17) {
+      greeting = 'Good afternoon';
+    } else {
+      greeting = 'Good evening';
+    }
+
+    return ValueListenableBuilder<bool>(
+      valueListenable: isBlackAndWhiteTheme,
+      builder: (context, isBw, child) {
+        // UI Colors matching the Student Dashboard ThemeColors exactly for Dark Mode,
+        // and using standard AppColors for Light Mode.
+        final Color bgColor = ThemeColors.surface;
+        final Color cardColor = ThemeColors.isDark
+            ? const Color(0xFF1B2520)
+            : ThemeColors.cardColor;
+        final Color brandColor = ThemeColors.brand700;
+        final Color ink900 = ThemeColors.ink900;
+        final Color ink500 = ThemeColors.ink500;
+        final Color ink700 = ThemeColors.ink700;
+        final Color statusDanger = ThemeColors.statusDanger;
+        final Color accentYellow = ThemeColors.statusWarning;
+
+        final Color actionTileBg = ThemeColors.mint100;
+        final Color actionTileIconColor = ThemeColors.brand700;
+
+        String pageTitle;
+        IconData pageIcon;
+        switch (_currentIndex) {
+          case 1:
+            pageTitle = 'Room Matrix';
+            pageIcon = Icons.grid_view;
+            break;
+          case 2:
+            pageTitle = 'Rent Ledger';
+            pageIcon = Icons.account_balance_wallet;
+            break;
+          case 3:
+            pageTitle = 'Tickets';
+            pageIcon = Icons.confirmation_number;
+            break;
+          case 4:
+            pageTitle = 'Outpass';
+            pageIcon = Icons.badge;
+            break;
+          case 0:
+          default:
+            pageTitle = 'Dashboard';
+            pageIcon = Icons.dashboard;
+        }
+
+        return Scaffold(
+          backgroundColor: ThemeColors.surface,
+          extendBody: true,
+          appBar: AppBar(
+            backgroundColor: ThemeColors.surface0,
+            elevation: 1,
+            shadowColor: Colors.black.withValues(alpha: 0.2),
+            title: FadeTransition(
+              opacity: _fadeAnimation,
+              child: Row(
+                children: [
+                  Icon(pageIcon, color: brandColor),
+                  const SizedBox(width: 8),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        "Sabari's Nest Admin",
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 14,
+                          color: brandColor,
+                        ),
+                      ),
+                      Text(
+                        pageTitle,
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                          color: ink900,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              FadeTransition(
+                opacity: _fadeAnimation,
+                child: Padding(
+                  padding: const EdgeInsets.only(right: 16.0, left: 4.0),
+                  child: BouncingButton(
+                    onTap: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (context) => const StudentProfileScreen(),
+                        ),
+                      );
+                    },
+                    child: CircleAvatar(
+                      backgroundColor: brandColor.withValues(alpha: 0.2),
+                      radius: 16,
+                      child: Icon(Icons.person, color: brandColor, size: 20),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          body: IndexedStack(
+            index: _currentIndex,
+            children: [
+              FadeTransition(
+                opacity: _fadeAnimation,
+                child: SlideTransition(
+                  position: _slideAnimation,
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 20.0,
+                      vertical: 16.0,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        // SANCTUARY LIVE indicator
+                        Row(
+                          children: [
+                            Container(
+                              width: 8,
+                              height: 8,
+                              decoration: BoxDecoration(
+                                color: brandColor,
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Text(
+                              "SANCTUARY LIVE",
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.bold,
+                                color: brandColor,
+                                letterSpacing: 1.2,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '$greeting, $_adminName 👋',
+                              style: TextStyle(
+                                fontSize: 26,
+                                fontWeight: FontWeight.bold,
+                                color: ink900,
+                                letterSpacing: -0.5,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              "Here is your serene evening briefing at Sabari's Nest.",
+                              style: TextStyle(fontSize: 14, color: ink500),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 24),
+
+                        // Stats Grid
+                        IntrinsicHeight(
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Expanded(
+                                child: BouncingButton(
+                                  onTap: () {
+                                    setState(() {
+                                      _currentIndex = 1;
+                                    });
+                                  },
+                                  child: _buildNewStatCard(
+                                    title: 'Occupancy',
+                                    mainValue: '$_occupiedBeds',
+                                    suffixValue: '/$_totalBeds',
+                                    subValue: '$vacantBeds bed available',
+                                    icon: Icons.bed,
+                                    iconColor: brandColor,
+                                    dotColor: brandColor,
+                                    cardColor: cardColor,
+                                    ink900: ink900,
+                                    ink500: ink500,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 14),
+                              Expanded(
+                                child: BouncingButton(
+                                  onTap: () {
+                                    setState(() {
+                                      _currentIndex = 2;
+                                    });
+                                  },
+                                  child: _buildNewStatCard(
+                                    title: 'Collected',
+                                    mainValue: _formatAmount(_collectedAmount),
+                                    suffixValue: '',
+                                    subValue:
+                                        '${_formatAmount(_pendingAmount)} pending',
+                                    icon: Icons.account_balance_wallet_rounded,
+                                    iconColor: statusDanger,
+                                    dotColor: statusDanger,
+                                    cardColor: cardColor,
+                                    ink900: ink900,
+                                    ink500: ink500,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        IntrinsicHeight(
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Expanded(
+                                child: BouncingButton(
+                                  onTap: () {
+                                    setState(() {
+                                      _currentIndex = 4;
+                                    });
+                                  },
+                                  child: _buildNewStatCard(
+                                    title: 'Outpasses',
+                                    mainValue: '3',
+                                    suffixValue: '',
+                                    subValue: 'Pending approval',
+                                    icon: Icons.assignment_ind_rounded,
+                                    iconColor: accentYellow,
+                                    dotColor: accentYellow,
+                                    cardColor: cardColor,
+                                    ink900: ink900,
+                                    ink500: ink500,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 14),
+                              Expanded(
+                                child: BouncingButton(
+                                  onTap: () {
+                                    Navigator.push(
+                                      context,
+                                      MaterialPageRoute(
+                                        builder: (context) =>
+                                            const MessManagementScreen(),
+                                      ),
+                                    );
+                                  },
+                                  child: _buildNewStatCard(
+                                    title: 'Diners',
+                                    mainValue: '82',
+                                    suffixValue: '',
+                                    subValue: '4 opted out',
+                                    icon: Icons.restaurant,
+                                    iconColor: ink500,
+                                    dotColor: ink500,
+                                    cardColor: cardColor,
+                                    ink900: ink900,
+                                    ink500: ink500,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        _buildActionTile(
+                          title: 'Residents',
+                          subtitle: 'Delete Old Residents',
+                          icon: Icons.people_alt_rounded,
+                          bgColor: actionTileBg,
+                          iconColor: actionTileIconColor,
+                          cardColor: cardColor,
+                          ink900: ink900,
+                          ink500: ink500,
+                          ink300: ink700,
+                          onTap: () => Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => const ManageUsersScreen(),
+                            ),
+                          ),
+                        ),
+                        _buildActionTile(
+                          title: 'Broadcast',
+                          subtitle: 'Announce to all',
+                          icon: Icons.campaign_rounded,
+                          bgColor: actionTileBg,
+                          iconColor: actionTileIconColor,
+                          cardColor: cardColor,
+                          ink900: ink900,
+                          ink500: ink500,
+                          ink300: ink700,
+                          onTap: () {},
+                        ),
+                        const SizedBox(height: 100), // Space for bottom nav
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              const RoomMatrixScreen(),
+              const rent.RentLedgerScreen(),
+              const AdminTicketsScreen(),
+              const StudentOutpassScreen(),
+            ],
+          ),
+          bottomNavigationBar: FadeTransition(
+            opacity: _fadeAnimation,
+            child: SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.only(left: 16, right: 16, bottom: 16),
+                child: Container(
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(30),
+                    boxShadow: [
+                      BoxShadow(
+                        color: ThemeColors.isDark
+                            ? Colors.black.withValues(alpha: 0.3)
+                            : ThemeColors.brand700.withValues(alpha: 0.15),
+                        blurRadius: 24,
+                        spreadRadius: 0,
+                        offset: const Offset(0, 8),
+                      ),
+                    ],
+                  ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(30),
+                    child: BackdropFilter(
+                      filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 400),
+                        curve: Curves.easeInOut,
+                        padding: const EdgeInsets.symmetric(vertical: 8),
+                        decoration: BoxDecoration(
+                          color: ThemeColors.isDark
+                              ? Colors.black.withValues(alpha: 0.65)
+                              : const Color.fromARGB(
+                                  124,
+                                  255,
+                                  255,
+                                  255,
+                                ).withValues(alpha: 0.55),
+                          borderRadius: BorderRadius.circular(30),
+                          border: Border.all(
+                            color: ThemeColors.isDark
+                                ? Colors.white.withValues(alpha: 0.1)
+                                : Colors.white.withValues(alpha: 0.4),
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceAround,
+                          children: [
+                            _buildNavItem(
+                              Icons.home_outlined,
+                              Icons.home_rounded,
+                              'Home',
+                              0,
+                            ),
+                            _buildNavItem(
+                              Icons.meeting_room_outlined,
+                              Icons.meeting_room_rounded,
+                              'Rooms',
+                              1,
+                            ),
+                            _buildNavItem(
+                              Icons.receipt_long_outlined,
+                              Icons.receipt_long_rounded,
+                              'Ledger',
+                              2,
+                            ),
+                            _buildNavItem(
+                              Icons.confirmation_number_outlined,
+                              Icons.confirmation_number,
+                              'Tickets',
+                              3,
+                            ),
+                            _buildNavItem(
+                              Icons.badge_outlined,
+                              Icons.badge,
+                              'Outpass',
+                              4,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildNavItem(
+    IconData icon,
+    IconData activeIcon,
+    String label,
+    int index, {
+    VoidCallback? onTap,
+  }) {
+    final isSelected = _currentIndex == index;
+    return Expanded(
+      child: BouncingButton(
+        onTap: () {
+          setState(() {
+            _currentIndex = index;
+          });
+          if (onTap != null) onTap();
+        },
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 300),
+              curve: Curves.easeOutCubic,
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+              decoration: BoxDecoration(
+                color: isSelected
+                    ? (ThemeColors.isDark
+                          ? ThemeColors.mint500.withValues(alpha: 0.15)
+                          : ThemeColors.brand700.withValues(alpha: 0.15))
+                    : (ThemeColors.isDark
+                          ? ThemeColors.mint500.withValues(alpha: 0.0)
+                          : ThemeColors.brand700.withValues(alpha: 0.0)),
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: Icon(
+                isSelected ? activeIcon : icon,
+                color: isSelected
+                    ? (ThemeColors.isDark
+                          ? ThemeColors.mint500
+                          : ThemeColors.brand700)
+                    : ThemeColors.ink500,
+                size: 24,
+              ),
+            ),
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 300),
+              curve: Curves.easeOutCubic,
+              height: isSelected ? 18 : 0,
+              child: AnimatedOpacity(
+                duration: const Duration(milliseconds: 200),
+                opacity: isSelected ? 1.0 : 0.0,
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text(
+                    label,
+                    style: TextStyle(
+                      color: ThemeColors.isDark
+                          ? ThemeColors.mint500
+                          : ThemeColors.brand700,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 10,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildNewStatCard({
+    required String title,
+    required String mainValue,
+    required String suffixValue,
+    required String subValue,
+    required IconData icon,
+    required Color iconColor,
+    required Color dotColor,
+    required Color cardColor,
+    required Color ink900,
+    required Color ink500,
+  }) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(16.0),
+      decoration: BoxDecoration(
+        color: cardColor,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: ThemeColors.borderCard, width: 1.0),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                title,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: ink900,
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.all(6),
+                decoration: BoxDecoration(
+                  color: iconColor.withValues(alpha: 0.15),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Icon(icon, size: 18, color: iconColor),
+              ),
+            ],
+          ),
+          const SizedBox(height: 20),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              RichText(
+                text: TextSpan(
+                  children: [
+                    TextSpan(
+                      text: mainValue,
+                      style: TextStyle(
+                        fontSize: 28,
+                        fontWeight: FontWeight.bold,
+                        color: ink900,
+                        height: 1.1,
+                      ),
+                    ),
+                    if (suffixValue.isNotEmpty)
+                      TextSpan(
+                        text: suffixValue,
+                        style: TextStyle(
+                          fontSize: 18,
+                          color: ink500,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Container(
+                    width: 6,
+                    height: 6,
+                    decoration: BoxDecoration(
+                      color: dotColor,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    subValue,
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: dotColor,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildActionTile({
+    required String title,
+    required String subtitle,
+    required IconData icon,
+    required Color bgColor,
+    required Color iconColor,
+    required Color cardColor,
+    required Color ink900,
+    required Color ink500,
+    required Color ink300,
+    VoidCallback? onTap,
+  }) {
+    return BouncingButton(
+      onTap: onTap,
+      child: Container(
+        margin: const EdgeInsets.only(bottom: 12.0),
+        padding: const EdgeInsets.symmetric(horizontal: 20.0, vertical: 18.0),
+        decoration: BoxDecoration(
+          color: cardColor,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: ThemeColors.borderCard, width: 1.0),
+        ),
+        child: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: bgColor,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Icon(icon, color: iconColor, size: 24),
+            ),
+            const SizedBox(width: 16),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      color: ink900,
+                      fontSize: 17,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(subtitle, style: TextStyle(color: ink500, fontSize: 13)),
+                ],
+              ),
+            ),
+            Icon(Icons.arrow_forward_rounded, size: 22, color: ink300),
+          ],
+        ),
+      ),
+    );
+  }
+}

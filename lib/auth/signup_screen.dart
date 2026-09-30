@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
-import 'main.dart'; // To access AppColors
-import 'bouncing_button.dart';
+import '../main.dart'; // To access AppColors
+import '../shared/bouncing_button.dart';
 
 class SignupScreen extends StatefulWidget {
   const SignupScreen({super.key});
@@ -46,10 +46,10 @@ class _SignupScreenState extends State<SignupScreen> {
         backgroundColor: AppColors.surface50,
         elevation: 0,
         leading: IconButton(
-          icon: const Icon(Icons.arrow_back, color: AppColors.ink900),
+          icon: Icon(Icons.arrow_back, color: AppColors.ink900),
           onPressed: () => Navigator.pop(context),
         ),
-        title: const Text("Sabari's Nest", style: TextStyle(color: AppColors.brand700, fontWeight: FontWeight.bold, fontSize: 16)),
+        title: Text("Sabari's Nest", style: TextStyle(color: AppColors.brand700, fontWeight: FontWeight.bold, fontSize: 16)),
         centerTitle: true,
       ),
       body: SafeArea(
@@ -79,17 +79,17 @@ class _SignupScreenState extends State<SignupScreen> {
                         children: [
                           Row(
                             children: [
-                              const Text('Join the Nest Family', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: AppColors.ink900)),
+                              Text('Join the Nest Family', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: AppColors.ink900)),
                               const SizedBox(width: 8),
                               Container(
                                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                                 decoration: BoxDecoration(color: AppColors.pink100, borderRadius: BorderRadius.circular(12)),
-                                child: const Text('New Joy', style: TextStyle(fontSize: 10, color: AppColors.statusDanger, fontWeight: FontWeight.bold)),
+                                child: Text('New Joy', style: TextStyle(fontSize: 10, color: AppColors.statusDanger, fontWeight: FontWeight.bold)),
                               )
                             ],
                           ),
                           const SizedBox(height: 2),
-                          const Text('Create your resident profile', style: TextStyle(fontSize: 12, color: AppColors.ink500)),
+                          Text('Create your resident profile', style: TextStyle(fontSize: 12, color: AppColors.ink500)),
                         ],
                       ),
                     )
@@ -109,7 +109,7 @@ class _SignupScreenState extends State<SignupScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text('I am joining as a', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: AppColors.ink700)),
+                    Text('I am joining as a', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: AppColors.ink700)),
                     const SizedBox(height: 8),
                     Container(
                       padding: const EdgeInsets.all(4),
@@ -123,7 +123,7 @@ class _SignupScreenState extends State<SignupScreen> {
                             child: BouncingButton(
                               onTap: () => setState(() => isStudent = true),
                               child: Container(
-                                padding: const EdgeInsets.symmetric(vertical: 10),
+                                padding: EdgeInsets.symmetric(vertical: 10),
                                 decoration: BoxDecoration(
                                   color: isStudent ? AppColors.brand700 : Colors.transparent,
                                   borderRadius: BorderRadius.circular(8),
@@ -137,7 +137,7 @@ class _SignupScreenState extends State<SignupScreen> {
                             child: BouncingButton(
                               onTap: () => setState(() => isStudent = false),
                               child: Container(
-                                padding: const EdgeInsets.symmetric(vertical: 10),
+                                padding: EdgeInsets.symmetric(vertical: 10),
                                 decoration: BoxDecoration(
                                   color: !isStudent ? AppColors.brand700 : Colors.transparent,
                                   borderRadius: BorderRadius.circular(8),
@@ -165,9 +165,9 @@ class _SignupScreenState extends State<SignupScreen> {
                     
                     Row(
                       children: [
-                        const Icon(Icons.family_restroom, color: AppColors.brand700, size: 20),
+                        Icon(Icons.family_restroom, color: AppColors.brand700, size: 20),
                         const SizedBox(width: 8),
-                        const Text('Guardian Contact', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: AppColors.ink900)),
+                        Text('Guardian Contact', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: AppColors.ink900)),
                       ],
                     ),
                     const SizedBox(height: 16),
@@ -205,8 +205,12 @@ class _SignupScreenState extends State<SignupScreen> {
                       height: 52,
                       child: ElevatedButton(
                         onPressed: (!isRulesAccepted || isLoading) ? null : () async {
-                          if (_emailController.text.trim().isEmpty || _passwordController.text.trim().isEmpty || _nameController.text.trim().isEmpty) {
+                          if (_emailController.text.trim().isEmpty || _passwordController.text.trim().isEmpty || _nameController.text.trim().isEmpty || _phoneController.text.trim().isEmpty) {
                             ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please fill all required fields.')));
+                            return;
+                          }
+                          if (_phoneController.text.trim().length != 10) {
+                            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please enter a valid 10-digit phone number.')));
                             return;
                           }
                           
@@ -229,15 +233,15 @@ class _SignupScreenState extends State<SignupScreen> {
                               showDialog(
                                 context: context,
                                 builder: (_) => AlertDialog(
-                                  title: const Text('Verify your email'),
-                                  content: const Text('We just sent a confirmation link to your email. You MUST click that link to confirm your account before you can log in!'),
+                                  title: Text('Verify your email'),
+                                  content: Text('We just sent a confirmation link to your email. You MUST click that link to confirm your account before you can log in!'),
                                   actions: [
                                     TextButton(
                                       onPressed: () {
                                         Navigator.pop(context); // Close dialog
                                         Navigator.pop(context); // Go back to login
                                       },
-                                      child: const Text('OK, I will check my email'),
+                                      child: Text('OK, I will check my email'),
                                     )
                                   ],
                                 ),
@@ -263,13 +267,13 @@ class _SignupScreenState extends State<SignupScreen> {
                           disabledBackgroundColor: AppColors.brand100,
                         ),
                         child: isLoading
-                            ? const CircularProgressIndicator(color: Colors.white)
+                            ? CircularProgressIndicator(color: Colors.white)
                             : Row(
                                 mainAxisAlignment: MainAxisAlignment.center,
                                 children: [
-                                  const Text('Continue to Digital Key', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
+                                  Text('Continue to Digital Key', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
                                   const SizedBox(width: 8),
-                                  const Icon(Icons.arrow_forward, size: 18),
+                                  Icon(Icons.arrow_forward, size: 18),
                                 ],
                               ),
                       ),
@@ -291,16 +295,16 @@ class _SignupScreenState extends State<SignupScreen> {
                     Container(
                       padding: const EdgeInsets.all(10),
                       decoration: BoxDecoration(color: Colors.white, shape: BoxShape.circle),
-                      child: const Icon(Icons.security, color: AppColors.statusDanger, size: 24),
+                      child: Icon(Icons.security, color: AppColors.statusDanger, size: 24),
                     ),
                     const SizedBox(width: 16),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Text("Women's Safety First", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: AppColors.ink900)),
+                          Text("Women's Safety First", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: AppColors.ink900)),
                           const SizedBox(height: 4),
-                          const Text("24/7 CCTV surveillance and female wardens on every floor.", style: TextStyle(fontSize: 12, color: AppColors.ink700)),
+                          Text("24/7 CCTV surveillance and female wardens on every floor.", style: TextStyle(fontSize: 12, color: AppColors.ink700)),
                         ],
                       ),
                     )
@@ -319,7 +323,7 @@ class _SignupScreenState extends State<SignupScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(label, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: AppColors.ink700)),
+        Text(label, style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: AppColors.ink700)),
         const SizedBox(height: 6),
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -335,11 +339,11 @@ class _SignupScreenState extends State<SignupScreen> {
                 child: TextField(
                   controller: controller,
                   obscureText: isPassword,
-                  style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500, color: AppColors.ink900),
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500, color: AppColors.ink900),
                   decoration: InputDecoration(
                     border: InputBorder.none,
                     hintText: hint,
-                    hintStyle: const TextStyle(color: AppColors.ink300, fontWeight: FontWeight.normal),
+                    hintStyle: TextStyle(color: AppColors.ink300, fontWeight: FontWeight.normal),
                   ),
                 ),
               ),
@@ -357,7 +361,7 @@ class _SignupScreenState extends State<SignupScreen> {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            const Text('Phone Number', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: AppColors.ink700)),
+            Text('Phone Number', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: AppColors.ink700)),
           ],
         ),
         const SizedBox(height: 6),
@@ -369,22 +373,22 @@ class _SignupScreenState extends State<SignupScreen> {
           ),
           child: Row(
             children: [
-              const Text('🇮🇳 +91', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: AppColors.ink700)),
+              Text('🇮🇳 +91', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: AppColors.ink700)),
               const SizedBox(width: 12),
               Expanded(
                 child: TextField(
                   controller: _phoneController,
                   keyboardType: TextInputType.phone,
                   inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                  style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500, color: AppColors.ink900),
-                  decoration: const InputDecoration(
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500, color: AppColors.ink900),
+                  decoration: InputDecoration(
                     border: InputBorder.none,
                     hintText: 'Mobile number',
                     hintStyle: TextStyle(color: AppColors.ink300, fontWeight: FontWeight.normal),
                   ),
                 ),
               ),
-              const Icon(Icons.phone_android, color: AppColors.ink500, size: 18),
+              Icon(Icons.phone_android, color: AppColors.ink500, size: 18),
             ],
           ),
         ),

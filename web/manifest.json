@@ -1,11 +1,11 @@
 {
-    "name": "hostel_admin",
-    "short_name": "hostel_admin",
+    "name": "Sabari's Nest",
+    "short_name": "Sabari's Nest",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
+    "background_color": "#3A655B",
+    "theme_color": "#3A655B",
+    "description": "Sabari's Nest - Hostel management app for students. View room details, pay rent, submit complaints, and request outpasses.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

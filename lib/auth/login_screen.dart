@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
-import 'main.dart'; // To access AppColors
+import '../main.dart'; // To access AppColors
 import 'signup_screen.dart';
-import 'bouncing_button.dart';
+import '../shared/bouncing_button.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -48,8 +48,8 @@ class _LoginScreenState extends State<LoginScreen> {
                     borderRadius: BorderRadius.circular(12),
                     child: Image.asset('assets/images/logo.png', height: 48, width: 48, fit: BoxFit.cover),
                   ),
-                  const SizedBox(width: 12),
-                  const Text("Sabari's Nest", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 22, color: AppColors.brand700)),
+                  SizedBox(width: 12),
+                  Text("Sabari's Nest", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 22, color: AppColors.brand700)),
                 ],
               ),
               const SizedBox(height: 4),
@@ -105,7 +105,7 @@ class _LoginScreenState extends State<LoginScreen> {
                                       AnimatedDefaultTextStyle(
                                         duration: const Duration(milliseconds: 250),
                                         style: TextStyle(color: isResident ? Colors.white : AppColors.ink700, fontWeight: FontWeight.bold, fontSize: 14, fontFamily: 'Inter'),
-                                        child: const Text('Resident Sign In'),
+                                        child: Text('Resident Sign In'),
                                       ),
                                     ],
                                   ),
@@ -127,7 +127,7 @@ class _LoginScreenState extends State<LoginScreen> {
                                       AnimatedDefaultTextStyle(
                                         duration: const Duration(milliseconds: 250),
                                         style: TextStyle(color: !isResident ? Colors.white : AppColors.ink700, fontWeight: FontWeight.bold, fontSize: 14, fontFamily: 'Inter'),
-                                        child: const Text('Staff & Warden'),
+                                        child: Text('Staff & Warden'),
                                       ),
                                     ],
                                   ),
@@ -155,7 +155,7 @@ class _LoginScreenState extends State<LoginScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('Email or Phone', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: AppColors.ink900)),
+                    Text('Email Address', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: AppColors.ink900)),
                     const SizedBox(height: 8),
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
@@ -175,7 +175,7 @@ class _LoginScreenState extends State<LoginScreen> {
                               style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: AppColors.ink900),
                               decoration: InputDecoration(
                                 border: InputBorder.none,
-                                hintText: 'Enter your email or 10-digit phone',
+                                hintText: 'Enter your email address',
                                 hintStyle: TextStyle(color: AppColors.ink300, fontWeight: FontWeight.normal),
                               ),
                             ),
@@ -235,11 +235,7 @@ class _LoginScreenState extends State<LoginScreen> {
                           
                           setState(() => isLoading = true);
                           try {
-                            final input = _emailController.text.trim();
-                            final isPhone = RegExp(r'^[0-9]{10}$').hasMatch(input);
-                            
-                            // To bypass Supabase's disabled Phone Auth, we convert phone numbers into dummy emails
-                            final loginEmail = isPhone ? '$input@sabarisnest.admin' : input;
+                            final loginEmail = _emailController.text.trim();
                             
                             final authResponse = await _supabase.auth.signInWithPassword(
                               email: loginEmail,
@@ -291,7 +287,7 @@ class _LoginScreenState extends State<LoginScreen> {
                           elevation: 0,
                         ),
                         child: isLoading
-                            ? const CircularProgressIndicator(color: Colors.white)
+                            ? CircularProgressIndicator(color: Colors.white)
                             : Row(
                                 mainAxisAlignment: MainAxisAlignment.center,
                                 children: [

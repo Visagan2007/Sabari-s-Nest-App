@@ -2,25 +2,32 @@ import 'package:flutter/material.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-import 'student_dashboard.dart';
-import 'login_screen.dart';
-import 'manage_users_screen.dart';
-import 'mess_management_screen.dart';
-import 'room_matrix_screen.dart';
-import 'rent_ledger_screen.dart' as rent;
-import 'bouncing_button.dart';
-import 'time_service.dart';
-
-import 'package:intl/intl.dart';
+import 'student/student_dashboard.dart';
+import 'auth/login_screen.dart';
+import 'shared/time_service.dart';
+import 'admin/admin_dashboard.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  await Supabase.initialize(
-    url: 'https://kkqeociwezdviwulfybo.supabase.co',
-    publishableKey: 'sb_publishable_aV_raM1jwTu_fEOtrA1rbw_6Z2f1u0T',
+  // Task 3: Read Supabase config from --dart-define environment variables
+  // Build with: flutter run --dart-define=SUPABASE_URL=... --dart-define=SUPABASE_ANON_KEY=...
+  const supabaseUrl = String.fromEnvironment(
+    'SUPABASE_URL',
+    defaultValue: 'https://kkqeociwezdviwulfybo.supabase.co',
+  );
+  const supabaseAnonKey = String.fromEnvironment(
+    'SUPABASE_ANON_KEY',
+    defaultValue: 'sb_publishable_aV_raM1jwTu_fEOtrA1rbw_6Z2f1u0T',
   );
 
+  await Supabase.initialize(
+    url: supabaseUrl,
+    publishableKey: supabaseAnonKey,
+  );
+
+  // Optimization 3: TimeService.init() runs non-blocking with graceful fallback & cache
+  // No longer blocks app startup — uses cached offset if API unreachable
   await TimeService.init();
 
   runApp(const HostelAdminApp());
@@ -59,34 +66,62 @@ class AppColors {
   static const Color ink300 = Color(0xFFB8BFBC);
 }
 
+// Global Theme Variables (used across multiple files)
+final ValueNotifier<bool> isBlackAndWhiteTheme = ValueNotifier<bool>(true);
+final ValueNotifier<ThemeMode> appThemeMode = ValueNotifier<ThemeMode>(ThemeMode.dark);
+
+void updateTheme() {
+  if (appThemeMode.value == ThemeMode.system) {
+    final brightness = WidgetsBinding.instance.platformDispatcher.platformBrightness;
+    isBlackAndWhiteTheme.value = brightness == Brightness.dark;
+  } else {
+    isBlackAndWhiteTheme.value = appThemeMode.value == ThemeMode.dark;
+  }
+}
+
 class HostelAdminApp extends StatelessWidget {
   const HostelAdminApp({super.key});
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Sabari\'s Nest',
-      theme: ThemeData(
-        useMaterial3: true,
-        scaffoldBackgroundColor: AppColors.surface,
-        fontFamily: 'Inter',
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: AppColors.brand700,
-          surface: AppColors.surface0,
-          primary: AppColors.brand700,
-        ),
-        pageTransitionsTheme: PageTransitionsTheme(
-          builders: <TargetPlatform, PageTransitionsBuilder>{
-            TargetPlatform.android: const ZoomPageTransitionsBuilder(),
-            TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
-            TargetPlatform.windows: const ZoomPageTransitionsBuilder(),
-            TargetPlatform.macOS: CupertinoPageTransitionsBuilder(),
-            TargetPlatform.linux: const ZoomPageTransitionsBuilder(),
-          },
-        ),
-      ),
-      home: const AuthGate(),
-      debugShowCheckedModeBanner: false,
+    return ValueListenableBuilder<ThemeMode>(
+      valueListenable: appThemeMode,
+      builder: (context, currentMode, child) {
+        return MaterialApp(
+          title: 'Sabari\'s Nest',
+          themeMode: currentMode,
+          theme: ThemeData(
+            useMaterial3: true,
+            scaffoldBackgroundColor: AppColors.surface,
+            fontFamily: 'Inter',
+            colorScheme: ColorScheme.fromSeed(
+              seedColor: AppColors.brand700,
+              surface: AppColors.surface0,
+              primary: AppColors.brand700,
+            ),
+            pageTransitionsTheme: PageTransitionsTheme(
+              builders: <TargetPlatform, PageTransitionsBuilder>{
+                TargetPlatform.android: const ZoomPageTransitionsBuilder(),
+                TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
+                TargetPlatform.windows: const ZoomPageTransitionsBuilder(),
+                TargetPlatform.macOS: CupertinoPageTransitionsBuilder(),
+                TargetPlatform.linux: const ZoomPageTransitionsBuilder(),
+              },
+            ),
+          ),
+          darkTheme: ThemeData.dark().copyWith(
+            scaffoldBackgroundColor: const Color(0xFF131514),
+            colorScheme: ColorScheme.fromSeed(
+              seedColor: AppColors.brand700,
+              surface: const Color(0xFF131514),
+              primary: AppColors.brand700,
+              brightness: Brightness.dark,
+            ),
+          ),
+          home: const AuthGate(),
+          debugShowCheckedModeBanner: false,
+        );
+      },
     );
   }
 }
@@ -122,462 +157,52 @@ class AuthGate extends StatelessWidget {
   }
 }
 
-// ADMIN UI (Pastel Greens & Pinks Style)
-class AdminDashboardScreen extends StatefulWidget {
-  const AdminDashboardScreen({super.key});
 
-  @override
-  State<AdminDashboardScreen> createState() => _AdminDashboardScreenState();
-}
 
-class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
-  final _supabase = Supabase.instance.client;
-  int _occupiedBeds = 0;
-  final int _totalBeds = 44;
-  String _adminName = 'Admin';
-
-  RealtimeChannel? _adminChannel;
-
-  @override
-  void initState() {
-    super.initState();
-    _fetchOccupancy();
-    _fetchProfile();
-    _fetchCollections();
-    _setupAdminChannel();
-  }
-
-  void _setupAdminChannel() {
-    _adminChannel = _supabase.channel('admin_actions');
-    _adminChannel!
-        .onBroadcast(
-          event: 'rent_updated',
-          callback: (payload) {
-            // Whenever rent is updated anywhere, refresh the dashboard stats!
-            _fetchCollections();
-          },
-        )
-        .subscribe();
-  }
-
-  @override
-  void dispose() {
-    if (_adminChannel != null) {
-      _supabase.removeChannel(_adminChannel!);
+class ThemeColors {
+  static bool get isDark {
+    if (isBlackAndWhiteTheme.value) return true;
+    if (appThemeMode.value == ThemeMode.dark) return true;
+    if (appThemeMode.value == ThemeMode.system) {
+      final brightness = WidgetsBinding.instance.platformDispatcher.platformBrightness;
+      return brightness == Brightness.dark;
     }
-    super.dispose();
+    return false;
   }
 
-  Future<void> _fetchProfile() async {
-    final user = _supabase.auth.currentUser;
-    if (user != null) {
-      try {
-        final res = await _supabase
-            .from('profiles')
-            .select('name')
-            .eq('id', user.id)
-            .maybeSingle();
-        if (mounted && res != null && res['name'] != null) {
-          setState(() {
-            _adminName = (res['name'] as String).split(' ')[0];
-          });
-        }
-      } catch (e) {
-        debugPrint('Error fetching profile: $e');
-      }
-    }
-  }
+  static Color get surface => isDark ? const Color(0xFF131514) : AppColors.surface;
+  static Color get surface0 => isDark ? const Color(0xFF131514) : AppColors.surface0;
+  static Color get surfaceContainerLow => isDark ? const Color(0xFF19221E) : AppColors.surfaceContainerLow;
+  static Color get surfaceContainer => isDark ? const Color(0xFF19221E) : AppColors.surfaceContainer;
+  static Color get surface50 => isDark ? const Color(0xFF19221E) : AppColors.surface50;
+  static Color get surface100 => isDark ? const Color(0xFF19221E) : AppColors.surface100;
+  
+  static Color get brand700 => isDark ? const Color(0xFF81C784) : AppColors.brand700;
+  static Color get brand600 => isDark ? const Color(0xFF66BB6A) : AppColors.brand600;
+  static Color get brand100 => isDark ? const Color(0xFF121A18) : AppColors.brand100;
 
-  Future<void> _fetchOccupancy() async {
-    try {
-      final res = await _supabase
-          .from('profiles')
-          .select()
-          .neq('role', 'admin')
-          .neq('role', 'warden')
-          .not('room_no', 'is', null);
-      if (mounted) {
-        setState(() {
-          _occupiedBeds = (res as List).length;
-        });
-      }
-    } catch (e) {
-      debugPrint('Error fetching occupancy: $e');
-    }
-  }
+  static Color get mint500 => isDark ? const Color(0xFF81C784) : AppColors.mint500;
+  static Color get mint100 => isDark ? const Color(0xFF121A18) : AppColors.mint100;
 
-  int _collectedAmount = 0;
-  int _pendingAmount = 0;
+  static Color get pink400 => isDark ? const Color(0xFFE57373) : AppColors.pink400;
+  static Color get pink100 => isDark ? const Color(0xFF3E1C1F) : AppColors.pink100;
+  
+  static Color get statusDanger => isDark ? const Color(0xFFEF5350) : AppColors.statusDanger;
+  static Color get statusWarning => isDark ? const Color(0xFFFFCA28) : AppColors.statusWarning;
+  static Color get warningBg => isDark ? const Color(0xFF332A1C) : AppColors.warningBg;
 
-  Future<void> _fetchCollections() async {
-    try {
-      final currentMonthStr = DateFormat('MMMM yyyy').format(TimeService.now());
-      final res = await _supabase
-          .from('rent_ledger')
-          .select()
-          .eq('month_year', currentMonthStr);
+  static Color get accentYellow => isDark ? const Color(0xFFFFD54F) : AppColors.accentYellow;
+  static Color get statusInfo => isDark ? const Color(0xFF64B5F6) : AppColors.statusInfo;
+  
+  static Color get secondary => isDark ? const Color(0xFF81C784) : AppColors.secondary;
+  static Color get tertiary => isDark ? const Color(0xFFE57373) : AppColors.tertiary;
+  static Color get borderCard => isDark ? Colors.white.withValues(alpha: 0.12) : AppColors.borderCard;
 
-      int collected = 0;
-      int pending = 0;
-      for (var invoice in res as List) {
-        final amountDue = invoice['amount_due'] as int? ?? 0;
-        final status = invoice['status'] as String? ?? '';
+  static Color get ink900 => isDark ? const Color(0xFFE0E0E0) : AppColors.ink900;
+  static Color get ink700 => isDark ? const Color(0xFFBDBDBD) : AppColors.ink700;
+  static Color get ink500 => isDark ? const Color(0xFF9E9E9E) : AppColors.ink500;
+  static Color get ink300 => isDark ? const Color(0xFF757575) : AppColors.ink300;
+  
+  static Color get cardColor => isDark ? const Color(0xFF19221E) : Colors.white;
 
-        if (status == 'paid') {
-          collected += amountDue;
-        } else {
-          pending += amountDue;
-        }
-      }
-
-      if (mounted) {
-        setState(() {
-          _collectedAmount = collected;
-          _pendingAmount = pending;
-        });
-      }
-    } catch (e) {
-      debugPrint('Error fetching collections: $e');
-    }
-  }
-
-  String _formatAmount(int amount) {
-    if (amount >= 100000) {
-      return '₹${(amount / 100000).toStringAsFixed(1)}L'.replaceAll('.0L', 'L');
-    } else if (amount >= 1000) {
-      return '₹${(amount / 1000).toStringAsFixed(1)}k'.replaceAll('.0k', 'k');
-    }
-    return '₹$amount';
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final int vacantBeds = _totalBeds - _occupiedBeds;
-
-    final now = TimeService.now();
-    final hour = now.hour;
-    String greeting;
-    if (hour < 12) {
-      greeting = 'Good morning';
-    } else if (hour < 17) {
-      greeting = 'Good afternoon';
-    } else {
-      greeting = 'Good evening';
-    }
-    final formattedDate = DateFormat('EEEE, d MMMM yyyy').format(now);
-
-    return Scaffold(
-      backgroundColor: AppColors.surface,
-      appBar: AppBar(
-        backgroundColor: AppColors.surface0,
-        elevation: 1,
-        shadowColor: Colors.black.withValues(alpha: 0.2),
-        title: Row(
-          children: [
-            const Icon(Icons.apartment, color: AppColors.brand700),
-            const SizedBox(width: 8),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  "Sabari's Nest",
-                  style: TextStyle(
-                    fontWeight: FontWeight.bold,
-                    fontSize: 16,
-                    color: AppColors.ink900,
-                  ),
-                ),
-                Text(
-                  "Block A • Admin",
-                  style: TextStyle(fontSize: 12, color: AppColors.ink500),
-                ),
-              ],
-            ),
-          ],
-        ),
-        actions: [
-          IconButton(
-            icon: const Icon(
-              Icons.notifications_outlined,
-              color: AppColors.ink700,
-            ),
-            onPressed: () {},
-          ),
-
-          Padding(
-            padding: const EdgeInsets.only(right: 16.0, left: 4.0),
-            child: CircleAvatar(
-              backgroundColor: AppColors.brand700,
-              radius: 16,
-              child: const Icon(Icons.person, color: Colors.white, size: 20),
-            ),
-          ),
-        ],
-      ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(20.0),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              '$greeting, $_adminName!',
-              style: const TextStyle(
-                fontSize: 24,
-                fontWeight: FontWeight.bold,
-                color: AppColors.ink900,
-                letterSpacing: -0.5,
-              ),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              formattedDate,
-              style: const TextStyle(fontSize: 14, color: AppColors.ink500),
-            ),
-            const SizedBox(height: 24),
-
-            // Stats Grid
-            GridView.count(
-              crossAxisCount: 2,
-              crossAxisSpacing: 16.0,
-              mainAxisSpacing: 16.0,
-              childAspectRatio: 1.0,
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              children: [
-                _buildStatCard(
-                  title: 'Occupancy',
-                  value: '$_occupiedBeds/$_totalBeds',
-                  subtitle: '$vacantBeds Vacant',
-                  icon: Icons.bed,
-                  bgColor: AppColors.mint100,
-                  iconColor: AppColors.brand700,
-                ),
-                _buildStatCard(
-                  title: 'Collections',
-                  value: _formatAmount(_collectedAmount),
-                  subtitle: '${_formatAmount(_pendingAmount)} Pending',
-                  icon: Icons.account_balance_wallet,
-                  bgColor: AppColors.pink100,
-                  iconColor: AppColors.statusDanger,
-                ),
-                _buildStatCard(
-                  title: 'Outpasses',
-                  value: '3',
-                  subtitle: 'Pending',
-                  icon: Icons.badge,
-                  bgColor: AppColors.pink100,
-                  iconColor: AppColors.statusDanger,
-                ),
-                BouncingButton(
-                  onTap: () {
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (context) => const MessManagementScreen(),
-                      ),
-                    );
-                  },
-                  child: _buildStatCard(
-                    title: 'Mess Count',
-                    value: 'Manage',
-                    subtitle: 'View Opt-outs',
-                    icon: Icons.restaurant,
-                    bgColor: AppColors.mint100,
-                    iconColor: AppColors.brand700,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 32),
-
-            const Text(
-              'Operations',
-              style: TextStyle(
-                fontSize: 20,
-                fontWeight: FontWeight.bold,
-                color: AppColors.ink900,
-              ),
-            ),
-            const SizedBox(height: 16),
-            _buildActionTile(
-              title: 'Room & Bed Matrix',
-              subtitle: 'Manage allocations',
-              icon: Icons.grid_view,
-              bgColor: AppColors.mint100,
-              iconColor: AppColors.brand700,
-              onTap: () => Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const RoomMatrixScreen()),
-              ).then((_) => _fetchOccupancy()),
-            ),
-            _buildActionTile(
-              title: 'Manage Residents',
-              subtitle: 'View and delete user accounts',
-              icon: Icons.group,
-              bgColor: AppColors.mint100,
-              iconColor: AppColors.brand700,
-              onTap: () => Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const ManageUsersScreen()),
-              ),
-            ),
-            _buildActionTile(
-              title: 'Rent Ledger',
-              subtitle: 'Track payments & generate invoices',
-              icon: Icons.receipt_long,
-              bgColor: AppColors.mint100,
-              iconColor: AppColors.brand700,
-              onTap: () => Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => const rent.RentLedgerScreen(),
-                ),
-              ).then((_) => _fetchCollections()),
-            ),
-            _buildActionTile(
-              title: 'Tickets',
-              subtitle: '7 Tickets (2 Urgent)',
-              icon: Icons.build_circle,
-              bgColor: AppColors.warningBg,
-              iconColor: AppColors.statusWarning,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildStatCard({
-    required String title,
-    required String value,
-    required String subtitle,
-    required IconData icon,
-    required Color bgColor,
-    required Color iconColor,
-  }) {
-    return Container(
-      decoration: BoxDecoration(
-        color: AppColors.surface0,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: AppColors.surfaceContainer),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.02),
-            blurRadius: 8,
-            offset: const Offset(0, 2),
-          ),
-        ],
-      ),
-      padding: const EdgeInsets.all(16.0),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Container(
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: bgColor,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Icon(icon, size: 22, color: iconColor),
-              ),
-            ],
-          ),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                value,
-                style: const TextStyle(
-                  fontSize: 26,
-                  fontWeight: FontWeight.bold,
-                  color: AppColors.ink900,
-                ),
-              ),
-              Text(
-                title,
-                style: const TextStyle(
-                  fontSize: 12,
-                  color: AppColors.ink500,
-                  fontWeight: FontWeight.w600,
-                  letterSpacing: 0.5,
-                ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                subtitle,
-                style: TextStyle(
-                  fontSize: 12,
-                  color: iconColor,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildActionTile({
-    required String title,
-    required String subtitle,
-    required IconData icon,
-    required Color bgColor,
-    required Color iconColor,
-    VoidCallback? onTap,
-  }) {
-    return BouncingButton(
-      onTap: onTap,
-      child: Container(
-        margin: const EdgeInsets.only(bottom: 12.0),
-        decoration: BoxDecoration(
-          color: AppColors.surface0,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: AppColors.surfaceContainer),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.02),
-              blurRadius: 8,
-              offset: const Offset(0, 2),
-            ),
-          ],
-        ),
-        child: ListTile(
-          contentPadding: const EdgeInsets.symmetric(
-            horizontal: 16.0,
-            vertical: 8.0,
-          ),
-          leading: Container(
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: bgColor,
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Icon(icon, color: iconColor),
-          ),
-          title: Text(
-            title,
-            style: const TextStyle(
-              fontWeight: FontWeight.bold,
-              color: AppColors.ink900,
-              fontSize: 16,
-            ),
-          ),
-          subtitle: Text(
-            subtitle,
-            style: const TextStyle(color: AppColors.ink500, fontSize: 13),
-          ),
-          trailing: const Icon(
-            Icons.arrow_forward_ios_rounded,
-            size: 16,
-            color: AppColors.ink300,
-          ),
-        ),
-      ),
-    );
-  }
 }

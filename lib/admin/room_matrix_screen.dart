@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
-import 'main.dart'; // AppColors
-import 'bouncing_button.dart';
+import '../main.dart'; // AppColors
+import '../shared/bouncing_button.dart';
 
 class RoomMatrixScreen extends StatefulWidget {
   const RoomMatrixScreen({super.key});
@@ -45,9 +45,12 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
   }
 
   Future<void> _fetchData() async {
+    if (!mounted) return;
     setState(() => _isLoading = true);
     try {
       final res = await _supabase.from('profiles').select().neq('role', 'admin').neq('role', 'warden');
+      // Bug 3 Fix: Guard against setState after dispose
+      if (!mounted) return;
         _residents = List<Map<String, dynamic>>.from(res);
         _occupantsByBed.clear();
         for (var r in _residents) {
@@ -58,6 +61,7 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
     } catch (e) {
       debugPrint('Error fetching residents: $e');
     }
+    if (!mounted) return;
     setState(() => _isLoading = false);
   }
 
@@ -80,16 +84,16 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
       builder: (context) {
         return Container(
           padding: const EdgeInsets.symmetric(vertical: 20),
-          decoration: const BoxDecoration(color: AppColors.surface0, borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+          decoration: BoxDecoration(color: ThemeColors.surface0, borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Padding(
+              Padding(
                 padding: EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-                child: Text('Assign Resident to Bed', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: AppColors.ink900)),
+                child: Text('Assign Resident to Bed', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: ThemeColors.ink900)),
               ),
-              const Divider(color: AppColors.surfaceContainer),
+              Divider(color: ThemeColors.surfaceContainer),
               Flexible(
                 child: ListView.builder(
                   shrinkWrap: true,
@@ -98,9 +102,9 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
                     final res = unassignedResidents[index];
                     return ListTile(
                       leading: CircleAvatar(
-                        backgroundColor: AppColors.mint100,
+                        backgroundColor: ThemeColors.mint100,
                         backgroundImage: res['avatar_url'] != null ? NetworkImage(res['avatar_url']) : null,
-                        child: res['avatar_url'] == null ? Text(res['name'][0].toUpperCase(), style: const TextStyle(color: AppColors.brand700, fontWeight: FontWeight.bold)) : null,
+                        child: res['avatar_url'] == null ? Text(res['name'][0].toUpperCase(), style: TextStyle(color: ThemeColors.brand700, fontWeight: FontWeight.bold)) : null,
                       ),
                       title: Text(res['name'], style: const TextStyle(fontWeight: FontWeight.bold)),
                       subtitle: Text(res['phone'] ?? 'No phone', style: const TextStyle(fontSize: 12)),
@@ -118,6 +122,12 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
     if (selectedResident != null) {
       // Update in DB
       try {
+        final existing = await _supabase.from('profiles').select().eq('room_no', roomNo).eq('bed_no', bedNo).maybeSingle();
+        if (existing != null) {
+          if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: Bed already occupied by ${existing['name']}')));
+          return;
+        }
+
         final data = await _supabase.from('profiles').update({
           'room_no': roomNo,
           'bed_no': bedNo,
@@ -141,14 +151,14 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
     final confirm = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Unassign Resident?'),
+        title: Text('Unassign Resident?'),
         content: Text('Remove ${occupant['name']} from Room $roomNo Bed $bedNo?'),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.pop(context, false), child: Text('Cancel')),
           ElevatedButton(
             onPressed: () => Navigator.pop(context, true),
-            style: ElevatedButton.styleFrom(backgroundColor: AppColors.statusDanger, foregroundColor: Colors.white),
-            child: const Text('Unassign'),
+            style: ElevatedButton.styleFrom(backgroundColor: ThemeColors.statusDanger, foregroundColor: Colors.white),
+            child: Text('Unassign'),
           ),
         ],
       ),
@@ -175,18 +185,11 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
   @override
   Widget build(BuildContext context) {
     if (_isLoading) {
-      return const Scaffold(backgroundColor: AppColors.surface, body: Center(child: CircularProgressIndicator(color: AppColors.brand700)));
+      return Scaffold(backgroundColor: ThemeColors.surface, body: Center(child: CircularProgressIndicator(color: ThemeColors.brand700)));
     }
 
     return Scaffold(
-      backgroundColor: AppColors.surface,
-      appBar: AppBar(
-        backgroundColor: AppColors.surface0,
-        elevation: 1,
-        shadowColor: Colors.black.withValues(alpha: 0.05),
-        title: const Text('Room & Bed Matrix', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: AppColors.ink900)),
-        iconTheme: const IconThemeData(color: AppColors.brand700),
-      ),
+      backgroundColor: ThemeColors.surface,
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(20),
         child: Column(
@@ -195,6 +198,7 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
             _buildOverviewCards(),
             const SizedBox(height: 24),
             ..._floorsTemplate.map((floor) => _buildFloorSection(floor)),
+            const SizedBox(height: 100), // Space for floating bottom nav
           ],
         ),
       ),
@@ -217,15 +221,15 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
       children: [
         Expanded(
           child: Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(color: AppColors.mint100, borderRadius: BorderRadius.circular(16)),
+            padding: EdgeInsets.all(16),
+            decoration: BoxDecoration(color: ThemeColors.mint100, borderRadius: BorderRadius.circular(16)),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Icon(Icons.bed, color: AppColors.brand700),
-                const SizedBox(height: 8),
-                Text('$occupiedBeds / $totalBeds', style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: AppColors.brand700)),
-                const Text('Occupied Beds', style: TextStyle(fontSize: 12, color: AppColors.brand700, fontWeight: FontWeight.bold)),
+                Icon(Icons.bed, color: ThemeColors.brand700),
+                SizedBox(height: 8),
+                Text('$occupiedBeds / $totalBeds', style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: ThemeColors.brand700)),
+                Text('Occupied Beds', style: TextStyle(fontSize: 12, color: ThemeColors.brand700, fontWeight: FontWeight.bold)),
               ],
             ),
           ),
@@ -234,14 +238,14 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
         Expanded(
           child: Container(
             padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(color: vacantBeds > 0 ? AppColors.warningBg : AppColors.surface50, borderRadius: BorderRadius.circular(16)),
+            decoration: BoxDecoration(color: vacantBeds > 0 ? ThemeColors.warningBg : ThemeColors.surface50, borderRadius: BorderRadius.circular(16)),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Icon(Icons.event_seat, color: vacantBeds > 0 ? AppColors.statusWarning : AppColors.ink500),
+                Icon(Icons.event_seat, color: vacantBeds > 0 ? ThemeColors.statusWarning : ThemeColors.ink500),
                 const SizedBox(height: 8),
-                Text('$vacantBeds', style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: vacantBeds > 0 ? AppColors.statusWarning : AppColors.ink500)),
-                Text('Vacant Beds', style: TextStyle(fontSize: 12, color: vacantBeds > 0 ? AppColors.statusWarning : AppColors.ink500, fontWeight: FontWeight.bold)),
+                Text('$vacantBeds', style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: vacantBeds > 0 ? ThemeColors.statusWarning : ThemeColors.ink500)),
+                Text('Vacant Beds', style: TextStyle(fontSize: 12, color: vacantBeds > 0 ? ThemeColors.statusWarning : ThemeColors.ink500, fontWeight: FontWeight.bold)),
               ],
             ),
           ),
@@ -254,7 +258,7 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(floor['floor_name'], style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: AppColors.ink900)),
+        Text(floor['floor_name'], style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: ThemeColors.ink900)),
         const SizedBox(height: 16),
         ListView.builder(
           shrinkWrap: true,
@@ -286,9 +290,9 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
     return Container(
       margin: const EdgeInsets.only(bottom: 16),
       decoration: BoxDecoration(
-        color: AppColors.surface0,
+        color: ThemeColors.surface0,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: AppColors.surfaceContainer),
+        border: Border.all(color: ThemeColors.surfaceContainer),
         boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.02), blurRadius: 8, offset: const Offset(0, 2))],
       ),
       child: Column(
@@ -296,7 +300,7 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
         children: [
           Container(
             padding: const EdgeInsets.all(16),
-            decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: AppColors.surfaceContainer))),
+            decoration: BoxDecoration(border: Border(bottom: BorderSide(color: ThemeColors.surfaceContainer))),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
@@ -304,25 +308,25 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
                   children: [
                     Container(
                       padding: const EdgeInsets.all(8),
-                      decoration: BoxDecoration(color: isFull ? AppColors.surface50 : AppColors.warningBg, borderRadius: BorderRadius.circular(8)),
-                      child: Icon(Icons.meeting_room, color: isFull ? AppColors.ink500 : AppColors.statusWarning, size: 20),
+                      decoration: BoxDecoration(color: isFull ? ThemeColors.surface50 : ThemeColors.warningBg, borderRadius: BorderRadius.circular(8)),
+                      child: Icon(Icons.meeting_room, color: isFull ? ThemeColors.ink500 : ThemeColors.statusWarning, size: 20),
                     ),
                     const SizedBox(width: 12),
                     Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text('Room $roomNo', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: AppColors.ink900)),
-                        Text(room['type'], style: const TextStyle(fontSize: 12, color: AppColors.ink500)),
+                        Text('Room $roomNo', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: ThemeColors.ink900)),
+                        Text(room['type'], style: TextStyle(fontSize: 12, color: ThemeColors.ink500)),
                       ],
                     ),
                   ],
                 ),
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                  decoration: BoxDecoration(color: isFull ? AppColors.surface50 : AppColors.warningBg, borderRadius: BorderRadius.circular(12)),
+                  decoration: BoxDecoration(color: isFull ? ThemeColors.surface50 : ThemeColors.warningBg, borderRadius: BorderRadius.circular(12)),
                   child: Text(
                     isFull ? 'FULL' : '$vacantCount VACANT',
-                    style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: isFull ? AppColors.ink500 : AppColors.statusWarning),
+                    style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: isFull ? ThemeColors.ink500 : ThemeColors.statusWarning),
                   ),
                 )
               ],
@@ -357,27 +361,27 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
         }
       },
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        padding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
         decoration: BoxDecoration(
-          color: isVacant ? AppColors.surface0 : AppColors.mint100,
+          color: isVacant ? ThemeColors.surface0 : ThemeColors.mint100,
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: isVacant ? AppColors.surfaceContainer : AppColors.mint100),
+          border: Border.all(color: isVacant ? ThemeColors.surfaceContainer : ThemeColors.mint100),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(isVacant ? Icons.single_bed : Icons.person, size: 16, color: isVacant ? AppColors.ink500 : AppColors.brand700),
+            Icon(isVacant ? Icons.single_bed : Icons.person, size: 16, color: isVacant ? ThemeColors.ink500 : ThemeColors.brand700),
             const SizedBox(width: 8),
             Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('Bed $bedLetter', style: TextStyle(fontSize: 10, color: isVacant ? AppColors.ink500 : AppColors.brand700, fontWeight: FontWeight.bold)),
+                Text('Bed $bedLetter', style: TextStyle(fontSize: 10, color: isVacant ? ThemeColors.ink500 : ThemeColors.brand700, fontWeight: FontWeight.bold)),
                 Text(
                   isVacant ? 'Add Assignee' : (occupant['name'] ?? 'Unknown'),
                   style: TextStyle(
                     fontSize: 13,
                     fontWeight: isVacant ? FontWeight.normal : FontWeight.bold,
-                    color: isVacant ? AppColors.ink500 : AppColors.brand700,
+                    color: isVacant ? ThemeColors.ink500 : ThemeColors.brand700,
                   ),
                 ),
               ],

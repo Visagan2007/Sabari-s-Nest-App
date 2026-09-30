@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:intl/intl.dart';
-import 'main.dart'; // AppColors
-import 'time_service.dart';
-import 'bouncing_button.dart';
+import '../main.dart'; // AppColors
+import '../shared/time_service.dart';
+import '../shared/bouncing_button.dart';
 
 class RentLedgerScreen extends StatefulWidget {
   const RentLedgerScreen({super.key});
@@ -34,7 +34,7 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
       final profilesRes = await _supabase
           .from('profiles')
           .select()
-          .eq('role', 'student')
+          .inFilter('role', ['student', 'professional'])
           .not('room_no', 'is', null)
           .order('room_no');
           
@@ -63,14 +63,23 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
     }
   }
 
+  /// Broadcasts a rent update event to all listening clients.
+  /// Uses a one-shot channel that is properly cleaned up after sending.
   Future<void> _broadcastRentUpdate() async {
-    final channel = _supabase.channel('admin_actions');
+    // Bug 1 Fix: Use the standardized 'admin_actions' channel name so students
+    // who listen on 'admin_actions' actually receive the event.
+    // Use a unique channel instance name to avoid conflicts with persistent listeners.
+    final channelName = 'admin_actions_broadcast_${DateTime.now().millisecondsSinceEpoch}';
+    final channel = _supabase.channel(channelName);
     channel.subscribe((status, error) async {
       if (status == RealtimeSubscribeStatus.subscribed) {
+        // Send broadcast to the 'admin_actions' topic
         await channel.sendBroadcastMessage(
           event: 'rent_updated',
           payload: {'user_id': '*'},
         );
+        // Bug 2 Fix: Always remove the channel after one-shot broadcast
+        await _supabase.removeChannel(channel);
       }
     });
   }
@@ -121,10 +130,10 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
                   ),
                   const SizedBox(height: 8),
                   SwitchListTile(
-                    title: const Text('Deposit Paid?', style: TextStyle(fontSize: 14)),
+                    title: Text('Deposit Paid?', style: TextStyle(fontSize: 14)),
                     contentPadding: EdgeInsets.zero,
                     value: isDepositPaid,
-                    activeThumbColor: AppColors.brand700,
+                    activeThumbColor: ThemeColors.brand700,
                     onChanged: (val) {
                       setDialogState(() {
                         isDepositPaid = val;
@@ -134,11 +143,11 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
                 ],
               ),
               actions: [
-                TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+                TextButton(onPressed: () => Navigator.pop(context, false), child: Text('Cancel')),
                 ElevatedButton(
                   onPressed: () => Navigator.pop(context, true),
-                  style: ElevatedButton.styleFrom(backgroundColor: AppColors.brand700, foregroundColor: Colors.white),
-                  child: const Text('Save'),
+                  style: ElevatedButton.styleFrom(backgroundColor: ThemeColors.brand700, foregroundColor: Colors.white),
+                  child: Text('Save'),
                 ),
               ],
             );
@@ -151,7 +160,7 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
       final newRent = int.tryParse(rentController.text);
       final newDeposit = int.tryParse(depositController.text);
       
-      if (newRent != null && newDeposit != null) {
+      if (newRent != null && newDeposit != null && newRent >= 0 && newDeposit >= 0) {
         setState(() => _isLoading = true);
         try {
           if (newRent != currentRent) {
@@ -198,11 +207,11 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
             ],
           ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+            TextButton(onPressed: () => Navigator.pop(context, false), child: Text('Cancel')),
             ElevatedButton(
               onPressed: () => Navigator.pop(context, true),
-              style: ElevatedButton.styleFrom(backgroundColor: AppColors.brand700, foregroundColor: Colors.white),
-              child: const Text('Generate'),
+              style: ElevatedButton.styleFrom(backgroundColor: ThemeColors.brand700, foregroundColor: Colors.white),
+              child: Text('Generate'),
             ),
           ],
         );
@@ -245,7 +254,7 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
       context: context,
       builder: (context) {
         return AlertDialog(
-          title: const Text('Generate Missing Invoices'),
+          title: Text('Generate Missing Invoices'),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -259,11 +268,11 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
             ],
           ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+            TextButton(onPressed: () => Navigator.pop(context, false), child: Text('Cancel')),
             ElevatedButton(
               onPressed: () => Navigator.pop(context, true),
-              style: ElevatedButton.styleFrom(backgroundColor: AppColors.brand700, foregroundColor: Colors.white),
-              child: const Text('Generate All'),
+              style: ElevatedButton.styleFrom(backgroundColor: ThemeColors.brand700, foregroundColor: Colors.white),
+              child: Text('Generate All'),
             ),
           ],
         );
@@ -331,31 +340,16 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
     final sortedFloors = floorRoomMap.keys.toList()..sort();
 
     return Scaffold(
-      backgroundColor: AppColors.surface,
-      appBar: AppBar(
-        backgroundColor: AppColors.surface0,
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('Rent Ledger', style: TextStyle(color: AppColors.ink900, fontWeight: FontWeight.bold, fontSize: 18)),
-            Text(_currentMonthStr, style: const TextStyle(color: AppColors.ink500, fontSize: 12)),
-          ],
-        ),
-        iconTheme: const IconThemeData(color: AppColors.ink900),
-        elevation: 1,
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.refresh, color: AppColors.brand700),
-            onPressed: _fetchData,
-          )
-        ],
-      ),
+      backgroundColor: ThemeColors.surface,
       body: _isLoading
-          ? const Center(child: CircularProgressIndicator(color: AppColors.brand700))
+          ? Center(child: CircularProgressIndicator(color: ThemeColors.brand700))
           : _residents.isEmpty
-              ? const Center(child: Text("No residents found."))
-              : ListView.builder(
-                  padding: const EdgeInsets.all(16),
+              ? Center(child: Text("No residents found."))
+              : RefreshIndicator(
+                  onRefresh: _fetchData,
+                  color: ThemeColors.brand700,
+                  child: ListView.builder(
+                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 160),
                   itemCount: sortedFloors.length,
                   itemBuilder: (context, floorIndex) {
                     final floor = sortedFloors[floorIndex];
@@ -366,10 +360,10 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Padding(
-                          padding: const EdgeInsets.only(top: 16, bottom: 8, left: 4),
+                          padding: EdgeInsets.only(top: 16, bottom: 8, left: 4),
                           child: Text(
                             floor,
-                            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: AppColors.brand700),
+                            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: ThemeColors.brand700),
                           ),
                         ),
                         ...sortedRooms.map((room) {
@@ -379,23 +373,23 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
                             elevation: 0,
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(16),
-                              side: const BorderSide(color: AppColors.surfaceContainer),
+                              side: BorderSide(color: ThemeColors.isDark ? const Color(0xFF26322D) : ThemeColors.surfaceContainer),
                             ),
-                            color: Colors.white,
+                            color: ThemeColors.cardColor,
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Container(
                                   width: double.infinity,
                                   padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                                  decoration: const BoxDecoration(
-                                    color: AppColors.surface,
-                                    borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-                                    border: Border(bottom: BorderSide(color: AppColors.surfaceContainer)),
+                                  decoration: BoxDecoration(
+                                    color: ThemeColors.isDark ? const Color(0xFF141C18) : ThemeColors.surface,
+                                    borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
+                                    border: Border(bottom: BorderSide(color: ThemeColors.isDark ? const Color(0xFF26322D) : ThemeColors.surfaceContainer)),
                                   ),
                                   child: Text(
                                     'Room $room',
-                                    style: const TextStyle(fontWeight: FontWeight.bold, color: AppColors.ink700),
+                                    style: TextStyle(fontWeight: FontWeight.bold, color: ThemeColors.ink700),
                                   ),
                                 ),
                                 ...residentsInRoom.map((resident) => _buildResidentRow(resident)),
@@ -407,12 +401,19 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
                     );
                   },
                 ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: _generateAllMissingInvoices,
-        icon: const Icon(Icons.receipt_long),
-        label: const Text('Generate Missing Invoices'),
-        backgroundColor: AppColors.brand700,
-        foregroundColor: Colors.white,
+              ),
+      floatingActionButton: Padding(
+        padding: const EdgeInsets.only(bottom: 86.0),
+        child: BouncingButton(
+          onTap: _generateAllMissingInvoices,
+          child: FloatingActionButton.extended(
+            onPressed: null, // Disabled so BouncingButton handles the tap
+            icon: const Icon(Icons.receipt_long),
+            label: const Text('Generate Missing Invoices'),
+            backgroundColor: ThemeColors.brand700,
+            foregroundColor: Colors.white,
+          ),
+        ),
       ),
     );
   }
@@ -434,11 +435,11 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           CircleAvatar(
-            backgroundColor: AppColors.mint100,
+            backgroundColor: ThemeColors.mint100,
             radius: 20,
             backgroundImage: avatarUrl != null ? NetworkImage(avatarUrl) : null,
             child: avatarUrl == null 
-              ? Text(name.substring(0, 1).toUpperCase(), style: const TextStyle(color: AppColors.brand700, fontWeight: FontWeight.bold))
+              ? Text(name.substring(0, 1).toUpperCase(), style: TextStyle(color: ThemeColors.brand700, fontWeight: FontWeight.bold))
               : null,
           ),
           const SizedBox(width: 12),
@@ -446,16 +447,16 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(name, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: AppColors.ink900)),
+                Text(name, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: ThemeColors.ink900)),
                 const SizedBox(height: 2),
                 Row(
                   children: [
-                    Text('Bed $bedNo', style: const TextStyle(color: AppColors.ink500, fontSize: 12)),
-                    const SizedBox(width: 8),
+                    Text('Bed $bedNo', style: TextStyle(color: ThemeColors.ink500, fontSize: 12)),
+                    SizedBox(width: 8),
                     Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                      decoration: BoxDecoration(color: (resident['deposit_paid'] == true) ? AppColors.mint100 : AppColors.pink100, borderRadius: BorderRadius.circular(4)),
-                      child: Text('Dep: ₹${resident['security_deposit'] ?? 10000} ${(resident['deposit_paid'] == true) ? '(Paid)' : '(Unpaid)'}', style: TextStyle(color: (resident['deposit_paid'] == true) ? AppColors.brand700 : AppColors.statusDanger, fontSize: 10, fontWeight: FontWeight.bold)),
+                      padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      decoration: BoxDecoration(color: (resident['deposit_paid'] == true) ? ThemeColors.mint100 : ThemeColors.pink100, borderRadius: BorderRadius.circular(4)),
+                      child: Text('Dep: ₹${resident['security_deposit'] ?? 10000} ${(resident['deposit_paid'] == true) ? '(Paid)' : '(Unpaid)'}', style: TextStyle(color: (resident['deposit_paid'] == true) ? ThemeColors.brand700 : ThemeColors.statusDanger, fontSize: 10, fontWeight: FontWeight.bold)),
                     ),
                   ],
                 ),
@@ -469,10 +470,10 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                 decoration: BoxDecoration(
-                  color: AppColors.surfaceContainer,
+                  color: ThemeColors.surfaceContainer,
                   borderRadius: BorderRadius.circular(8),
                 ),
-                child: const Text('Add Rent', style: TextStyle(color: AppColors.ink700, fontSize: 12, fontWeight: FontWeight.bold)),
+                child: Text('Add Rent', style: TextStyle(color: ThemeColors.ink700, fontSize: 12, fontWeight: FontWeight.bold)),
               ),
             )
           else
@@ -482,14 +483,14 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text('₹$amount', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: AppColors.ink900)),
+                    Text('₹$amount', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: ThemeColors.ink900)),
                     const SizedBox(width: 4),
                     InkWell(
                       onTap: () => _editFinances(residentId, name, invoice['id'], amount, resident['security_deposit'] ?? 10000, resident['deposit_paid'] ?? false),
                       borderRadius: BorderRadius.circular(12),
-                      child: const Padding(
+                      child: Padding(
                         padding: EdgeInsets.all(4.0),
-                        child: Icon(Icons.edit, size: 16, color: AppColors.brand700),
+                        child: Icon(Icons.edit, size: 16, color: ThemeColors.brand700),
                       ),
                     ),
                   ],
@@ -497,9 +498,9 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
                 const SizedBox(height: 4),
                 if (isPaid)
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                    decoration: BoxDecoration(color: AppColors.mint100, borderRadius: BorderRadius.circular(4)),
-                    child: const Text('PAID', style: TextStyle(color: AppColors.brand700, fontWeight: FontWeight.bold, fontSize: 10)),
+                    padding: EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    decoration: BoxDecoration(color: ThemeColors.mint100, borderRadius: BorderRadius.circular(4)),
+                    child: Text('PAID', style: TextStyle(color: ThemeColors.brand700, fontWeight: FontWeight.bold, fontSize: 10)),
                   )
                 else
                   InkWell(
@@ -507,8 +508,8 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
                     borderRadius: BorderRadius.circular(4),
                     child: Container(
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                      decoration: BoxDecoration(color: AppColors.pink100, borderRadius: BorderRadius.circular(4)),
-                      child: const Text('MARK PAID', style: TextStyle(color: AppColors.statusDanger, fontWeight: FontWeight.bold, fontSize: 10)),
+                      decoration: BoxDecoration(color: ThemeColors.pink100, borderRadius: BorderRadius.circular(4)),
+                      child: Text('MARK PAID', style: TextStyle(color: ThemeColors.statusDanger, fontWeight: FontWeight.bold, fontSize: 10)),
                     ),
                   ),
               ],

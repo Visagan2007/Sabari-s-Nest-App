@@ -1,9 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:intl/intl.dart';
-import 'main.dart'; // For AppColors
-import 'bouncing_button.dart';
-import 'time_service.dart';
+import '../main.dart'; // For AppColors
+import '../shared/bouncing_button.dart';
+import '../shared/time_service.dart';
+import '../shared/frosted_glass_card.dart';
 
 class MessMealPlanScreen extends StatefulWidget {
   const MessMealPlanScreen({super.key});
@@ -20,6 +21,7 @@ class _MessMealPlanScreenState extends State<MessMealPlanScreen> {
   late DateTime _today;
   late DateTime _tomorrow;
   late DateTime _viewDate;
+  bool _isUpdatingMeal = false;
 
   // By default false means "Not Attending" (Opted-out by default)
   bool _attendingBreakfast = false;
@@ -92,6 +94,7 @@ class _MessMealPlanScreenState extends State<MessMealPlanScreen> {
   }
 
   Future<void> _toggleMeal(String mealType, bool isAttending) async {
+    if (_isUpdatingMeal) return;
     if (_isLocked(mealType)) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Cutoff time has passed for this meal.')),
@@ -101,6 +104,8 @@ class _MessMealPlanScreenState extends State<MessMealPlanScreen> {
 
     final userId = _supabase.auth.currentUser?.id;
     if (userId == null) return;
+    
+    _isUpdatingMeal = true;
     
     final dateStr = DateFormat('yyyy-MM-dd').format(_viewDate);
 
@@ -143,20 +148,21 @@ class _MessMealPlanScreenState extends State<MessMealPlanScreen> {
           SnackBar(content: Text('Error updating plan: $e')),
         );
       }
+    } finally {
+      _isUpdatingMeal = false;
     }
   }
 
   Widget _buildToggleRow(String title, String subtitle, bool value, String mealType) {
     final locked = _isLocked(mealType);
     
-    return Container(
+    return FrostedGlassCard(
       padding: const EdgeInsets.all(16),
       margin: const EdgeInsets.only(bottom: 12),
-      decoration: BoxDecoration(
-        color: locked ? AppColors.surface50 : AppColors.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: locked ? AppColors.surfaceContainer : AppColors.brand700.withValues(alpha: value ? 0.3 : 0.05)),
-      ),
+      borderRadius: 16,
+      color: locked 
+          ? (ThemeColors.isDark ? Colors.black.withValues(alpha: 0.3) : Colors.white.withValues(alpha: 0.35))
+          : null,
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
@@ -166,22 +172,22 @@ class _MessMealPlanScreenState extends State<MessMealPlanScreen> {
               children: [
                 Row(
                   children: [
-                    Text(title, style: TextStyle(fontWeight: FontWeight.bold, color: locked ? AppColors.ink500 : AppColors.ink900)),
+                    Text(title, style: TextStyle(fontWeight: FontWeight.bold, color: locked ? ThemeColors.ink500 : ThemeColors.ink900)),
                     if (locked) ...[
                       const SizedBox(width: 8),
-                      Icon(Icons.lock, size: 14, color: AppColors.ink500),
+                      Icon(Icons.lock, size: 14, color: ThemeColors.ink500),
                     ]
                   ],
                 ),
                 const SizedBox(height: 4),
-                Text(locked ? 'Changes locked' : subtitle, style: TextStyle(fontSize: 11, color: AppColors.ink500)),
+                Text(locked ? 'Changes locked' : subtitle, style: TextStyle(fontSize: 11, color: ThemeColors.ink500)),
               ],
             ),
           ),
           Switch(
             value: value,
-            activeThumbColor: locked ? AppColors.ink500 : AppColors.brand700,
-            activeTrackColor: locked ? AppColors.surfaceContainer : AppColors.brand700.withValues(alpha: 0.2),
+            activeThumbColor: locked ? ThemeColors.ink500 : ThemeColors.brand700,
+            activeTrackColor: locked ? ThemeColors.surfaceContainer : ThemeColors.brand700.withValues(alpha: 0.2),
             onChanged: locked ? null : (val) => _toggleMeal(mealType, val),
           )
         ],
@@ -192,46 +198,36 @@ class _MessMealPlanScreenState extends State<MessMealPlanScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: AppColors.surface50,
+      backgroundColor: ThemeColors.surface,
       appBar: AppBar(
-        title: const Text('Mess Meal Plan', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
-        backgroundColor: Colors.white,
-        foregroundColor: AppColors.ink900,
-        elevation: 0,
+        title: Text('Mess Meal Plan', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+        backgroundColor: ThemeColors.surface0,
+        foregroundColor: ThemeColors.ink900,
+        elevation: 1,
+        shadowColor: Colors.black.withValues(alpha: 0.05),
         centerTitle: true,
       ),
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(20),
-        child: Container(
+        child: FrostedGlassCard(
           padding: const EdgeInsets.all(20),
-          decoration: BoxDecoration(
-            color: AppColors.surface0,
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: AppColors.surfaceContainer),
-            boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.02),
-            blurRadius: 8,
-            offset: const Offset(0, 2),
-          )
-        ]
-      ),
-      child: Column(
+          borderRadius: 20,
+          child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
               Container(
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(color: AppColors.mint100, borderRadius: BorderRadius.circular(12)),
-                child: const Icon(Icons.restaurant_menu, color: AppColors.brand700, size: 20),
+                padding: EdgeInsets.all(8),
+                decoration: BoxDecoration(color: ThemeColors.mint100, borderRadius: BorderRadius.circular(12)),
+                child: Icon(Icons.restaurant_menu, color: ThemeColors.brand700, size: 20),
               ),
               const SizedBox(width: 12),
               Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text("Mess Meal Plan", style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: AppColors.ink900)),
-                  Text(DateFormat('EEEE, MMM d').format(_viewDate), style: const TextStyle(fontSize: 12, color: AppColors.ink500)),
+                  Text("Mess Meal Plan", style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: ThemeColors.ink900)),
+                  Text(DateFormat('EEEE, MMM d').format(_viewDate), style: TextStyle(fontSize: 12, color: ThemeColors.ink500)),
                 ],
               )
             ],
@@ -240,58 +236,75 @@ class _MessMealPlanScreenState extends State<MessMealPlanScreen> {
           
           // Custom TabBar
           Container(
+            height: 48,
             decoration: BoxDecoration(
-              color: AppColors.surface50,
+              color: ThemeColors.surface50,
               borderRadius: BorderRadius.circular(12),
             ),
-            child: Row(
+            child: Stack(
               children: [
-                Expanded(
-                  child: BouncingButton(
-                    onTap: () => _onTabChanged(0),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                      decoration: BoxDecoration(
-                        color: _selectedTabIndex == 0 ? Colors.white : Colors.transparent,
-                        borderRadius: BorderRadius.circular(12),
-                        boxShadow: _selectedTabIndex == 0 ? [
-                          BoxShadow(color: Colors.black.withValues(alpha: 0.05), blurRadius: 4, offset: const Offset(0, 2))
-                        ] : [],
-                      ),
-                      child: Center(
-                        child: Text(
-                          'Today',
-                          style: TextStyle(
-                            fontWeight: FontWeight.bold,
-                            color: _selectedTabIndex == 0 ? AppColors.brand700 : AppColors.ink500,
-                          ),
+                // Sliding indicator
+                AnimatedAlign(
+                  duration: const Duration(milliseconds: 300),
+                  curve: Curves.easeOutCubic,
+                  alignment: _selectedTabIndex == 0 ? Alignment.centerLeft : Alignment.centerRight,
+                  child: FractionallySizedBox(
+                    widthFactor: 0.5,
+                    heightFactor: 1.0,
+                    child: Padding(
+                      padding: const EdgeInsets.all(4.0),
+                      child: Container(
+                        decoration: BoxDecoration(
+                          color: ThemeColors.isDark ? Colors.white.withValues(alpha: 0.1) : Colors.white,
+                          borderRadius: BorderRadius.circular(8),
+                          boxShadow: ThemeColors.isDark ? [] : [
+                            BoxShadow(color: Colors.black.withValues(alpha: 0.05), blurRadius: 4, offset: const Offset(0, 2))
+                          ],
                         ),
                       ),
                     ),
                   ),
                 ),
-                Expanded(
-                  child: BouncingButton(
-                    onTap: () => _onTabChanged(1),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                      decoration: BoxDecoration(
-                        color: _selectedTabIndex == 1 ? Colors.white : Colors.transparent,
-                        borderRadius: BorderRadius.circular(12),
-                        boxShadow: _selectedTabIndex == 1 ? [
-                          BoxShadow(color: Colors.black.withValues(alpha: 0.05), blurRadius: 4, offset: const Offset(0, 2))
-                        ] : [],
-                      ),
-                      child: Center(
-                        child: Text(
-                          'Tomorrow',
-                          style: TextStyle(
-                            fontWeight: FontWeight.bold,
-                            color: _selectedTabIndex == 1 ? AppColors.brand700 : AppColors.ink500,
+                // Buttons
+                Positioned.fill(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Expanded(
+                        child: BouncingButton(
+                          onTap: () => _onTabChanged(0),
+                          child: Center(
+                            child: AnimatedDefaultTextStyle(
+                              duration: const Duration(milliseconds: 300),
+                              style: TextStyle(
+                                fontFamily: 'Inter',
+                                fontWeight: FontWeight.bold,
+                                fontSize: 14,
+                                color: _selectedTabIndex == 0 ? ThemeColors.brand700 : ThemeColors.ink500,
+                              ),
+                              child: const Text('Today'),
+                            ),
                           ),
                         ),
                       ),
-                    ),
+                      Expanded(
+                        child: BouncingButton(
+                          onTap: () => _onTabChanged(1),
+                          child: Center(
+                            child: AnimatedDefaultTextStyle(
+                              duration: const Duration(milliseconds: 300),
+                              style: TextStyle(
+                                fontFamily: 'Inter',
+                                fontWeight: FontWeight.bold,
+                                fontSize: 14,
+                                color: _selectedTabIndex == 1 ? ThemeColors.brand700 : ThemeColors.ink500,
+                              ),
+                              child: const Text('Tomorrow'),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ],
@@ -300,20 +313,20 @@ class _MessMealPlanScreenState extends State<MessMealPlanScreen> {
           const SizedBox(height: 20),
           
           Container(
-            padding: const EdgeInsets.all(12),
-            margin: const EdgeInsets.only(bottom: 16),
+            padding: EdgeInsets.all(12),
+            margin: EdgeInsets.only(bottom: 16),
             decoration: BoxDecoration(
-              color: AppColors.mint100,
+              color: ThemeColors.mint100,
               borderRadius: BorderRadius.circular(12),
             ),
-            child: const Row(
+            child: Row(
               children: [
-                Icon(Icons.info_outline, color: AppColors.brand700, size: 20),
+                Icon(Icons.info_outline, color: ThemeColors.brand700, size: 20),
                 SizedBox(width: 8),
                 Expanded(
                   child: Text(
                     'Breakfast & Lunch cutoff is end of the previous day. Dinner cutoff is 4 PM same day.',
-                    style: TextStyle(fontSize: 11, color: AppColors.brand700, fontWeight: FontWeight.bold),
+                    style: TextStyle(fontSize: 11, color: ThemeColors.brand700, fontWeight: FontWeight.bold),
                   ),
                 )
               ],
@@ -321,9 +334,9 @@ class _MessMealPlanScreenState extends State<MessMealPlanScreen> {
           ),
           
           if (_isLoading)
-            const Padding(
+            Padding(
               padding: EdgeInsets.symmetric(vertical: 24),
-              child: Center(child: CircularProgressIndicator(color: AppColors.brand700)),
+              child: Center(child: CircularProgressIndicator(color: ThemeColors.brand700)),
             )
           else
             Column(
