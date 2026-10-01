@@ -18,10 +18,8 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
   List<Map<String, dynamic>> _tickets = [];
   String _statusFilter = 'All'; // All, Open, In Progress, Resolved
   
-  // Stats
   int _openCount = 0;
   int _inProgressCount = 0;
-  int _resolvedCount = 0;
 
   @override
   void initState() {
@@ -40,6 +38,8 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
           .from('tickets')
           .select('*, categories(name)')
           .eq('student_id', user.id)
+          .neq('status', 'Resolved')
+          .neq('status', 'Closed')
           .order('created_at', ascending: false);
 
       if (mounted) {
@@ -60,7 +60,6 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
   void _calculateStats() {
     _openCount = _tickets.where((t) => t['status'] == 'Open').length;
     _inProgressCount = _tickets.where((t) => t['status'] == 'In Progress' || t['status'] == 'Assigned').length;
-    _resolvedCount = _tickets.where((t) => t['status'] == 'Resolved' || t['status'] == 'Closed').length;
   }
 
   Color _getStatusColor(String status) {
@@ -134,6 +133,8 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
     String? selectedCategoryId = categories.isNotEmpty ? categories.first['id'] : null;
     String selectedPriority = 'Medium';
     bool isSubmitting = false;
+
+    if (!mounted) return;
 
     await showModalBottomSheet(
       context: context,
@@ -339,13 +340,13 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
                               'location': selectedLocation,
                               'priority': selectedPriority,
                             });
-                            if (mounted) {
+                            if (context.mounted) {
                               Navigator.pop(context);
                               _fetchTickets();
                               ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Ticket raised successfully!')));
                             }
                           } catch (e) {
-                            if (mounted) {
+                            if (context.mounted) {
                               ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e')));
                             }
                           } finally {
@@ -427,8 +428,6 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
                           _buildFilterChip('Open', _openCount),
                           const SizedBox(width: 8),
                           _buildFilterChip('In Progress', _inProgressCount),
-                          const SizedBox(width: 8),
-                          _buildFilterChip('Resolved', _resolvedCount),
                         ],
                       ),
                     ),
@@ -459,7 +458,6 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
                           final filtered = _tickets.where((t) {
                             if (_statusFilter == 'All') return true;
                             if (_statusFilter == 'In Progress') return t['status'] == 'In Progress' || t['status'] == 'Assigned';
-                            if (_statusFilter == 'Resolved') return t['status'] == 'Resolved' || t['status'] == 'Closed';
                             return t['status'] == _statusFilter;
                           }).toList();
                           return ListView.builder(

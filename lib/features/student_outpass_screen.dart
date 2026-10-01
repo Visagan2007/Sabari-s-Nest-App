@@ -52,60 +52,89 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
 
   Future<void> _fetchData() async {
     if (!mounted) return;
-    setState(() => _isLoading = true);
+    
+    // Only show full loading spinner if this is the initial load
+    if (_profile == null) {
+      setState(() => _isLoading = true);
+    }
 
     final user = _supabase.auth.currentUser;
     if (user == null) return;
 
     try {
-      // Fetch profile
-      final profileRes = await _supabase
+      // 1. Fetch Profile
+      final profileFuture = _supabase
           .from('profiles')
-          .select('name, room_no, bed_no, avatar_url')
+          .select('name, room_no, bed_no, avatar_url, role')
           .eq('id', user.id)
           .maybeSingle();
 
-      final role = user.userMetadata?['role']?.toString().toLowerCase() ?? 'student';
-      _isAdmin = role == 'admin' || role == 'warden' || role == 'staff';
+      final profileRes = await profileFuture;
+      if (!mounted) return;
 
-      // Fetch outpasses
-      var outpassQuery = _supabase.from('outpasses').select('id, student_id, status, destination, purpose, leave_type, departure_time, return_time, qr_code_data, created_at, profiles(name, room_no)');
-      if (!_isAdmin) {
-        outpassQuery = outpassQuery.eq('student_id', user.id);
-      }
-      final outpassRes = await outpassQuery.order('created_at', ascending: false);
+      final role = profileRes?['role']?.toString().toLowerCase() ?? 'student';
+      final isAdmin = role == 'admin' || role == 'warden' || role == 'staff';
 
-      if (mounted) {
-        final outpasses = List<Map<String, dynamic>>.from(outpassRes);
-
-        // Find active pass (approved and return time in future)
-        Map<String, dynamic>? active;
-        final List<Map<String, dynamic>> past = [];
-        final List<Map<String, dynamic>> allActive = [];
-        final now = TimeService.now();
-
-        for (var op in outpasses) {
-          final status = op['status'] as String? ?? '';
-          final returnTimeStr = op['return_time'] as String?;
+      // 2. Fetch Active Passes & Past Passes Concurrently with pagination/limits
+      // This prevents N+1 fetching and unbounded table scans
+      var activeQuery = _supabase.from('outpasses')
+          .select('id, student_id, status, destination, purpose, leave_type, departure_time, return_time, qr_code_data, created_at, profiles!outpasses_student_id_fkey(name, room_no)')
+          .or('status.eq.pending,status.eq.approved');
           
-          if (returnTimeStr != null) {
-            final returnTime = DateTime.parse(returnTimeStr);
-            if ((status == 'approved' || status == 'pending') && returnTime.isAfter(now)) {
-              active ??= op;
-              allActive.add(op);
-              continue;
-            }
-          }
-          past.add(op);
-        }
+      var pastQuery = _supabase.from('outpasses')
+          .select('id, student_id, status, destination, purpose, leave_type, departure_time, return_time, qr_code_data, created_at, profiles!outpasses_student_id_fkey(name, room_no)')
+          .or('status.eq.completed,status.eq.rejected,status.eq.expired');
 
-        setState(() {
-          _profile = profileRes;
-          _activeOutpass = active;
-          _allActiveOutpasses = allActive;
-          _pastOutpasses = past;
-        });
+      if (!isAdmin) {
+        activeQuery = activeQuery.eq('student_id', user.id);
+        pastQuery = pastQuery.eq('student_id', user.id);
       }
+
+      final responses = await Future.wait([
+        activeQuery.order('created_at', ascending: false),
+        pastQuery.order('created_at', ascending: false).limit(50),
+      ]);
+
+      if (!mounted) return;
+
+      final fetchedActive = List<Map<String, dynamic>>.from(responses[0]);
+      final fetchedPast = List<Map<String, dynamic>>.from(responses[1]);
+
+      Map<String, dynamic>? active;
+      final List<Map<String, dynamic>> allActive = [];
+      final now = TimeService.now();
+
+      // Post-process active to move locally expired 'approved' passes to past
+      for (var op in fetchedActive) {
+        final status = op['status'] as String? ?? '';
+        final returnTimeStr = op['return_time'] as String?;
+        
+        if (returnTimeStr != null) {
+          final returnTime = DateTime.parse(returnTimeStr);
+          if (status == 'approved' && returnTime.isBefore(now)) {
+            // Pass expired locally, move it to history
+            op['status'] = 'completed';
+            fetchedPast.insert(0, op);
+            continue;
+          }
+        }
+        active ??= op; // The most recent active one
+        allActive.add(op);
+      }
+
+      fetchedPast.sort((a, b) {
+        final dateA = DateTime.tryParse(a['created_at'] ?? '') ?? DateTime(2000);
+        final dateB = DateTime.tryParse(b['created_at'] ?? '') ?? DateTime(2000);
+        return dateB.compareTo(dateA); // Descending order
+      });
+
+      setState(() {
+        _profile = profileRes;
+        _isAdmin = isAdmin;
+        _activeOutpass = active;
+        _allActiveOutpasses = allActive;
+        _pastOutpasses = fetchedPast;
+      });
     } catch (e) {
       debugPrint('Error fetching outpass data: $e');
     } finally {
@@ -149,7 +178,6 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
       return;
     }
 
-    // Generate a verifiable QR payload (signed JSON with outpass ID & validity)
     final qrPayload = json.encode({
       'student_id': user.id,
       'student_name': _profile?['name'] ?? 'Unknown',
@@ -162,6 +190,8 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
     });
 
     try {
+      setState(() => _isLoading = true);
+      
       await _supabase.from('outpasses').insert({
         'student_id': user.id,
         'leave_type': _leaveType,
@@ -173,7 +203,6 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
         'qr_code_data': qrPayload,
       });
 
-      // Clear form
       _destinationController.clear();
       _purposeController.clear();
       _departureDate = null;
@@ -183,21 +212,66 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
 
       await _fetchData();
 
-      if (mounted) {
-        setState(() => _selectedTab = 0);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: const Text('Outpass request submitted!'),
-            backgroundColor: ThemeColors.brand700,
-          ),
-        );
-      }
+      if (!mounted) return;
+      setState(() => _selectedTab = 0);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text('Outpass request submitted!'),
+          backgroundColor: ThemeColors.brand700,
+        ),
+      );
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error: $e')),
-        );
+      if (!mounted) return;
+      setState(() => _isLoading = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Error: $e')),
+      );
+    }
+  }
+
+  Future<void> _updateOutpassStatus(String outpassId, String newStatus) async {
+    // OPTIMISTIC UI UPDATE
+    // Instantly modify local lists without waiting for network
+    final originalAllActive = List<Map<String, dynamic>>.from(_allActiveOutpasses);
+    final originalPast = List<Map<String, dynamic>>.from(_pastOutpasses);
+
+    setState(() {
+      final index = _allActiveOutpasses.indexWhere((o) => o['id'].toString() == outpassId);
+      if (index != -1) {
+        final op = _allActiveOutpasses.removeAt(index);
+        op['status'] = newStatus;
+        if (newStatus == 'rejected' || newStatus == 'completed') {
+          _pastOutpasses.insert(0, op);
+        } else {
+          _allActiveOutpasses.insert(index, op);
+        }
       }
+    });
+
+    try {
+      final userId = _supabase.auth.currentUser!.id;
+      await _supabase.from('outpasses').update({
+        'status': newStatus,
+        'approved_by': userId,
+      }).eq('id', outpassId);
+      
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Outpass $newStatus successfully'),
+          backgroundColor: newStatus == 'approved' ? ThemeColors.brand700 : ThemeColors.statusDanger,
+        ),
+      );
+    } catch (e) {
+      // Revert if network call fails
+      if (!mounted) return;
+      setState(() {
+        _allActiveOutpasses = originalAllActive;
+        _pastOutpasses = originalPast;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Error: $e')),
+      );
     }
   }
 
@@ -205,39 +279,16 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: ThemeColors.surface,
-      body: _isLoading
+      body: _isLoading && _profile == null
           ? Center(child: CircularProgressIndicator(color: ThemeColors.brand700))
-          : Column(
-              children: [
-                _buildSegmentedControl(),
-                Expanded(
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.all(16),
-                    physics: const BouncingScrollPhysics(),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        if (_selectedTab == 0) ...[
-                          if (_isAdmin)
-                            _buildOutpassList(_allActiveOutpasses, 'ACTIVE PASSES', 'No students have active gate passes.')
-                          else ...[
-                            if (_activeOutpass != null)
-                              _buildActivePass()
-                            else
-                              _buildNoActivePass(),
-                            const SizedBox(height: 24),
-                            _buildOutpassList(_pastOutpasses, 'RECENT GATE HISTORY', 'No past outpasses yet.', limit: 3),
-                          ]
-                        ],
-                        if (_selectedTab == 1) _buildNewRequestForm(),
-                        if (_selectedTab == 2) _buildOutpassList(_pastOutpasses, 'PAST HISTORY', 'No past outpasses yet.'),
-                        const SizedBox(height: 24),
-                        _buildEmergencyBanner(),
-                        const SizedBox(height: 120),
-                      ],
-                    ),
-                  ),
+          : CustomScrollView(
+              physics: const BouncingScrollPhysics(),
+              slivers: [
+                SliverToBoxAdapter(
+                  child: _buildSegmentedControl(),
                 ),
+                ..._buildTabSlivers(),
+                const SliverToBoxAdapter(child: SizedBox(height: 100)),
               ],
             ),
     );
@@ -332,6 +383,34 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
         ),
       ),
     );
+  }
+
+  List<Widget> _buildTabSlivers() {
+    if (_selectedTab == 0) {
+      if (_isAdmin) {
+        return _buildOutpassSlivers(_allActiveOutpasses, 'ACTIVE PASSES', 'No students have active gate passes.');
+      } else {
+        return [
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16.0),
+              child: _activeOutpass != null ? _buildActivePass() : _buildNoActivePass(),
+            ),
+          )
+        ];
+      }
+    } else if (_selectedTab == 1) {
+      return [
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16.0),
+            child: _buildNewRequestForm(),
+          ),
+        )
+      ];
+    } else {
+      return _buildOutpassSlivers(_pastOutpasses, 'PAST HISTORY', 'No past outpasses yet.');
+    }
   }
 
   Widget _buildNoActivePass() {
@@ -794,7 +873,12 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
             lastDate: TimeService.now().add(const Duration(days: 30)),
             builder: (context, child) => Theme(
               data: Theme.of(context).copyWith(
-                colorScheme: ColorScheme.light(primary: ThemeColors.brand700, onPrimary: Colors.white, onSurface: ThemeColors.ink900),
+                colorScheme: Theme.of(context).colorScheme.copyWith(
+                  primary: ThemeColors.brand700,
+                  onPrimary: Colors.white,
+                  onSurface: ThemeColors.ink900,
+                  surface: ThemeColors.surface0,
+                ),
               ),
               child: child!,
             ),
@@ -806,7 +890,12 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
             initialTime: (value as TimeOfDay?) ?? TimeOfDay.now(),
             builder: (context, child) => Theme(
               data: Theme.of(context).copyWith(
-                colorScheme: ColorScheme.light(primary: ThemeColors.brand700, onPrimary: Colors.white, onSurface: ThemeColors.ink900),
+                colorScheme: Theme.of(context).colorScheme.copyWith(
+                  primary: ThemeColors.brand700,
+                  onPrimary: Colors.white,
+                  onSurface: ThemeColors.ink900,
+                  surface: ThemeColors.surface0,
+                ),
               ),
               child: child!,
             ),
@@ -841,101 +930,137 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
     );
   }
 
-  Widget _buildOutpassList(List<Map<String, dynamic>> list, String title, String emptyMsg, {int? limit}) {
+  List<Widget> _buildOutpassSlivers(List<Map<String, dynamic>> list, String title, String emptyMsg, {int? limit}) {
     if (list.isEmpty) {
-      return FrostedGlassCard(
-        padding: const EdgeInsets.all(24),
-        borderRadius: 16,
-        child: SizedBox(
-          width: double.infinity,
-          child: Center(
-            child: Text(emptyMsg, style: TextStyle(color: ThemeColors.ink500, fontSize: 14)),
+      return [
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16.0),
+            child: FrostedGlassCard(
+              padding: const EdgeInsets.all(24),
+              borderRadius: 16,
+              child: SizedBox(
+                width: double.infinity,
+                child: Center(
+                  child: Text(emptyMsg, style: TextStyle(color: ThemeColors.ink500, fontSize: 14)),
+                ),
+              ),
+            ),
           ),
-        ),
-      );
+        )
+      ];
     }
 
     final displayList = (limit != null ? list.take(limit).toList() : list);
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Text(title, style: TextStyle(color: ThemeColors.ink500, fontSize: 12, fontWeight: FontWeight.bold, letterSpacing: 1)),
-            Text('${list.length} records', style: TextStyle(color: ThemeColors.ink500, fontSize: 12)),
-          ],
+    return [
+      SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(title, style: TextStyle(color: ThemeColors.ink500, fontSize: 12, fontWeight: FontWeight.bold, letterSpacing: 1)),
+              Text('${list.length} records', style: TextStyle(color: ThemeColors.ink500, fontSize: 12)),
+            ],
+          ),
         ),
-        const SizedBox(height: 8),
-        // H2 Fix: Use ListView.builder instead of spread operator
-        ListView.builder(
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          itemCount: displayList.length,
-          itemBuilder: (context, index) {
-            final op = displayList[index];
-            final leaveType = op['leave_type'] ?? 'Day Out';
-            final destination = op['destination'] ?? '—';
-            final studentName = op['profiles']?['name'];
-            final roomNo = op['profiles']?['room_no'];
-            final status = op['status'] ?? 'pending';
-            final departureStr = op['departure_time'] != null
-                ? DateFormat('dd MMM yyyy').format(DateTime.parse(op['departure_time']))
-                : '—';
-            final returnStr = op['return_time'] != null
-                ? DateFormat('dd MMM yyyy').format(DateTime.parse(op['return_time']))
-                : '';
-            final outpassId = op['id']?.toString().substring(0, 8).toUpperCase();
-            
-            final titleStr = studentName != null 
-                ? '$studentName (Room $roomNo) • $leaveType' 
-                : '$leaveType • $destination';
+      ),
+      SliverPadding(
+        padding: const EdgeInsets.symmetric(horizontal: 16.0),
+        sliver: SliverList(
+          delegate: SliverChildBuilderDelegate(
+            (context, index) {
+              final op = displayList[index];
+              final leaveType = op['leave_type'] ?? 'Day Out';
+              final destination = op['destination'] ?? '—';
+              final studentName = op['profiles']?['name'];
+              final roomNo = op['profiles']?['room_no'];
+              final status = op['status'] ?? 'pending';
+              final departureStr = op['departure_time'] != null
+                  ? DateFormat('dd MMM yyyy').format(DateTime.parse(op['departure_time']))
+                  : '—';
+              final returnStr = op['return_time'] != null
+                  ? DateFormat('dd MMM yyyy').format(DateTime.parse(op['return_time']))
+                  : '';
+              final outpassId = op['id']?.toString().substring(0, 8).toUpperCase();
+              
+              final titleStr = studentName != null 
+                  ? '$studentName (Room $roomNo) • $leaveType' 
+                  : '$leaveType • $destination';
 
-            Color statusColor;
-            Color statusBg;
-            String statusText;
+              Color statusColor;
+              Color statusBg;
+              String statusText;
 
-            switch (status) {
-              case 'approved':
-                statusColor = ThemeColors.brand700;
-                statusBg = ThemeColors.mint100;
-                statusText = 'Approved';
-                break;
-              case 'rejected':
-                statusColor = ThemeColors.statusDanger;
-                statusBg = ThemeColors.pink100;
-                statusText = 'Rejected';
-                break;
-              case 'completed':
-                statusColor = ThemeColors.ink700;
-                statusBg = ThemeColors.surface100;
-                statusText = 'Completed';
-                break;
-              default:
-                statusColor = ThemeColors.statusWarning;
-                statusBg = ThemeColors.warningBg;
-                statusText = 'Pending';
-            }
+              switch (status) {
+                case 'approved':
+                  statusColor = ThemeColors.brand700;
+                  statusBg = ThemeColors.mint100;
+                  statusText = 'Approved';
+                  break;
+                case 'rejected':
+                  statusColor = ThemeColors.statusDanger;
+                  statusBg = ThemeColors.pink100;
+                  statusText = 'Rejected';
+                  break;
+                case 'completed':
+                  statusColor = ThemeColors.ink700;
+                  statusBg = ThemeColors.surface100;
+                  statusText = 'Completed';
+                  break;
+                default:
+                  statusColor = ThemeColors.statusWarning;
+                  statusBg = ThemeColors.warningBg;
+                  statusText = 'Pending';
+              }
 
-            return _buildHistoryItem(
-              titleStr,
-              statusText,
-              statusColor,
-              statusBg,
-              returnStr.isNotEmpty ? '$departureStr - $returnStr' : departureStr,
-              'Leave Type: $leaveType',
-              null,
-              outpassId != null ? '#OUT-$outpassId' : null,
-              dotColor: statusColor,
-            );
-          },
+              Widget? actions;
+              if (_isAdmin && status == 'pending' && op['id'] != null) {
+                final fullId = op['id'].toString();
+                actions = Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    TextButton(
+                      onPressed: () => _updateOutpassStatus(fullId, 'rejected'),
+                      child: Text('Reject', style: TextStyle(color: ThemeColors.statusDanger, fontWeight: FontWeight.bold)),
+                    ),
+                    const SizedBox(width: 8),
+                    ElevatedButton(
+                      onPressed: () => _updateOutpassStatus(fullId, 'approved'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: ThemeColors.brand700,
+                        foregroundColor: Colors.white,
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        elevation: 0,
+                      ),
+                      child: const Text('Approve', style: TextStyle(fontWeight: FontWeight.bold)),
+                    ),
+                  ],
+                );
+              }
+
+              return _buildHistoryItem(
+                titleStr,
+                statusText,
+                statusColor,
+                statusBg,
+                returnStr.isNotEmpty ? '$departureStr - $returnStr' : departureStr,
+                'Leave Type: $leaveType',
+                null,
+                outpassId != null ? '#OUT-$outpassId' : null,
+                dotColor: statusColor,
+                actions: actions,
+              );
+            },
+            childCount: displayList.length,
+          ),
         ),
-      ],
-    );
+      ),
+    ];
   }
 
-  Widget _buildHistoryItem(String title, String status, Color statusColor, Color statusBg, String date, String timeInfo, String? verified, String? token, {Color? dotColor}) {
+  Widget _buildHistoryItem(String title, String status, Color statusColor, Color statusBg, String date, String timeInfo, String? verified, String? token, {Color? dotColor, Widget? actions}) {
     return FrostedGlassCard(
       useBlur: false,
       padding: const EdgeInsets.all(14),
@@ -981,59 +1106,18 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                 Text('Token: $token', style: TextStyle(color: ThemeColors.ink500, fontSize: 10, fontFamily: 'monospace')),
               ],
             ),
+          ],
+          if (actions != null) ...[
+            Padding(
+              padding: const EdgeInsets.only(top: 8.0),
+              child: actions,
+            ),
           ]
         ],
       ),
     );
   }
 
-  Widget _buildEmergencyBanner() {
-    return FrostedGlassCard(
-      padding: const EdgeInsets.all(14),
-      borderRadius: 16,
-      gradient: LinearGradient(colors: [
-        ThemeColors.pink100.withValues(alpha: 0.8),
-        ThemeColors.surface0.withValues(alpha: 0.6),
-      ]),
-      border: Border.all(color: ThemeColors.pink400.withValues(alpha: 0.4)),
-      child: Row(
-        children: [
-          Container(
-            width: 36,
-            height: 36,
-            decoration: BoxDecoration(color: ThemeColors.pink400.withValues(alpha: 0.3), shape: BoxShape.circle),
-            child: Icon(Icons.phone_in_talk, color: ThemeColors.tertiary, size: 20),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('Delayed or Transit Emergency?', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: ThemeColors.ink900)),
-                const SizedBox(height: 2),
-                Text('Warden Desk 24/7: +91 94440 98765', style: TextStyle(fontSize: 11, color: ThemeColors.ink700)),
-              ],
-            ),
-          ),
-          BouncingButton(
-            onTap: () {},
-            child: ElevatedButton.icon(
-              onPressed: null,
-              style: ElevatedButton.styleFrom(
-                disabledBackgroundColor: ThemeColors.tertiary,
-                disabledForegroundColor: Colors.white,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                minimumSize: const Size(0, 32),
-              ),
-              icon: const Text('Call', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
-              label: const Icon(Icons.call, size: 14),
-            ),
-          )
-        ],
-      ),
-    );
-  }
 }
 
 class DashedLinePainter extends CustomPainter {

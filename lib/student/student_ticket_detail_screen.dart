@@ -52,6 +52,14 @@ class _StudentTicketDetailScreenState extends State<StudentTicketDetailScreen> {
 
   Future<void> _changeStatus(String newStatus) async {
     try {
+      if (newStatus == 'Resolved' || newStatus == 'Closed') {
+        await _supabase.from('tickets').delete().eq('id', widget.ticketId);
+        if (mounted) {
+          Navigator.pop(context);
+        }
+        return;
+      }
+
       await _supabase.from('tickets').update({'status': newStatus}).eq('id', widget.ticketId);
       
       final user = _supabase.auth.currentUser!;
@@ -103,8 +111,6 @@ class _StudentTicketDetailScreenState extends State<StudentTicketDetailScreen> {
     final displayId = _ticket!['display_id'] ?? 'TKT-0000';
     final priority = _ticket!['priority'] as String;
     final catName = _ticket!['categories'] != null ? _ticket!['categories']['name'] : 'Other';
-    final bool canComment = status != 'Closed' && status != 'Rejected';
-    final bool canClose = status == 'Resolved' || status == 'Open';
 
     return Scaffold(
       backgroundColor: ThemeColors.surface,
@@ -177,38 +183,6 @@ class _StudentTicketDetailScreenState extends State<StudentTicketDetailScreen> {
                   const SizedBox(height: 32),
 
                   // Actions
-                  if (status == 'Resolved') ...[
-                    Container(
-                      padding: const EdgeInsets.all(16),
-                      decoration: BoxDecoration(color: ThemeColors.brand700.withValues(alpha: 0.1), borderRadius: BorderRadius.circular(16)),
-                      child: Column(
-                        children: [
-                          Text("Has this issue been completely resolved?", style: TextStyle(color: ThemeColors.ink900, fontWeight: FontWeight.bold)),
-                          const SizedBox(height: 16),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: ElevatedButton(
-                                  onPressed: () => _changeStatus('Reopened'),
-                                  style: ElevatedButton.styleFrom(backgroundColor: ThemeColors.surface, foregroundColor: ThemeColors.ink900),
-                                  child: const Text('No, Reopen'),
-                                ),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: ElevatedButton(
-                                  onPressed: () => _changeStatus('Closed'),
-                                  style: ElevatedButton.styleFrom(backgroundColor: ThemeColors.brand700, foregroundColor: Colors.white),
-                                  child: const Text('Yes, Close'),
-                                ),
-                              ),
-                            ],
-                          )
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 32),
-                  ],
                   if (status == 'Open') ...[
                     Center(
                       child: TextButton(

@@ -16,10 +16,8 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
   bool _isLoading = true;
   List<Map<String, dynamic>> _tickets = [];
   String _statusFilter = 'All'; 
-  
   int _openCount = 0;
   int _inProgressCount = 0;
-  int _resolvedCount = 0;
 
   @override
   void initState() {
@@ -35,6 +33,8 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
       final res = await _supabase
           .from('tickets')
           .select('*, categories(name), profiles:student_id(name, room_no)')
+          .neq('status', 'Resolved')
+          .neq('status', 'Closed')
           .order('created_at', ascending: false);
 
       if (mounted) {
@@ -58,7 +58,6 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
   void _calculateStats() {
     _openCount = _tickets.where((t) => t['status'] == 'Open').length;
     _inProgressCount = _tickets.where((t) => t['status'] == 'In Progress' || t['status'] == 'Assigned').length;
-    _resolvedCount = _tickets.where((t) => t['status'] == 'Resolved' || t['status'] == 'Closed').length;
   }
 
   Color _getStatusColor(String status) {
@@ -106,8 +105,6 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
                           _buildStatCard('Open', _openCount, ThemeColors.ink500),
                           const SizedBox(width: 12),
                           _buildStatCard('In Progress', _inProgressCount, ThemeColors.statusInfo),
-                          const SizedBox(width: 12),
-                          _buildStatCard('Resolved', _resolvedCount, ThemeColors.brand700),
                         ],
                       ),
                     ),
@@ -123,8 +120,6 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
                           _buildFilterChip('Open'),
                           const SizedBox(width: 8),
                           _buildFilterChip('In Progress'),
-                          const SizedBox(width: 8),
-                          _buildFilterChip('Resolved'),
                           const SizedBox(width: 8),
                           _buildFilterChip('Urgent'),
                         ],
@@ -145,7 +140,6 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
                         if (_statusFilter == 'All') return true;
                         if (_statusFilter == 'Urgent') return t['priority'] == 'Urgent';
                         if (_statusFilter == 'In Progress') return t['status'] == 'In Progress' || t['status'] == 'Assigned';
-                        if (_statusFilter == 'Resolved') return t['status'] == 'Resolved' || t['status'] == 'Closed';
                         return t['status'] == _statusFilter;
                       }).map((t) => _buildAdminTicketCard(t)),
 

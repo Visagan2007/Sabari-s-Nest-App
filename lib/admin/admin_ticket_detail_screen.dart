@@ -52,6 +52,14 @@ class _AdminTicketDetailScreenState extends State<AdminTicketDetailScreen> {
 
   Future<void> _updateTicket(String field, dynamic value) async {
     try {
+      if (field == 'status' && (value == 'Resolved' || value == 'Closed')) {
+        await _supabase.from('tickets').delete().eq('id', widget.ticketId);
+        if (mounted) {
+          Navigator.pop(context);
+        }
+        return;
+      }
+
       final oldValue = _ticket![field];
       await _supabase.from('tickets').update({field: value}).eq('id', widget.ticketId);
       

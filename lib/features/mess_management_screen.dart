@@ -153,11 +153,18 @@ class _MessManagementScreenState extends State<MessManagementScreen> {
       builder: (context, child) {
         return Theme(
           data: Theme.of(context).copyWith(
-            colorScheme: ColorScheme.light(
-              primary: ThemeColors.brand700,
-              onPrimary: Colors.white,
-              onSurface: ThemeColors.ink900,
-            ),
+            colorScheme: ThemeColors.isDark
+                ? ColorScheme.dark(
+                    primary: ThemeColors.brand700,
+                    onPrimary: Colors.white,
+                    onSurface: Colors.white,
+                    surface: ThemeColors.surface0,
+                  )
+                : ColorScheme.light(
+                    primary: ThemeColors.brand700,
+                    onPrimary: Colors.white,
+                    onSurface: ThemeColors.ink900,
+                  ),
           ),
           child: child!,
         );

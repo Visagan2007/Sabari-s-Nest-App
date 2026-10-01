@@ -29,8 +29,13 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
   int _occupiedBeds = 0;
   final int _totalBeds = 44;
   String _adminName = 'Kavitha';
+  int _totalDiners = 0;
+  int _optedOutDiners = 0;
+  int _pendingOutpasses = 0;
 
   RealtimeChannel? _adminChannel;
+  RealtimeChannel? _messChannel;
+  RealtimeChannel? _outpassChannel;
   int _currentIndex = 0;
 
   // Animations
@@ -44,6 +49,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
     _fetchOccupancy();
     _fetchProfile();
     _fetchCollections();
+    _fetchDiners();
+    _fetchPendingOutpasses();
     _setupAdminChannel();
 
     _animController = AnimationController(
@@ -72,12 +79,46 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
           },
         )
         .subscribe();
+
+    _messChannel = _supabase
+        .channel('admin_dashboard:mess_opt_ins')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'mess_opt_ins',
+          callback: (payload) {
+            if (mounted) {
+              _fetchDiners();
+            }
+          },
+        )
+        .subscribe();
+
+    _outpassChannel = _supabase
+        .channel('admin_dashboard:outpasses')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'outpasses',
+          callback: (payload) {
+            if (mounted) {
+              _fetchPendingOutpasses();
+            }
+          },
+        )
+        .subscribe();
   }
 
   @override
   void dispose() {
     if (_adminChannel != null) {
       _supabase.removeChannel(_adminChannel!);
+    }
+    if (_messChannel != null) {
+      _supabase.removeChannel(_messChannel!);
+    }
+    if (_outpassChannel != null) {
+      _supabase.removeChannel(_outpassChannel!);
     }
     _animController.dispose();
     super.dispose();
@@ -122,6 +163,55 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
       }
     } catch (e) {
       debugPrint('Error fetching occupancy: $e');
+    }
+  }
+
+  Future<void> _fetchDiners() async {
+    try {
+      final residentsRes = await _supabase
+          .from('profiles')
+          .select('id')
+          .inFilter('role', ['student', 'professional']);
+      final totalResidents = (residentsRes as List).length;
+
+      final todayStr = DateFormat('yyyy-MM-dd').format(TimeService.now());
+      final optInsRes = await _supabase
+          .from('mess_opt_ins')
+          .select('resident_id')
+          .eq('opt_in_date', todayStr);
+
+      final Set<String> dinerIds = {};
+      for (var row in optInsRes as List) {
+        dinerIds.add(row['resident_id'] as String);
+      }
+
+      final dinersCount = dinerIds.length;
+      final optedOutCount = totalResidents > dinersCount ? totalResidents - dinersCount : 0;
+
+      if (mounted) {
+        setState(() {
+          _totalDiners = dinersCount;
+          _optedOutDiners = optedOutCount;
+        });
+      }
+    } catch (e) {
+      debugPrint('Error fetching diners: $e');
+    }
+  }
+
+  Future<void> _fetchPendingOutpasses() async {
+    try {
+      final res = await _supabase
+          .from('outpasses')
+          .select('id')
+          .eq('status', 'pending');
+      if (mounted) {
+        setState(() {
+          _pendingOutpasses = (res as List).length;
+        });
+      }
+    } catch (e) {
+      debugPrint('Error fetching pending outpasses: $e');
     }
   }
 
@@ -193,7 +283,6 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
       builder: (context, isBw, child) {
         // UI Colors matching the Student Dashboard ThemeColors exactly for Dark Mode,
         // and using standard AppColors for Light Mode.
-        final Color bgColor = ThemeColors.surface;
         final Color cardColor = ThemeColors.isDark
             ? const Color(0xFF1B2520)
             : ThemeColors.cardColor;
@@ -419,7 +508,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                                   },
                                   child: _buildNewStatCard(
                                     title: 'Outpasses',
-                                    mainValue: '3',
+                                    mainValue: _pendingOutpasses.toString(),
                                     suffixValue: '',
                                     subValue: 'Pending approval',
                                     icon: Icons.assignment_ind_rounded,
@@ -445,9 +534,9 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                                   },
                                   child: _buildNewStatCard(
                                     title: 'Diners',
-                                    mainValue: '82',
+                                    mainValue: '$_totalDiners',
                                     suffixValue: '',
-                                    subValue: '4 opted out',
+                                    subValue: '$_optedOutDiners opted out',
                                     icon: Icons.restaurant,
                                     iconColor: ink500,
                                     dotColor: ink500,
