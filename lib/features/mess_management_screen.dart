@@ -62,8 +62,11 @@ class _MessManagementScreenState extends State<MessManagementScreen> {
       setState(() => _isLoading = true);
     }
     try {
-      final profilesRes = await _supabase.from('profiles').select('id, name, role, avatar_url');
-      final residents = profilesRes.where((p) => p['role'] == 'student' || p['role'] == 'professional').toList();
+      // M1 Fix: Filter residents server-side instead of fetching all profiles
+      final residents = await _supabase
+          .from('profiles')
+          .select('id, name, role, avatar_url')
+          .inFilter('role', ['student', 'professional']);
       _totalResidents = residents.length;
       
       final Map<String, dynamic> residentsById = {

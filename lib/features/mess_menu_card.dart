@@ -39,6 +39,7 @@ class _MessMealPlanScreenState extends State<MessMealPlanScreen> {
   }
 
   Future<void> _fetchOptIns() async {
+    if (!mounted) return;
     setState(() => _isLoading = true);
     try {
       final dateStr = DateFormat('yyyy-MM-dd').format(_viewDate);
@@ -61,14 +62,18 @@ class _MessMealPlanScreenState extends State<MessMealPlanScreen> {
         if (row['meal_type'] == 'dinner') dOpt = true;
       }
 
-      setState(() {
-        _attendingBreakfast = bOpt;
-        _attendingLunch = lOpt;
-        _attendingDinner = dOpt;
-        _isLoading = false;
-      });
+      if (mounted) {
+        setState(() {
+          _attendingBreakfast = bOpt;
+          _attendingLunch = lOpt;
+          _attendingDinner = dOpt;
+          _isLoading = false;
+        });
+      }
     } catch (e) {
-      setState(() => _isLoading = false);
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
     }
   }
 
@@ -157,6 +162,7 @@ class _MessMealPlanScreenState extends State<MessMealPlanScreen> {
     final locked = _isLocked(mealType);
     
     return FrostedGlassCard(
+      useBlur: false,
       padding: const EdgeInsets.all(16),
       margin: const EdgeInsets.only(bottom: 12),
       borderRadius: 16,

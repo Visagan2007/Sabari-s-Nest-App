@@ -1,9 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
-import 'package:intl/intl.dart';
 import '../main.dart';
-import '../shared/frosted_glass_card.dart';
 import '../shared/bouncing_button.dart';
+import '../shared/time_service.dart';
 import 'student_ticket_detail_screen.dart';
 
 class StudentTicketsScreen extends StatefulWidget {
@@ -371,6 +370,10 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
         );
       }
     );
+
+    // C2 Fix: Dispose controllers after modal closes to prevent memory leaks
+    titleController.dispose();
+    descController.dispose();
   }
 
   @override
@@ -431,7 +434,8 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
                     ),
                     const SizedBox(height: 24),
 
-                    // Tickets List
+                    // H3 Fix: Use ListView.builder for virtualized rendering
+                    // instead of spread operator which eagerly builds all cards.
                     if (_tickets.isEmpty)
                       Center(
                         child: Padding(
@@ -450,12 +454,22 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
                         ),
                       )
                     else
-                      ..._tickets.where((t) {
-                        if (_statusFilter == 'All') return true;
-                        if (_statusFilter == 'In Progress') return t['status'] == 'In Progress' || t['status'] == 'Assigned';
-                        if (_statusFilter == 'Resolved') return t['status'] == 'Resolved' || t['status'] == 'Closed';
-                        return t['status'] == _statusFilter;
-                      }).map((ticket) => _buildTicketCard(ticket)),
+                      Builder(
+                        builder: (context) {
+                          final filtered = _tickets.where((t) {
+                            if (_statusFilter == 'All') return true;
+                            if (_statusFilter == 'In Progress') return t['status'] == 'In Progress' || t['status'] == 'Assigned';
+                            if (_statusFilter == 'Resolved') return t['status'] == 'Resolved' || t['status'] == 'Closed';
+                            return t['status'] == _statusFilter;
+                          }).toList();
+                          return ListView.builder(
+                            shrinkWrap: true,
+                            physics: const NeverScrollableScrollPhysics(),
+                            itemCount: filtered.length,
+                            itemBuilder: (context, index) => _buildTicketCard(filtered[index]),
+                          );
+                        },
+                      ),
                       
                     const SizedBox(height: 100), // Bottom nav space
                   ],
@@ -594,7 +608,7 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
   }
 
   String _getTimeAgo(DateTime date) {
-    final diff = DateTime.now().difference(date);
+    final diff = TimeService.now().difference(date);
     if (diff.inDays > 1) return '${diff.inDays} days ago';
     if (diff.inDays == 1) return 'Yesterday';
     if (diff.inHours > 0) return '${diff.inHours}h ago';

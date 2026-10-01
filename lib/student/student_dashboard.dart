@@ -1,6 +1,6 @@
+import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
-import 'dart:ui'; // To access ImageFilter for frosted glass
 import '../main.dart'; // To access AppColors
 import 'student_profile_screen.dart';
 import '../features/mess_menu_card.dart'; // Ensure correct import
@@ -95,7 +95,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
         }
         
         // Fetch rent
-        final rentRes = await _supabase.from('rent_ledger').select().eq('resident_id', user.id).order('created_at', ascending: false);
+        final rentRes = await _supabase.from('rent_ledger').select('status, amount_due, amount_paid, month_year, due_date, created_at').eq('resident_id', user.id).order('created_at', ascending: false);
         if (mounted && rentRes.isNotEmpty) {
           setState(() {
             int totalDue = 0;
@@ -239,34 +239,45 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
             ),
             child: ClipRRect(
               borderRadius: BorderRadius.circular(30),
-            child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 400),
-                curve: Curves.easeInOut,
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                decoration: BoxDecoration(
-                  color: ThemeColors.isDark ? Colors.black.withValues(alpha: 0.65) : const Color.fromARGB(124, 255, 255, 255).withValues(alpha: 0.55),
-                  borderRadius: BorderRadius.circular(30),
-                  border: Border.all(color: ThemeColors.isDark ? Colors.white.withValues(alpha: 0.1) : Colors.white.withValues(alpha: 0.4)),
-                ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceAround,
-                  children: [
-                    _buildNavItem(Icons.home_outlined, Icons.home, 'Home', 0),
-                    _buildNavItem(Icons.door_front_door_outlined, Icons.door_front_door, 'My Room', 1),
-                    _buildNavItem(Icons.payments_outlined, Icons.payments, 'Payments', 2),
-                    _buildNavItem(Icons.support_agent_outlined, Icons.support_agent, 'Complaints', 3),
-                    _buildNavItem(Icons.badge_outlined, Icons.badge, 'Outpass', 4),
-                  ],
+              child: BackdropFilter(
+                filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 400),
+                  curve: Curves.easeInOut,
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  decoration: BoxDecoration(
+                    color: ThemeColors.isDark
+                        ? Colors.black.withValues(alpha: 0.65)
+                        : const Color.fromARGB(
+                            124,
+                            255,
+                            255,
+                            255,
+                          ).withValues(alpha: 0.55),
+                    borderRadius: BorderRadius.circular(30),
+                    border: Border.all(
+                      color: ThemeColors.isDark
+                          ? Colors.white.withValues(alpha: 0.1)
+                          : Colors.white.withValues(alpha: 0.4),
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceAround,
+                    children: [
+                      _buildNavItem(Icons.home_outlined, Icons.home, 'Home', 0),
+                      _buildNavItem(Icons.door_front_door_outlined, Icons.door_front_door, 'My Room', 1),
+                      _buildNavItem(Icons.payments_outlined, Icons.payments, 'Payments', 2),
+                      _buildNavItem(Icons.support_agent_outlined, Icons.support_agent, 'Complaints', 3),
+                      _buildNavItem(Icons.badge_outlined, Icons.badge, 'Outpass', 4),
+                    ],
+                  ),
                 ),
               ),
             ),
           ),
         ),
       ),
-    ),
-  );
+    );
       }
     );
 }

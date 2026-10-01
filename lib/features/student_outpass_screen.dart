@@ -20,6 +20,9 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
   bool _isLoading = true;
   bool _isAdmin = false;
 
+  // M2 Fix: Cache painter to avoid per-build allocation
+  static final _dashedLinePainter = DashedLinePainter();
+
   Map<String, dynamic>? _profile;
   Map<String, dynamic>? _activeOutpass;
   List<Map<String, dynamic>> _allActiveOutpasses = [];
@@ -66,7 +69,7 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
       _isAdmin = role == 'admin' || role == 'warden' || role == 'staff';
 
       // Fetch outpasses
-      var outpassQuery = _supabase.from('outpasses').select('*, profiles(name, room_no)');
+      var outpassQuery = _supabase.from('outpasses').select('id, student_id, status, destination, purpose, leave_type, departure_time, return_time, qr_code_data, created_at, profiles(name, room_no)');
       if (!_isAdmin) {
         outpassQuery = outpassQuery.eq('student_id', user.id);
       }
@@ -545,7 +548,7 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
           Row(
             children: [
               Container(width: 10, height: 20, decoration: BoxDecoration(color: ThemeColors.surface, borderRadius: const BorderRadius.horizontal(right: Radius.circular(10)))),
-              Expanded(child: CustomPaint(painter: DashedLinePainter())),
+              Expanded(child: CustomPaint(painter: _dashedLinePainter)),
               Container(width: 10, height: 20, decoration: BoxDecoration(color: ThemeColors.surface, borderRadius: const BorderRadius.horizontal(left: Radius.circular(10)))),
             ],
           ),
@@ -852,7 +855,7 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
       );
     }
 
-    final displayList = limit != null ? list.take(limit) : list;
+    final displayList = (limit != null ? list.take(limit).toList() : list);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -865,68 +868,76 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
           ],
         ),
         const SizedBox(height: 8),
-        ...displayList.map((op) {
-          final leaveType = op['leave_type'] ?? 'Day Out';
-          final destination = op['destination'] ?? '—';
-          final studentName = op['profiles']?['name'];
-          final roomNo = op['profiles']?['room_no'];
-          final status = op['status'] ?? 'pending';
-          final departureStr = op['departure_time'] != null
-              ? DateFormat('dd MMM yyyy').format(DateTime.parse(op['departure_time']))
-              : '—';
-          final returnStr = op['return_time'] != null
-              ? DateFormat('dd MMM yyyy').format(DateTime.parse(op['return_time']))
-              : '';
-          final outpassId = op['id']?.toString().substring(0, 8).toUpperCase();
-          
-          final titleStr = studentName != null 
-              ? '$studentName (Room $roomNo) • $leaveType' 
-              : '$leaveType • $destination';
+        // H2 Fix: Use ListView.builder instead of spread operator
+        ListView.builder(
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          itemCount: displayList.length,
+          itemBuilder: (context, index) {
+            final op = displayList[index];
+            final leaveType = op['leave_type'] ?? 'Day Out';
+            final destination = op['destination'] ?? '—';
+            final studentName = op['profiles']?['name'];
+            final roomNo = op['profiles']?['room_no'];
+            final status = op['status'] ?? 'pending';
+            final departureStr = op['departure_time'] != null
+                ? DateFormat('dd MMM yyyy').format(DateTime.parse(op['departure_time']))
+                : '—';
+            final returnStr = op['return_time'] != null
+                ? DateFormat('dd MMM yyyy').format(DateTime.parse(op['return_time']))
+                : '';
+            final outpassId = op['id']?.toString().substring(0, 8).toUpperCase();
+            
+            final titleStr = studentName != null 
+                ? '$studentName (Room $roomNo) • $leaveType' 
+                : '$leaveType • $destination';
 
-          Color statusColor;
-          Color statusBg;
-          String statusText;
+            Color statusColor;
+            Color statusBg;
+            String statusText;
 
-          switch (status) {
-            case 'approved':
-              statusColor = ThemeColors.brand700;
-              statusBg = ThemeColors.mint100;
-              statusText = 'Approved';
-              break;
-            case 'rejected':
-              statusColor = ThemeColors.statusDanger;
-              statusBg = ThemeColors.pink100;
-              statusText = 'Rejected';
-              break;
-            case 'completed':
-              statusColor = ThemeColors.ink700;
-              statusBg = ThemeColors.surface100;
-              statusText = 'Completed';
-              break;
-            default:
-              statusColor = ThemeColors.statusWarning;
-              statusBg = ThemeColors.warningBg;
-              statusText = 'Pending';
-          }
+            switch (status) {
+              case 'approved':
+                statusColor = ThemeColors.brand700;
+                statusBg = ThemeColors.mint100;
+                statusText = 'Approved';
+                break;
+              case 'rejected':
+                statusColor = ThemeColors.statusDanger;
+                statusBg = ThemeColors.pink100;
+                statusText = 'Rejected';
+                break;
+              case 'completed':
+                statusColor = ThemeColors.ink700;
+                statusBg = ThemeColors.surface100;
+                statusText = 'Completed';
+                break;
+              default:
+                statusColor = ThemeColors.statusWarning;
+                statusBg = ThemeColors.warningBg;
+                statusText = 'Pending';
+            }
 
-          return _buildHistoryItem(
-            titleStr,
-            statusText,
-            statusColor,
-            statusBg,
-            returnStr.isNotEmpty ? '$departureStr - $returnStr' : departureStr,
-            'Leave Type: $leaveType',
-            null,
-            outpassId != null ? '#OUT-$outpassId' : null,
-            dotColor: statusColor,
-          );
-        }),
+            return _buildHistoryItem(
+              titleStr,
+              statusText,
+              statusColor,
+              statusBg,
+              returnStr.isNotEmpty ? '$departureStr - $returnStr' : departureStr,
+              'Leave Type: $leaveType',
+              null,
+              outpassId != null ? '#OUT-$outpassId' : null,
+              dotColor: statusColor,
+            );
+          },
+        ),
       ],
     );
   }
 
   Widget _buildHistoryItem(String title, String status, Color statusColor, Color statusBg, String date, String timeInfo, String? verified, String? token, {Color? dotColor}) {
     return FrostedGlassCard(
+      useBlur: false,
       padding: const EdgeInsets.all(14),
       margin: const EdgeInsets.only(bottom: 12),
       borderRadius: 16,

@@ -15,6 +15,9 @@ class FrostedGlassCard extends StatelessWidget {
   final double? width;
   final double? height;
   final Clip clipBehavior;
+  /// H1 Fix: Set to false when used inside scrollable lists to skip the
+  /// expensive BackdropFilter GPU operation. Defaults to true for hero cards.
+  final bool useBlur;
 
   const FrostedGlassCard({
     super.key,
@@ -30,6 +33,7 @@ class FrostedGlassCard extends StatelessWidget {
     this.width,
     this.height,
     this.clipBehavior = Clip.antiAlias,
+    this.useBlur = true,
   });
 
   @override
@@ -64,6 +68,25 @@ class FrostedGlassCard extends StatelessWidget {
               ),
             ];
 
+        // H1 Fix: Skip BackdropFilter when useBlur is false OR in dark mode
+        // (dark mode uses opaque 0xFF19221E background making blur invisible).
+        final bool shouldBlur = useBlur && !isDark;
+
+        final innerContainer = AnimatedContainer(
+          duration: const Duration(milliseconds: 400),
+          curve: Curves.easeInOut,
+          width: width,
+          height: height,
+          padding: padding,
+          decoration: BoxDecoration(
+            color: effectiveColor,
+            gradient: gradient,
+            borderRadius: BorderRadius.circular(borderRadius),
+            border: effectiveBorder,
+          ),
+          child: child,
+        );
+
         return AnimatedContainer(
           duration: const Duration(milliseconds: 400),
           curve: Curves.easeInOut,
@@ -74,27 +97,20 @@ class FrostedGlassCard extends StatelessWidget {
             borderRadius: BorderRadius.circular(borderRadius),
             boxShadow: effectiveShadow,
           ),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(borderRadius),
-            clipBehavior: clipBehavior,
-            child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: blur, sigmaY: blur),
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 400),
-                curve: Curves.easeInOut,
-                width: width,
-                height: height,
-                padding: padding,
-                decoration: BoxDecoration(
-                  color: effectiveColor,
-                  gradient: gradient,
+          child: shouldBlur
+              ? ClipRRect(
                   borderRadius: BorderRadius.circular(borderRadius),
-                  border: effectiveBorder,
+                  clipBehavior: clipBehavior,
+                  child: BackdropFilter(
+                    filter: ImageFilter.blur(sigmaX: blur, sigmaY: blur),
+                    child: innerContainer,
+                  ),
+                )
+              : ClipRRect(
+                  borderRadius: BorderRadius.circular(borderRadius),
+                  clipBehavior: clipBehavior,
+                  child: innerContainer,
                 ),
-                child: child,
-              ),
-            ),
-          ),
         );
       },
     );

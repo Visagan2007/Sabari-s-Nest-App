@@ -35,8 +35,8 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
     final user = _supabase.auth.currentUser;
     if (user != null) {
       try {
-        final res = await _supabase.from('profiles').select().eq('id', user.id).maybeSingle();
-        final rentRes = await _supabase.from('rent_ledger').select().eq('resident_id', user.id).order('created_at', ascending: false).limit(1).maybeSingle();
+        final res = await _supabase.from('profiles').select('name, phone, institution, avatar_url, room_no, bed_no, created_at, deposit_paid, security_deposit').eq('id', user.id).maybeSingle();
+        final rentRes = await _supabase.from('rent_ledger').select('amount_due').eq('resident_id', user.id).order('created_at', ascending: false).limit(1).maybeSingle();
         if (mounted) {
           setState(() {
             if (res != null) _profile = res;
@@ -99,6 +99,9 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
         ],
       ),
     );
+
+    // C4 Fix: Dispose CropController to release internal AnimationController/Ticker
+    controller.dispose();
 
     if (croppedBytes == null) return;
 

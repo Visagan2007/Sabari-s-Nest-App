@@ -36,11 +36,11 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
     if (user != null) {
       try {
         final res = await _supabase.from('rent_ledger')
-            .select()
+            .select('status, amount_due, amount_paid, month_year, due_date, created_at')
             .eq('resident_id', user.id)
             .order('created_at', ascending: false);
             
-        final profileRes = await _supabase.from('profiles').select().eq('id', user.id).maybeSingle();
+        final profileRes = await _supabase.from('profiles').select('deposit_paid, security_deposit').eq('id', user.id).maybeSingle();
             
         if (mounted) {
           setState(() {

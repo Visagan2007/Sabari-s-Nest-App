@@ -34,7 +34,7 @@ class _StudentComplaintsScreenState extends State<StudentComplaintsScreen> {
       final role = user.userMetadata?['role']?.toString().toLowerCase() ?? 'student';
       _isAdmin = role == 'admin' || role == 'warden' || role == 'staff';
 
-      var query = _supabase.from('complaints').select();
+      var query = _supabase.from('complaints').select('id, student_id, category, title, description, priority, status, created_at');
       
       if (!_isAdmin) {
         query = query.eq('student_id', user.id);
@@ -291,7 +291,11 @@ class _StudentComplaintsScreenState extends State<StudentComplaintsScreen> {
 
     if (submitted == true) {
       final user = _supabase.auth.currentUser;
-      if (user == null) return;
+      if (user == null) {
+        titleController.dispose();
+        descController.dispose();
+        return;
+      }
 
       try {
         await _supabase.from('complaints').insert({
@@ -303,6 +307,10 @@ class _StudentComplaintsScreenState extends State<StudentComplaintsScreen> {
           'status': 'open',
         });
 
+        // Dispose controllers before any navigation/state changes
+        titleController.dispose();
+        descController.dispose();
+
         await _fetchComplaints();
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -313,12 +321,18 @@ class _StudentComplaintsScreenState extends State<StudentComplaintsScreen> {
           );
         }
       } catch (e) {
+        titleController.dispose();
+        descController.dispose();
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(content: Text('Error submitting complaint: $e')),
           );
         }
       }
+    } else {
+      // Dialog was dismissed without submitting — still need to dispose
+      titleController.dispose();
+      descController.dispose();
     }
   }
 

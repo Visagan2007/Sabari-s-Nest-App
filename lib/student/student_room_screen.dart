@@ -130,6 +130,7 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
               itemBuilder: (context, index) {
                 final r = _roommates[index];
                 return FrostedGlassCard(
+                  useBlur: false,
                   margin: const EdgeInsets.only(bottom: 12),
                   padding: const EdgeInsets.all(16),
                   borderRadius: 16,

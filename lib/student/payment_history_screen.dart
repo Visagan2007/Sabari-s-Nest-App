@@ -30,7 +30,7 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
     if (user != null) {
       try {
         final res = await _supabase.from('rent_ledger')
-            .select()
+            .select('status, amount_due, amount_paid, month_year, due_date, created_at')
             .eq('resident_id', user.id)
             .order('created_at', ascending: false);
             
@@ -81,8 +81,8 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text('All Transactions', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: AppColors.ink900)),
-                      Text('${filteredInvoices.length} Receipts', style: TextStyle(color: AppColors.ink500, fontSize: 12)),
+                      Text('All Transactions', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: ThemeColors.ink900)),
+                      Text('${filteredInvoices.length} Receipts', style: TextStyle(color: ThemeColors.ink500, fontSize: 12)),
                     ],
                   ),
                   const SizedBox(height: 12),
@@ -104,7 +104,7 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
                     Padding(
                       padding: const EdgeInsets.all(32.0),
                       child: Center(
-                        child: Text('No invoices found', style: TextStyle(color: AppColors.ink500, fontSize: 14)),
+                        child: Text('No invoices found', style: TextStyle(color: ThemeColors.ink500, fontSize: 14)),
                       ),
                     )
                   else
@@ -134,12 +134,12 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
                                   width: 44,
                                   height: 44,
                                   decoration: BoxDecoration(
-                                    color: isPaid ? AppColors.mint100.withValues(alpha: ThemeColors.isDark ? 0.2 : 1.0) : AppColors.pink100.withValues(alpha: ThemeColors.isDark ? 0.2 : 1.0),
+                                    color: isPaid ? ThemeColors.mint100.withValues(alpha: ThemeColors.isDark ? 0.2 : 1.0) : ThemeColors.pink100.withValues(alpha: ThemeColors.isDark ? 0.2 : 1.0),
                                     shape: BoxShape.circle,
                                   ),
                                   child: Icon(
                                     isPaid ? Icons.check_circle : Icons.warning_rounded, 
-                                    color: isPaid ? (ThemeColors.isDark ? AppColors.mint500 : AppColors.brand700) : AppColors.statusDanger,
+                                    color: isPaid ? (ThemeColors.isDark ? ThemeColors.mint500 : ThemeColors.brand700) : ThemeColors.statusDanger,
                                     size: 24,
                                   ),
                                 ),
@@ -148,32 +148,32 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
                                   child: Column(
                                     crossAxisAlignment: CrossAxisAlignment.start,
                                     children: [
-                                      Text("$month Rent", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: AppColors.ink900)),
+                                      Text("$month Rent", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: ThemeColors.ink900)),
                                       const SizedBox(height: 4),
-                                      Text(isPaid ? "Paid via UPI" : "Due: $dueDateStr", style: TextStyle(color: AppColors.ink500, fontSize: 12)),
+                                      Text(isPaid ? "Paid via UPI" : "Due: $dueDateStr", style: TextStyle(color: ThemeColors.ink500, fontSize: 12)),
                                     ],
                                   ),
                                 ),
                                 Column(
                                   crossAxisAlignment: CrossAxisAlignment.end,
                                   children: [
-                                    Text("₹$dueAmt", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: AppColors.ink900)),
+                                    Text("₹$dueAmt", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: ThemeColors.ink900)),
                                     const SizedBox(height: 6),
                                     BouncingButton(
                                       onTap: () => _showToast('Downloading receipt...'),
                                       child: Container(
                                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                                         decoration: BoxDecoration(
-                                          color: ThemeColors.isDark ? Colors.white.withValues(alpha: 0.1) : AppColors.surface0, 
+                                          color: ThemeColors.isDark ? Colors.white.withValues(alpha: 0.1) : ThemeColors.surface0, 
                                           borderRadius: BorderRadius.circular(8),
                                           border: Border.all(color: ThemeColors.isDark ? Colors.white.withValues(alpha: 0.2) : Colors.transparent),
                                           boxShadow: ThemeColors.isDark ? [] : [BoxShadow(color: Colors.black.withValues(alpha: 0.05), blurRadius: 4)]
                                         ),
                                         child: Row(
                                           children: [
-                                            Icon(Icons.receipt_long, size: 14, color: ThemeColors.isDark ? AppColors.mint500 : AppColors.brand700),
+                                            Icon(Icons.receipt_long, size: 14, color: ThemeColors.isDark ? ThemeColors.mint500 : ThemeColors.brand700),
                                             SizedBox(width: 6),
-                                            Text('PDF', style: TextStyle(color: ThemeColors.isDark ? AppColors.mint500 : AppColors.brand700, fontSize: 11, fontWeight: FontWeight.bold))
+                                            Text('PDF', style: TextStyle(color: ThemeColors.isDark ? ThemeColors.mint500 : ThemeColors.brand700, fontSize: 11, fontWeight: FontWeight.bold))
                                           ],
                                         ),
                                       ),
@@ -200,8 +200,8 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
         padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
         decoration: BoxDecoration(
           color: isActive 
-              ? (ThemeColors.isDark ? AppColors.mint500 : AppColors.brand700) 
-              : (ThemeColors.isDark ? Colors.white.withValues(alpha: 0.1) : AppColors.surface100),
+              ? (ThemeColors.isDark ? ThemeColors.mint500 : ThemeColors.brand700) 
+              : (ThemeColors.isDark ? Colors.white.withValues(alpha: 0.1) : ThemeColors.surface100),
           borderRadius: BorderRadius.circular(20),
           border: ThemeColors.isDark && !isActive ? Border.all(color: Colors.white.withValues(alpha: 0.2)) : null,
         ),
@@ -210,7 +210,7 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
           style: TextStyle(
             color: isActive 
                 ? (ThemeColors.isDark ? Colors.black : Colors.white) 
-                : AppColors.ink700,
+                : ThemeColors.ink700,
             fontWeight: isActive ? FontWeight.bold : FontWeight.w600,
             fontSize: 13,
           ),
