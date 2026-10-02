@@ -78,11 +78,11 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
       // 2. Fetch Active Passes & Past Passes Concurrently with pagination/limits
       // This prevents N+1 fetching and unbounded table scans
       var activeQuery = _supabase.from('outpasses')
-          .select('id, student_id, status, destination, purpose, leave_type, departure_time, return_time, qr_code_data, created_at, profiles!outpasses_student_id_fkey(name, room_no)')
+          .select('id, student_id, status, destination, purpose, leave_type, departure_time, return_time, created_at, profiles!outpasses_student_id_fkey(name, room_no)')
           .or('status.eq.pending,status.eq.approved');
           
       var pastQuery = _supabase.from('outpasses')
-          .select('id, student_id, status, destination, purpose, leave_type, departure_time, return_time, qr_code_data, created_at, profiles!outpasses_student_id_fkey(name, room_no)')
+          .select('id, student_id, status, destination, purpose, leave_type, departure_time, return_time, created_at, profiles!outpasses_student_id_fkey(name, room_no)')
           .or('status.eq.completed,status.eq.rejected,status.eq.expired');
 
       if (!isAdmin) {

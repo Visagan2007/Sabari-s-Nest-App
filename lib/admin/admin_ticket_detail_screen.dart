@@ -29,7 +29,7 @@ class _AdminTicketDetailScreenState extends State<AdminTicketDetailScreen> {
     try {
       final ticketRes = await _supabase
           .from('tickets')
-          .select('*, categories(name), profiles:student_id(name, room_no, phone, avatar_url)')
+          .select('id, display_id, title, description, status, priority, location, created_at, categories(name), profiles:student_id(name, room_no, phone, avatar_url)')
           .eq('id', widget.ticketId)
           .maybeSingle();
 
@@ -53,7 +53,16 @@ class _AdminTicketDetailScreenState extends State<AdminTicketDetailScreen> {
   Future<void> _updateTicket(String field, dynamic value) async {
     try {
       if (field == 'status' && (value == 'Resolved' || value == 'Closed')) {
-        await _supabase.from('tickets').delete().eq('id', widget.ticketId);
+        final oldValue = _ticket![field];
+        await _supabase.from('tickets').update({field: value}).eq('id', widget.ticketId);
+        final user = _supabase.auth.currentUser!;
+        await _supabase.from('ticket_activity').insert({
+          'ticket_id': widget.ticketId,
+          'actor_id': user.id,
+          'action': '${field}_changed',
+          'old_value': oldValue?.toString(),
+          'new_value': value?.toString(),
+        });
         if (mounted) {
           Navigator.pop(context);
         }

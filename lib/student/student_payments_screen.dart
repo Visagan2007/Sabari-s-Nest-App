@@ -230,18 +230,18 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
                   child: ElevatedButton.icon(
                     onPressed: null,
                     icon: _totalDue > 0 
-                        ? Icon(Icons.bolt, color: ThemeColors.isDark ? const Color(0xFF121A18) : const Color(0xFF121A18))
+                        ? Icon(Icons.bolt, color: ThemeColors.statusWarning)
                         : Icon(Icons.check_circle, color: ThemeColors.isDark ? Colors.white54 : ThemeColors.brand700.withValues(alpha: 0.5)),
                     label: Text(
-                      _totalDue > 0 ? 'Pay Now via UPI / GPay / PhonePe' : 'Payment Successful', 
-                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)
+                      _totalDue > 0 ? 'Pay via UPI / GPay' : 'Payment Successful', 
+                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)
                     ),
                     style: ElevatedButton.styleFrom(
                       disabledBackgroundColor: _totalDue > 0 
-                          ? (ThemeColors.isDark ? ThemeColors.brand700 : ThemeColors.mint500)
+                          ? (ThemeColors.isDark ? ThemeColors.brand700 : Colors.white)
                           : (ThemeColors.isDark ? Colors.white.withValues(alpha: 0.1) : ThemeColors.surface100),
                       disabledForegroundColor: _totalDue > 0
-                          ? const Color(0xFF121A18)
+                          ? (ThemeColors.isDark ? const Color(0xFF121A18) : const Color(0xFF3A655B))
                           : (ThemeColors.isDark ? Colors.white54 : ThemeColors.brand700.withValues(alpha: 0.5)),
                       elevation: 0,
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),

@@ -36,7 +36,7 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
     try {
       final res = await _supabase
           .from('tickets')
-          .select('*, categories(name)')
+          .select('id, display_id, title, status, priority, created_at, categories(name)')
           .eq('student_id', user.id)
           .neq('status', 'Resolved')
           .neq('status', 'Closed')
@@ -99,7 +99,7 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
     // Fetch categories first
     List<dynamic> categories = [];
     try {
-      categories = await _supabase.from('categories').select().order('name');
+      categories = await _supabase.from('categories').select('id, name').order('name');
     } catch (e) {
       debugPrint('Error fetching categories: $e');
     }
@@ -329,6 +329,7 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
                             ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please fill all required fields.')));
                             return;
                           }
+                          bool wasPopped = false;
                           setModalState(() => isSubmitting = true);
                           try {
                             final user = _supabase.auth.currentUser!;
@@ -341,16 +342,18 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
                               'priority': selectedPriority,
                             });
                             if (context.mounted) {
+                              final messenger = ScaffoldMessenger.of(context);
+                              wasPopped = true;
                               Navigator.pop(context);
                               _fetchTickets();
-                              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Ticket raised successfully!')));
+                              messenger.showSnackBar(const SnackBar(content: Text('Ticket raised successfully!')));
                             }
                           } catch (e) {
                             if (context.mounted) {
                               ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e')));
                             }
                           } finally {
-                            if (mounted) setModalState(() => isSubmitting = false);
+                            if (mounted && !wasPopped) setModalState(() => isSubmitting = false);
                           }
                         },
                         style: ElevatedButton.styleFrom(

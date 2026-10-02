@@ -61,3 +61,8 @@ key.properties
 !.vscode/launch.json
 !.vscode/tasks.json
 !.vscode/extensions.json
+
+# Migration scripts and sensitive dumps
+*.sql
+migrate_storage.js
+scratch/

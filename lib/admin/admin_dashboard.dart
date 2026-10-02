@@ -46,11 +46,14 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
   @override
   void initState() {
     super.initState();
-    _fetchOccupancy();
-    _fetchProfile();
-    _fetchCollections();
-    _fetchDiners();
-    _fetchPendingOutpasses();
+    // M4 Fix: Fire independent queries concurrently instead of sequentially
+    Future.wait([
+      _fetchOccupancy(),
+      _fetchProfile(),
+      _fetchCollections(),
+      _fetchDiners(),
+      _fetchPendingOutpasses(),
+    ]);
     _setupAdminChannel();
 
     _animController = AnimationController(
@@ -144,21 +147,21 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
     }
   }
 
-  /// Optimization 1: Uses a count-only query instead of fetching all profile
+  /// Optimization 1: Uses a server-side count-only query instead of fetching all profile
   /// rows and measuring the list length. This avoids downloading unnecessary data.
   Future<void> _fetchOccupancy() async {
     try {
-      // Select only the 'id' column with a filter, then count the results.
-      // This is far cheaper than select('*') just to get .length.
-      final res = await _supabase
+      // M5 Fix: Use Supabase server-side count instead of downloading all IDs
+      final countRes = await _supabase
           .from('profiles')
           .select('id')
           .neq('role', 'admin')
           .neq('role', 'warden')
-          .not('room_no', 'is', null);
+          .not('room_no', 'is', null)
+          .count(CountOption.exact);
       if (mounted) {
         setState(() {
-          _occupiedBeds = (res as List).length;
+          _occupiedBeds = countRes.count;
         });
       }
     } catch (e) {
@@ -168,11 +171,13 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
 
   Future<void> _fetchDiners() async {
     try {
-      final residentsRes = await _supabase
+      // M6 Fix: Use server-side count instead of downloading all profiles
+      final countRes = await _supabase
           .from('profiles')
           .select('id')
-          .inFilter('role', ['student', 'professional']);
-      final totalResidents = (residentsRes as List).length;
+          .inFilter('role', ['student', 'professional'])
+          .count(CountOption.exact);
+      final totalResidents = countRes.count;
 
       final todayStr = DateFormat('yyyy-MM-dd').format(TimeService.now());
       final optInsRes = await _supabase

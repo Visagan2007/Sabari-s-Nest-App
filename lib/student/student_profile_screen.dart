@@ -606,7 +606,8 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                   Widget buildThemeTab(String title, ThemeMode mode) {
                     final isSelected = currentMode == mode;
                     return Expanded(
-                      child: BouncingButton(
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
                         onTap: () {
                           appThemeMode.value = mode;
                           updateTheme();

@@ -222,7 +222,11 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
         Expanded(
           child: Container(
             padding: EdgeInsets.all(16),
-            decoration: BoxDecoration(color: ThemeColors.mint100, borderRadius: BorderRadius.circular(16)),
+            decoration: BoxDecoration(
+              color: ThemeColors.mint100, 
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: ThemeColors.brand700.withValues(alpha: 0.2)),
+            ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -238,7 +242,11 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
         Expanded(
           child: Container(
             padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(color: vacantBeds > 0 ? ThemeColors.warningBg : ThemeColors.surface50, borderRadius: BorderRadius.circular(16)),
+            decoration: BoxDecoration(
+              color: vacantBeds > 0 ? ThemeColors.warningBg : ThemeColors.surface50, 
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: vacantBeds > 0 ? ThemeColors.statusWarning.withValues(alpha: 0.2) : ThemeColors.ink500.withValues(alpha: 0.2)),
+            ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [

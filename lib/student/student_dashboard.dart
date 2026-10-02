@@ -1,4 +1,3 @@
-import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../main.dart'; // To access AppColors
@@ -239,40 +238,9 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
             ),
             child: ClipRRect(
               borderRadius: BorderRadius.circular(30),
-              child: BackdropFilter(
-                filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 400),
-                  curve: Curves.easeInOut,
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  decoration: BoxDecoration(
-                    color: ThemeColors.isDark
-                        ? Colors.black.withValues(alpha: 0.65)
-                        : const Color.fromARGB(
-                            124,
-                            255,
-                            255,
-                            255,
-                          ).withValues(alpha: 0.55),
-                    borderRadius: BorderRadius.circular(30),
-                    border: Border.all(
-                      color: ThemeColors.isDark
-                          ? Colors.white.withValues(alpha: 0.1)
-                          : Colors.white.withValues(alpha: 0.4),
-                    ),
-                  ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceAround,
-                    children: [
-                      _buildNavItem(Icons.home_outlined, Icons.home, 'Home', 0),
-                      _buildNavItem(Icons.door_front_door_outlined, Icons.door_front_door, 'My Room', 1),
-                      _buildNavItem(Icons.payments_outlined, Icons.payments, 'Payments', 2),
-                      _buildNavItem(Icons.support_agent_outlined, Icons.support_agent, 'Complaints', 3),
-                      _buildNavItem(Icons.badge_outlined, Icons.badge, 'Outpass', 4),
-                    ],
-                  ),
-                ),
-              ),
+              // M1 Fix: Skip BackdropFilter in dark mode where the opaque bg
+              // makes blur invisible — saves significant GPU cost on mobile & web.
+              child: _buildNavBarContent(),
             ),
           ),
         ),
@@ -281,6 +249,40 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
       }
     );
 }
+
+  Widget _buildNavBarContent() {
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 400),
+      curve: Curves.easeInOut,
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      decoration: BoxDecoration(
+        color: ThemeColors.isDark
+            ? Colors.black.withValues(alpha: 0.65)
+            : const Color.fromARGB(
+                124,
+                255,
+                255,
+                255,
+              ).withValues(alpha: 0.55),
+        borderRadius: BorderRadius.circular(30),
+        border: Border.all(
+          color: ThemeColors.isDark
+              ? Colors.white.withValues(alpha: 0.1)
+              : Colors.white.withValues(alpha: 0.4),
+        ),
+      ),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceAround,
+        children: [
+          _buildNavItem(Icons.home_outlined, Icons.home, 'Home', 0),
+          _buildNavItem(Icons.door_front_door_outlined, Icons.door_front_door, 'My Room', 1),
+          _buildNavItem(Icons.payments_outlined, Icons.payments, 'Payments', 2),
+          _buildNavItem(Icons.support_agent_outlined, Icons.support_agent, 'Complaints', 3),
+          _buildNavItem(Icons.badge_outlined, Icons.badge, 'Outpass', 4),
+        ],
+      ),
+    );
+  }
 
   Widget _buildNavItem(IconData icon, IconData activeIcon, String label, int index) {
     final isSelected = _currentIndex == index;

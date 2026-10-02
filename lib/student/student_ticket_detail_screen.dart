@@ -29,7 +29,7 @@ class _StudentTicketDetailScreenState extends State<StudentTicketDetailScreen> {
     try {
       final ticketRes = await _supabase
           .from('tickets')
-          .select('*, categories(name)')
+          .select('id, display_id, title, description, status, priority, location, created_at, categories(name)')
           .eq('id', widget.ticketId)
           .maybeSingle();
 
@@ -53,7 +53,14 @@ class _StudentTicketDetailScreenState extends State<StudentTicketDetailScreen> {
   Future<void> _changeStatus(String newStatus) async {
     try {
       if (newStatus == 'Resolved' || newStatus == 'Closed') {
-        await _supabase.from('tickets').delete().eq('id', widget.ticketId);
+        await _supabase.from('tickets').update({'status': newStatus}).eq('id', widget.ticketId);
+        final user = _supabase.auth.currentUser!;
+        await _supabase.from('ticket_activity').insert({
+          'ticket_id': widget.ticketId,
+          'actor_id': user.id,
+          'action': 'status_changed',
+          'new_value': newStatus,
+        });
         if (mounted) {
           Navigator.pop(context);
         }

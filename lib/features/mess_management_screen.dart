@@ -62,23 +62,28 @@ class _MessManagementScreenState extends State<MessManagementScreen> {
       setState(() => _isLoading = true);
     }
     try {
-      // M1 Fix: Filter residents server-side instead of fetching all profiles
-      final residents = await _supabase
-          .from('profiles')
-          .select('id, name, role, avatar_url')
-          .inFilter('role', ['student', 'professional']);
+      final dateStr = DateFormat('yyyy-MM-dd').format(_selectedDate);
+      
+      // M3 Fix: Run independent queries concurrently
+      final results = await Future.wait([
+        _supabase
+            .from('profiles')
+            .select('id, name, role, avatar_url')
+            .inFilter('role', ['student', 'professional']),
+        _supabase
+            .from('mess_opt_ins')
+            .select('meal_type, resident_id')
+            .eq('opt_in_date', dateStr),
+      ]);
+      
+      final residents = results[0] as List;
+      final optInsRes = results[1] as List;
+
       _totalResidents = residents.length;
       
       final Map<String, dynamic> residentsById = {
         for (var p in residents) p['id'] as String: p
       };
-
-      // Get opt-ins for selected date
-      final dateStr = DateFormat('yyyy-MM-dd').format(_selectedDate);
-      final optInsRes = await _supabase
-          .from('mess_opt_ins')
-          .select('meal_type, resident_id')
-          .eq('opt_in_date', dateStr);
 
       int bf = 0;
       int ln = 0;

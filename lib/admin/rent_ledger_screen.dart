@@ -33,7 +33,7 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
       // 1. Fetch all residents
       final profilesRes = await _supabase
           .from('profiles')
-          .select()
+          .select('id, name, avatar_url, room_no, bed_no, security_deposit, deposit_paid')
           .inFilter('role', ['student', 'professional'])
           .not('room_no', 'is', null)
           .order('room_no');
@@ -41,7 +41,7 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
       // 2. Fetch current month invoices
       final invoicesRes = await _supabase
           .from('rent_ledger')
-          .select()
+          .select('id, resident_id, amount_due, amount_paid, status')
           .eq('month_year', _currentMonthStr);
           
       if (mounted) {
@@ -156,6 +156,10 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
       }
     );
 
+    // C1 Fix: Dispose controllers after dialog closes to prevent memory leaks
+    rentController.dispose();
+    depositController.dispose();
+
     if (confirm == true) {
       final newRent = int.tryParse(rentController.text);
       final newDeposit = int.tryParse(depositController.text);
@@ -217,7 +221,10 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
         );
       }
     );
-    
+
+    // C1 Fix: Dispose controller after dialog closes to prevent memory leaks
+    amountController.dispose();
+
     if (confirm == true) {
       setState(() => _isLoading = true);
       try {
@@ -278,7 +285,10 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
         );
       }
     );
-    
+
+    // C1 Fix: Dispose controller after dialog closes to prevent memory leaks
+    amountController.dispose();
+
     if (confirm == true) {
       setState(() => _isLoading = true);
       try {

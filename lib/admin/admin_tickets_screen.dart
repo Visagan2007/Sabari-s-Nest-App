@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../main.dart';
 import '../shared/bouncing_button.dart';
+import '../shared/time_service.dart';
 import 'admin_ticket_detail_screen.dart';
 
 class AdminTicketsScreen extends StatefulWidget {
@@ -32,7 +33,7 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
     try {
       final res = await _supabase
           .from('tickets')
-          .select('*, categories(name), profiles:student_id(name, room_no)')
+          .select('id, display_id, title, status, priority, created_at, categories(name), profiles:student_id(name, room_no)')
           .neq('status', 'Resolved')
           .neq('status', 'Closed')
           .order('created_at', ascending: false);
@@ -135,13 +136,25 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
                           child: Text("No tickets found.", style: TextStyle(color: ThemeColors.ink500, fontSize: 16)),
                         ),
                       )
+                    // H5 Fix: Use ListView.builder for virtualized rendering
+                    // instead of spread operator which eagerly builds all cards.
                     else
-                      ..._tickets.where((t) {
-                        if (_statusFilter == 'All') return true;
-                        if (_statusFilter == 'Urgent') return t['priority'] == 'Urgent';
-                        if (_statusFilter == 'In Progress') return t['status'] == 'In Progress' || t['status'] == 'Assigned';
-                        return t['status'] == _statusFilter;
-                      }).map((t) => _buildAdminTicketCard(t)),
+                      Builder(
+                        builder: (context) {
+                          final filtered = _tickets.where((t) {
+                            if (_statusFilter == 'All') return true;
+                            if (_statusFilter == 'Urgent') return t['priority'] == 'Urgent';
+                            if (_statusFilter == 'In Progress') return t['status'] == 'In Progress' || t['status'] == 'Assigned';
+                            return t['status'] == _statusFilter;
+                          }).toList();
+                          return ListView.builder(
+                            shrinkWrap: true,
+                            physics: const NeverScrollableScrollPhysics(),
+                            itemCount: filtered.length,
+                            itemBuilder: (context, index) => _buildAdminTicketCard(filtered[index]),
+                          );
+                        },
+                      ),
 
                     const SizedBox(height: 100),
                   ],
@@ -267,7 +280,8 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
   }
 
   String _getTimeAgo(DateTime date) {
-    final diff = DateTime.now().difference(date);
+    // H6 Fix: Use TimeService.now() for timezone consistency
+    final diff = TimeService.now().difference(date);
     if (diff.inDays > 1) return '${diff.inDays}d';
     if (diff.inDays == 1) return '1d';
     if (diff.inHours > 0) return '${diff.inHours}h';

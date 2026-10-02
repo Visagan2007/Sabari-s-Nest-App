@@ -25,7 +25,7 @@ class _ManageUsersScreenState extends State<ManageUsersScreen> {
     try {
       // Assuming you have a 'profiles' table that stores user data.
       // If not, this might fail and need adjustment depending on your DB schema.
-      final response = await _supabase.from('profiles').select().neq('role', 'admin').neq('role', 'warden');
+      final response = await _supabase.from('profiles').select('id, name, phone, guardian_phone, role, avatar_url').neq('role', 'admin').neq('role', 'warden');
       setState(() {
         _users = List<Map<String, dynamic>>.from(response);
       });
