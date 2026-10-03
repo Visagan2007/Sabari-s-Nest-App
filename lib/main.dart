@@ -6,6 +6,7 @@ import 'student/student_dashboard.dart';
 import 'auth/login_screen.dart';
 import 'shared/time_service.dart';
 import 'admin/admin_dashboard.dart';
+import 'shared/onesignal_manager.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -27,8 +28,10 @@ void main() async {
   );
 
   // Optimization 3: TimeService.init() runs non-blocking with graceful fallback & cache
-  // No longer blocks app startup — uses cached offset if API unreachable
-  await TimeService.init();
+  // Trigger it without awaiting so the app doesn't block startup
+  TimeService.init();
+
+  await OneSignalManager().initialize('f38e6d7c-22d3-4f98-959a-e529419b6829');
 
   runApp(const HostelAdminApp());
 }
@@ -144,12 +147,18 @@ class AuthGate extends StatelessWidget {
           final isAdmin =
               role == 'admin' || role == 'warden' || role == 'staff';
 
+          // Set OneSignal external user ID
+          OneSignalManager().login(session.user.id);
+
           if (isAdmin) {
             return const AdminDashboardScreen();
           } else {
             return const StudentDashboardScreen();
           }
         } else {
+          // Clear OneSignal external user ID on logout
+          OneSignalManager().logout();
+          
           return const LoginScreen();
         }
       },

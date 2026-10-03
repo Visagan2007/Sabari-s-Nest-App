@@ -28,21 +28,24 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
   }
   
   Future<void> _fetchData() async {
+    if (!mounted) return;
     setState(() => _isLoading = true);
     try {
-      // 1. Fetch all residents
-      final profilesRes = await _supabase
-          .from('profiles')
-          .select('id, name, avatar_url, room_no, bed_no, security_deposit, deposit_paid')
-          .inFilter('role', ['student', 'professional'])
-          .not('room_no', 'is', null)
-          .order('room_no');
-          
-      // 2. Fetch current month invoices
-      final invoicesRes = await _supabase
-          .from('rent_ledger')
-          .select('id, resident_id, amount_due, amount_paid, status')
-          .eq('month_year', _currentMonthStr);
+      // OPTIMIZATION: Run independent queries concurrently (was sequential ~2x latency)
+      final results = await Future.wait([
+        _supabase
+            .from('profiles')
+            .select('id, name, avatar_url, room_no, bed_no, security_deposit, deposit_paid')
+            .inFilter('role', ['student', 'professional'])
+            .not('room_no', 'is', null)
+            .order('room_no'),
+        _supabase
+            .from('rent_ledger')
+            .select('id, resident_id, amount_due, amount_paid, status')
+            .eq('month_year', _currentMonthStr),
+      ]);
+      final profilesRes = results[0];
+      final invoicesRes = results[1];
           
       if (mounted) {
         setState(() {
@@ -64,22 +67,45 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
   }
 
   /// Broadcasts a rent update event to all listening clients.
-  /// Uses a one-shot channel that is properly cleaned up after sending.
+  /// Uses the shared 'admin_actions' channel so student listeners actually receive it.
+  /// One-shot: subscribes, broadcasts, then immediately removes to avoid leaks.
+  /// Includes timeout + error cleanup so the channel never lingers on failure.
   Future<void> _broadcastRentUpdate() async {
-    // Bug 1 Fix: Use the standardized 'admin_actions' channel name so students
-    // who listen on 'admin_actions' actually receive the event.
-    // Use a unique channel instance name to avoid conflicts with persistent listeners.
-    final channelName = 'admin_actions_broadcast_${DateTime.now().millisecondsSinceEpoch}';
-    final channel = _supabase.channel(channelName);
-    channel.subscribe((status, error) async {
-      if (status == RealtimeSubscribeStatus.subscribed) {
-        // Send broadcast to the 'admin_actions' topic
-        await channel.sendBroadcastMessage(
-          event: 'rent_updated',
-          payload: {'user_id': '*'},
-        );
-        // Bug 2 Fix: Always remove the channel after one-shot broadcast
+    // Use the shared channel name 'admin_actions' – must match
+    // StudentDashboard's _adminChannel subscription.
+    final channel = _supabase.channel('admin_actions');
+    bool cleaned = false;
+    Future<void> cleanup() async {
+      if (cleaned) return;
+      cleaned = true;
+      try {
         await _supabase.removeChannel(channel);
+      } catch (_) {}
+    }
+
+    // Safety timeout: if subscribe never succeeds, remove channel after 4s.
+    Future.delayed(const Duration(seconds: 4), cleanup);
+
+    channel.subscribe((status, error) async {
+      if (error != null) {
+        debugPrint('Broadcast subscribe error: $error');
+        await cleanup();
+        return;
+      }
+      if (status == RealtimeSubscribeStatus.subscribed) {
+        try {
+          await channel.sendBroadcastMessage(
+            event: 'rent_updated',
+            payload: {'user_id': '*'},
+          );
+        } catch (e) {
+          debugPrint('Broadcast send failed: $e');
+        }
+        await cleanup();
+      } else if (status == RealtimeSubscribeStatus.channelError ||
+          status == RealtimeSubscribeStatus.timedOut ||
+          status == RealtimeSubscribeStatus.closed) {
+        await cleanup();
       }
     });
   }
@@ -156,13 +182,14 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
       }
     );
 
-    // C1 Fix: Dispose controllers after dialog closes to prevent memory leaks
+    // CRITICAL FIX: Capture values BEFORE disposing — reading .text after
+    // dispose throws and leaks the controller on cancel paths.
+    final newRent = int.tryParse(rentController.text);
+    final newDeposit = int.tryParse(depositController.text);
     rentController.dispose();
     depositController.dispose();
 
     if (confirm == true) {
-      final newRent = int.tryParse(rentController.text);
-      final newDeposit = int.tryParse(depositController.text);
       
       if (newRent != null && newDeposit != null && newRent >= 0 && newDeposit >= 0) {
         setState(() => _isLoading = true);
@@ -222,13 +249,15 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
       }
     );
 
-    // C1 Fix: Dispose controller after dialog closes to prevent memory leaks
+    // Read amount BEFORE disposing — amountController.text after dispose throws.
+    final genAmount = int.tryParse(amountController.text) ?? 8500;
     amountController.dispose();
 
     if (confirm == true) {
+      if (!mounted) return;
       setState(() => _isLoading = true);
       try {
-        final amount = int.tryParse(amountController.text) ?? 8500;
+        final amount = genAmount;
         await _supabase.from('rent_ledger').insert({
           'resident_id': residentId,
           'month_year': _currentMonthStr,
@@ -242,7 +271,7 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
         if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Generated invoice for $name!')));
       } catch (e) {
         if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e')));
-        setState(() => _isLoading = false);
+        if (mounted) setState(() => _isLoading = false);
       }
     }
   }
@@ -253,7 +282,8 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
     
     final missingResidents = _residents.where((r) => !_currentMonthInvoices.containsKey(r['id'])).toList();
     if (missingResidents.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('All residents already have an invoice for this month!')));
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('All residents already have an invoice for this month!')));
+      amountController.dispose();
       return;
     }
 
@@ -286,13 +316,14 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
       }
     );
 
-    // C1 Fix: Dispose controller after dialog closes to prevent memory leaks
+    final bulkAmount = int.tryParse(amountController.text) ?? 8500;
     amountController.dispose();
 
     if (confirm == true) {
+      if (!mounted) return;
       setState(() => _isLoading = true);
       try {
-        final amount = int.tryParse(amountController.text) ?? 8500;
+        final amount = bulkAmount;
         
         List<Map<String, dynamic>> inserts = [];
         for (var p in missingResidents) {

@@ -22,31 +22,43 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
 
   // M2 Fix: Cache painter to avoid per-build allocation
   static final _dashedLinePainter = DashedLinePainter();
+  // M2 Fix: Cache formatters to avoid per-build allocation and garbage collection
+  static final _dateFormatWithTime = DateFormat('EEE, dd MMM • h:mm a');
+  static final _dateFormat = DateFormat('dd MMM yyyy');
+
+  RealtimeChannel? _outpassesSubscription;
 
   Map<String, dynamic>? _profile;
   Map<String, dynamic>? _activeOutpass;
   List<Map<String, dynamic>> _allActiveOutpasses = [];
   List<Map<String, dynamic>> _pastOutpasses = [];
 
-  // New request form controllers
-  final _destinationController = TextEditingController();
-  final _purposeController = TextEditingController();
-  String _leaveType = 'Day Out';
-  DateTime? _departureDate;
-  TimeOfDay? _departureTime;
-  DateTime? _returnDate;
-  TimeOfDay? _returnTime;
-
   @override
   void initState() {
     super.initState();
     _fetchData();
+    _setupRealtimeSubscription();
+  }
+
+  void _setupRealtimeSubscription() {
+    _outpassesSubscription = _supabase
+        .channel('public:outpasses')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'outpasses',
+          callback: (payload) {
+            _fetchData();
+          },
+        )
+        .subscribe();
   }
 
   @override
   void dispose() {
-    _destinationController.dispose();
-    _purposeController.dispose();
+    if (_outpassesSubscription != null) {
+      _supabase.removeChannel(_outpassesSubscription!);
+    }
     super.dispose();
   }
 
@@ -63,16 +75,18 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
 
     try {
       // 1. Fetch Profile
-      final profileFuture = _supabase
-          .from('profiles')
-          .select('name, room_no, bed_no, avatar_url, role')
-          .eq('id', user.id)
-          .maybeSingle();
+      if (_profile == null) {
+        final profileRes = await _supabase
+            .from('profiles')
+            .select('name, room_no, bed_no, avatar_url, role')
+            .eq('id', user.id)
+            .maybeSingle();
 
-      final profileRes = await profileFuture;
-      if (!mounted) return;
+        if (!mounted) return;
+        _profile = profileRes;
+      }
 
-      final role = profileRes?['role']?.toString().toLowerCase() ?? 'student';
+      final role = _profile?['role']?.toString().toLowerCase() ?? 'student';
       final isAdmin = role == 'admin' || role == 'warden' || role == 'staff';
 
       // 2. Fetch Active Passes & Past Passes Concurrently with pagination/limits
@@ -115,6 +129,10 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
             // Pass expired locally, move it to history
             op['status'] = 'completed';
             fetchedPast.insert(0, op);
+            
+            // Automatic remote sync to mark as completed
+            _supabase.from('outpasses').update({'status': 'completed'}).eq('id', op['id']).catchError((_) => null);
+            
             continue;
           }
         }
@@ -129,7 +147,6 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
       });
 
       setState(() {
-        _profile = profileRes;
         _isAdmin = isAdmin;
         _activeOutpass = active;
         _allActiveOutpasses = allActive;
@@ -144,90 +161,6 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
     }
   }
 
-  Future<void> _submitOutpass() async {
-    final user = _supabase.auth.currentUser;
-    if (user == null) return;
-
-    if (_destinationController.text.trim().isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please enter a destination')),
-      );
-      return;
-    }
-
-    if (_departureDate == null || _departureTime == null || _returnDate == null || _returnTime == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please select departure and return date/time')),
-      );
-      return;
-    }
-
-    final departure = DateTime(
-      _departureDate!.year, _departureDate!.month, _departureDate!.day,
-      _departureTime!.hour, _departureTime!.minute,
-    );
-    final returnDt = DateTime(
-      _returnDate!.year, _returnDate!.month, _returnDate!.day,
-      _returnTime!.hour, _returnTime!.minute,
-    );
-
-    if (returnDt.isBefore(departure)) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Return time must be after departure')),
-      );
-      return;
-    }
-
-    final qrPayload = json.encode({
-      'student_id': user.id,
-      'student_name': _profile?['name'] ?? 'Unknown',
-      'room_no': _profile?['room_no'] ?? '',
-      'destination': _destinationController.text.trim(),
-      'departure': departure.toIso8601String(),
-      'return': returnDt.toIso8601String(),
-      'leave_type': _leaveType,
-      'issued_at': TimeService.now().toIso8601String(),
-    });
-
-    try {
-      setState(() => _isLoading = true);
-      
-      await _supabase.from('outpasses').insert({
-        'student_id': user.id,
-        'leave_type': _leaveType,
-        'destination': _destinationController.text.trim(),
-        'purpose': _purposeController.text.trim(),
-        'departure_time': departure.toIso8601String(),
-        'return_time': returnDt.toIso8601String(),
-        'status': 'pending',
-        'qr_code_data': qrPayload,
-      });
-
-      _destinationController.clear();
-      _purposeController.clear();
-      _departureDate = null;
-      _departureTime = null;
-      _returnDate = null;
-      _returnTime = null;
-
-      await _fetchData();
-
-      if (!mounted) return;
-      setState(() => _selectedTab = 0);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: const Text('Outpass request submitted!'),
-          backgroundColor: ThemeColors.brand700,
-        ),
-      );
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _isLoading = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Error: $e')),
-      );
-    }
-  }
 
   Future<void> _updateOutpassStatus(String outpassId, String newStatus) async {
     // OPTIMISTIC UI UPDATE
@@ -281,15 +214,20 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
       backgroundColor: ThemeColors.surface,
       body: _isLoading && _profile == null
           ? Center(child: CircularProgressIndicator(color: ThemeColors.brand700))
-          : CustomScrollView(
-              physics: const BouncingScrollPhysics(),
-              slivers: [
-                SliverToBoxAdapter(
-                  child: _buildSegmentedControl(),
-                ),
-                ..._buildTabSlivers(),
-                const SliverToBoxAdapter(child: SizedBox(height: 100)),
-              ],
+          : RefreshIndicator(
+              onRefresh: _fetchData,
+              color: ThemeColors.brand700,
+              backgroundColor: const Color(0xFF131514),
+              child: CustomScrollView(
+                physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
+                slivers: [
+                  SliverToBoxAdapter(
+                    child: _buildSegmentedControl(),
+                  ),
+                  ..._buildTabSlivers(),
+                  const SliverToBoxAdapter(child: SizedBox(height: 100)),
+                ],
+              ),
             ),
     );
   }
@@ -404,7 +342,13 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
         SliverToBoxAdapter(
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16.0),
-            child: _buildNewRequestForm(),
+            child: NewOutpassRequestForm(
+              profile: _profile,
+              onSubmitted: () {
+                _fetchData();
+                setState(() => _selectedTab = 0);
+              },
+            ),
           ),
         )
       ];
@@ -415,6 +359,7 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
 
   Widget _buildNoActivePass() {
     return FrostedGlassCard(
+      useBlur: false,
       padding: const EdgeInsets.all(24),
       borderRadius: 16,
       child: SizedBox(
@@ -460,28 +405,16 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
     final destination = op['destination'] as String? ?? '—';
     final purpose = op['purpose'] as String? ?? '';
     final leaveType = op['leave_type'] as String? ?? 'Day Out';
-    final departureStr = op['departure_time'] != null ? DateFormat('EEE, dd MMM • h:mm a').format(DateTime.parse(op['departure_time'])) : '—';
-    final returnStr = op['return_time'] != null ? DateFormat('EEE, dd MMM • h:mm a').format(DateTime.parse(op['return_time'])) : '—';
-    final returnTime = op['return_time'] != null ? DateTime.parse(op['return_time']) : null;
-    
-    // Time remaining
-    String timeRemaining = '';
-    if (returnTime != null) {
-      final diff = returnTime.difference(TimeService.now());
-      if (diff.isNegative) {
-        timeRemaining = 'Expired';
-      } else if (diff.inHours > 0) {
-        timeRemaining = '${diff.inHours}h ${diff.inMinutes % 60}m left';
-      } else {
-        timeRemaining = '${diff.inMinutes}m left';
-      }
-    }
+    final departureStr = op['departure_time'] != null ? _dateFormatWithTime.format(DateTime.parse(op['departure_time'])) : '—';
+    final returnStr = op['return_time'] != null ? _dateFormatWithTime.format(DateTime.parse(op['return_time'])) : '—';
+
 
     // Generate outpass token from ID
     final outpassId = op['id']?.toString().substring(0, 8).toUpperCase() ?? '00000000';
     final token = '#OUT-$outpassId';
 
     return FrostedGlassCard(
+      useBlur: false,
       borderRadius: 16,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -504,7 +437,7 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                   children: [
                     Row(
                       children: [
-                        Icon(Icons.badge, color: ThemeColors.mint100, size: 20),
+                        Icon(Icons.badge, color: Colors.white, size: 20),
                         const SizedBox(width: 8),
                         Text('LIVE GATE PASS', style: TextStyle(color: ThemeColors.isDark ? ThemeColors.brand700 : ThemeColors.mint100, fontSize: 12, fontWeight: FontWeight.bold, letterSpacing: 1)),
                       ],
@@ -561,7 +494,6 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
             decoration: BoxDecoration(
               color: ThemeColors.surface100.withValues(alpha: 0.8),
-              border: Border(bottom: BorderSide(color: ThemeColors.borderCard)),
             ),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -596,32 +528,7 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
             ),
           ),
           
-          // Timer Chip & Details
-          Container(
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              children: [
-                if (returnTime != null)
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                    decoration: BoxDecoration(
-                      color: Colors.amber.shade50,
-                      border: Border.all(color: Colors.amber.shade200),
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.schedule, color: Colors.amber.shade700, size: 16),
-                        const SizedBox(width: 6),
-                        Text('Valid till: $returnStr', style: TextStyle(color: Colors.amber.shade900, fontSize: 12, fontWeight: FontWeight.bold)),
-                        Text(' • $timeRemaining', style: TextStyle(color: Colors.amber.shade700, fontSize: 11)),
-                      ],
-                    ),
-                  ),
-              ],
-            ),
-          ),
+          const SizedBox(height: 16),
           
           // Perforation Divider
           Row(
@@ -669,28 +576,7 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 16),
-                
-                BouncingButton(
-                  onTap: () {},
-                  child: ElevatedButton(
-                    onPressed: null,
-                    style: ElevatedButton.styleFrom(
-                      disabledBackgroundColor: ThemeColors.brand700,
-                      disabledForegroundColor: ThemeColors.isDark ? const Color(0xFF121A18) : Colors.white,
-                      minimumSize: const Size(double.infinity, 48),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                    ),
-                    child: const Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(Icons.qr_code_scanner, size: 20),
-                        SizedBox(width: 8),
-                        Text('Present at Gate Scanner', style: TextStyle(fontWeight: FontWeight.bold)),
-                      ],
-                    ),
-                  ),
-                ),
+
               ],
             ),
           )
@@ -722,213 +608,6 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
     );
   }
 
-  Widget _buildNewRequestForm() {
-    final leaveTypes = ['Day Out', 'Weekend', 'Night Out', 'Emergency', 'Late Curfew'];
-
-    return FrostedGlassCard(
-      padding: const EdgeInsets.all(20),
-      borderRadius: 20,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(color: ThemeColors.mint100, borderRadius: BorderRadius.circular(12)),
-                child: Icon(Icons.add_card, color: ThemeColors.brand700, size: 22),
-              ),
-              const SizedBox(width: 12),
-              Text('New Outpass Request', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: ThemeColors.ink900)),
-            ],
-          ),
-          const SizedBox(height: 24),
-
-          // Leave Type
-          Text('Leave Type', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: ThemeColors.ink900)),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: leaveTypes.map((lt) {
-              final isSelected = _leaveType == lt;
-              return BouncingButton(
-                onTap: () => setState(() => _leaveType = lt),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                  decoration: BoxDecoration(
-                    color: isSelected ? ThemeColors.brand700 : ThemeColors.surface50,
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(color: isSelected ? ThemeColors.brand700 : ThemeColors.borderCard),
-                  ),
-                  child: Text(lt, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: isSelected ? Colors.white : ThemeColors.ink700)),
-                ),
-              );
-            }).toList(),
-          ),
-          const SizedBox(height: 20),
-
-          // Destination
-          Text('Destination', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: ThemeColors.ink900)),
-          const SizedBox(height: 8),
-          TextField(
-            controller: _destinationController,
-            decoration: InputDecoration(
-              hintText: 'Where are you going?',
-              hintStyle: TextStyle(color: ThemeColors.ink300),
-              prefixIcon: Icon(Icons.location_on, color: ThemeColors.brand700),
-              filled: true,
-              fillColor: ThemeColors.surface50,
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: ThemeColors.borderCard)),
-              enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: ThemeColors.borderCard)),
-              focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: ThemeColors.brand700, width: 2)),
-            ),
-          ),
-          const SizedBox(height: 20),
-
-          // Purpose
-          Text('Purpose (Optional)', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: ThemeColors.ink900)),
-          const SizedBox(height: 8),
-          TextField(
-            controller: _purposeController,
-            decoration: InputDecoration(
-              hintText: 'Reason for leave',
-              hintStyle: TextStyle(color: ThemeColors.ink300),
-              prefixIcon: Icon(Icons.edit_note, color: ThemeColors.brand700),
-              filled: true,
-              fillColor: ThemeColors.surface50,
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: ThemeColors.borderCard)),
-              enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: ThemeColors.borderCard)),
-              focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: ThemeColors.brand700, width: 2)),
-            ),
-          ),
-          const SizedBox(height: 20),
-
-          // Departure
-          Text('Departure', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: ThemeColors.ink900)),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Expanded(child: _buildDateTimePicker('Date', _departureDate, (d) => setState(() => _departureDate = d), isDate: true)),
-              const SizedBox(width: 12),
-              Expanded(child: _buildDateTimePicker('Time', _departureTime, (t) => setState(() => _departureTime = t), isDate: false)),
-            ],
-          ),
-          const SizedBox(height: 20),
-
-          // Return
-          Text('Return By', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: ThemeColors.ink900)),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Expanded(child: _buildDateTimePicker('Date', _returnDate, (d) => setState(() => _returnDate = d), isDate: true)),
-              const SizedBox(width: 12),
-              Expanded(child: _buildDateTimePicker('Time', _returnTime, (t) => setState(() => _returnTime = t), isDate: false)),
-            ],
-          ),
-          const SizedBox(height: 28),
-
-          // Submit
-          BouncingButton(
-            onTap: _submitOutpass,
-            child: Container(
-              width: double.infinity,
-              height: 52,
-              decoration: BoxDecoration(
-                color: ThemeColors.brand700,
-                borderRadius: BorderRadius.circular(14),
-              ),
-              child: const Center(
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(Icons.send, color: Colors.white, size: 20),
-                    SizedBox(width: 8),
-                    Text('Submit Request', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildDateTimePicker(String label, dynamic value, Function(dynamic) onChanged, {required bool isDate}) {
-    String displayText = label;
-    if (isDate && value is DateTime) {
-      displayText = DateFormat('dd MMM yyyy').format(value);
-    } else if (!isDate && value is TimeOfDay) {
-      displayText = value.format(context);
-    }
-
-    return BouncingButton(
-      onTap: () async {
-        if (isDate) {
-          final picked = await showDatePicker(
-            context: context,
-            initialDate: (value as DateTime?) ?? TimeService.now(),
-            firstDate: TimeService.now().subtract(const Duration(days: 1)),
-            lastDate: TimeService.now().add(const Duration(days: 30)),
-            builder: (context, child) => Theme(
-              data: Theme.of(context).copyWith(
-                colorScheme: Theme.of(context).colorScheme.copyWith(
-                  primary: ThemeColors.brand700,
-                  onPrimary: Colors.white,
-                  onSurface: ThemeColors.ink900,
-                  surface: ThemeColors.surface0,
-                ),
-              ),
-              child: child!,
-            ),
-          );
-          if (picked != null) onChanged(picked);
-        } else {
-          final picked = await showTimePicker(
-            context: context,
-            initialTime: (value as TimeOfDay?) ?? TimeOfDay.now(),
-            builder: (context, child) => Theme(
-              data: Theme.of(context).copyWith(
-                colorScheme: Theme.of(context).colorScheme.copyWith(
-                  primary: ThemeColors.brand700,
-                  onPrimary: Colors.white,
-                  onSurface: ThemeColors.ink900,
-                  surface: ThemeColors.surface0,
-                ),
-              ),
-              child: child!,
-            ),
-          );
-          if (picked != null) onChanged(picked);
-        }
-      },
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-        decoration: BoxDecoration(
-          color: ThemeColors.surface50,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: ThemeColors.borderCard),
-        ),
-        child: Row(
-          children: [
-            Icon(isDate ? Icons.calendar_today : Icons.access_time, size: 18, color: ThemeColors.brand700),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                displayText,
-                style: TextStyle(
-                  fontSize: 14,
-                  color: (isDate ? value is DateTime : value is TimeOfDay) ? ThemeColors.ink900 : ThemeColors.ink300,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
 
   List<Widget> _buildOutpassSlivers(List<Map<String, dynamic>> list, String title, String emptyMsg, {int? limit}) {
     if (list.isEmpty) {
@@ -937,6 +616,7 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16.0),
             child: FrostedGlassCard(
+              useBlur: false,
               padding: const EdgeInsets.all(24),
               borderRadius: 16,
               child: SizedBox(
@@ -978,10 +658,10 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
               final roomNo = op['profiles']?['room_no'];
               final status = op['status'] ?? 'pending';
               final departureStr = op['departure_time'] != null
-                  ? DateFormat('dd MMM yyyy').format(DateTime.parse(op['departure_time']))
+                  ? _dateFormat.format(DateTime.parse(op['departure_time']))
                   : '—';
               final returnStr = op['return_time'] != null
-                  ? DateFormat('dd MMM yyyy').format(DateTime.parse(op['return_time']))
+                  ? _dateFormat.format(DateTime.parse(op['return_time']))
                   : '';
               final outpassId = op['id']?.toString().substring(0, 8).toUpperCase();
               
@@ -1139,4 +819,326 @@ class DashedLinePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(CustomPainter oldDelegate) => false;
+}
+
+class NewOutpassRequestForm extends StatefulWidget {
+  final Map<String, dynamic>? profile;
+  final VoidCallback onSubmitted;
+
+  const NewOutpassRequestForm({super.key, required this.profile, required this.onSubmitted});
+
+  @override
+  State<NewOutpassRequestForm> createState() => _NewOutpassRequestFormState();
+}
+
+class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
+  final _supabase = Supabase.instance.client;
+  final _destinationController = TextEditingController();
+  final _purposeController = TextEditingController();
+  String _leaveType = 'Day Out';
+  DateTime? _departureDate;
+  TimeOfDay? _departureTime;
+  DateTime? _returnDate;
+  TimeOfDay? _returnTime;
+  bool _isLoading = false;
+
+  @override
+  void dispose() {
+    _destinationController.dispose();
+    _purposeController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submitOutpass() async {
+    final user = _supabase.auth.currentUser;
+    if (user == null) return;
+
+    if (_destinationController.text.trim().isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Please enter a destination')),
+      );
+      return;
+    }
+
+    if (_departureDate == null || _departureTime == null || _returnDate == null || _returnTime == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Please select departure and return date/time')),
+      );
+      return;
+    }
+
+    final departure = DateTime(
+      _departureDate!.year, _departureDate!.month, _departureDate!.day,
+      _departureTime!.hour, _departureTime!.minute,
+    );
+    final returnDt = DateTime(
+      _returnDate!.year, _returnDate!.month, _returnDate!.day,
+      _returnTime!.hour, _returnTime!.minute,
+    );
+
+    if (returnDt.isBefore(departure)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Return time must be after departure')),
+      );
+      return;
+    }
+
+    final qrPayload = json.encode({
+      'student_id': user.id,
+      'student_name': widget.profile?['name'] ?? 'Unknown',
+      'room_no': widget.profile?['room_no'] ?? '',
+      'destination': _destinationController.text.trim(),
+      'departure': departure.toIso8601String(),
+      'return': returnDt.toIso8601String(),
+      'leave_type': _leaveType,
+      'issued_at': TimeService.now().toIso8601String(),
+    });
+
+    try {
+      setState(() => _isLoading = true);
+      
+      await _supabase.from('outpasses').insert({
+        'student_id': user.id,
+        'leave_type': _leaveType,
+        'destination': _destinationController.text.trim(),
+        'purpose': _purposeController.text.trim(),
+        'departure_time': departure.toIso8601String(),
+        'return_time': returnDt.toIso8601String(),
+        'status': 'pending',
+        'qr_code_data': qrPayload,
+      });
+
+      _destinationController.clear();
+      _purposeController.clear();
+      
+      widget.onSubmitted();
+      
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text('Outpass request submitted!'),
+          backgroundColor: ThemeColors.brand700,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Error: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  Widget _buildDateTimePicker(String label, dynamic value, Function(dynamic) onChanged, {required bool isDate}) {
+    String displayText = label;
+    if (isDate && value is DateTime) {
+      displayText = DateFormat('dd MMM yyyy').format(value);
+    } else if (!isDate && value is TimeOfDay) {
+      displayText = value.format(context);
+    }
+
+    return BouncingButton(
+      onTap: () async {
+        if (isDate) {
+          final picked = await showDatePicker(
+            context: context,
+            initialDate: (value as DateTime?) ?? TimeService.now(),
+            firstDate: TimeService.now().subtract(const Duration(days: 1)),
+            lastDate: TimeService.now().add(const Duration(days: 30)),
+            builder: (context, child) => Theme(
+              data: Theme.of(context).copyWith(
+                colorScheme: Theme.of(context).colorScheme.copyWith(
+                  primary: ThemeColors.brand700,
+                  onPrimary: Colors.white,
+                  onSurface: ThemeColors.ink900,
+                  surface: ThemeColors.surface0,
+                ),
+              ),
+              child: child!,
+            ),
+          );
+          if (picked != null) onChanged(picked);
+        } else {
+          final picked = await showTimePicker(
+            context: context,
+            initialTime: (value as TimeOfDay?) ?? TimeOfDay.now(),
+            builder: (context, child) => Theme(
+              data: Theme.of(context).copyWith(
+                colorScheme: Theme.of(context).colorScheme.copyWith(
+                  primary: ThemeColors.brand700,
+                  onPrimary: Colors.white,
+                  onSurface: ThemeColors.ink900,
+                  surface: ThemeColors.surface0,
+                ),
+              ),
+              child: child!,
+            ),
+          );
+          if (picked != null) onChanged(picked);
+        }
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+        decoration: BoxDecoration(
+          color: ThemeColors.surface50,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: ThemeColors.borderCard),
+        ),
+        child: Row(
+          children: [
+            Icon(isDate ? Icons.calendar_today : Icons.access_time, size: 18, color: ThemeColors.brand700),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                displayText,
+                style: TextStyle(
+                  fontSize: 14,
+                  color: (isDate ? value is DateTime : value is TimeOfDay) ? ThemeColors.ink900 : ThemeColors.ink300,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final leaveTypes = ['Day Out', 'Weekend', 'Night Out', 'Emergency', 'Late Curfew'];
+
+    return FrostedGlassCard(
+      useBlur: false, // Fix: Disabled expensive shader
+      padding: const EdgeInsets.all(20),
+      borderRadius: 20,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(color: ThemeColors.mint100, borderRadius: BorderRadius.circular(12)),
+                child: Icon(Icons.add_card, color: ThemeColors.brand700, size: 22),
+              ),
+              const SizedBox(width: 12),
+              Text('New Outpass Request', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: ThemeColors.ink900)),
+            ],
+          ),
+          const SizedBox(height: 24),
+
+          // Leave Type
+          Text('Leave Type', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: ThemeColors.ink900)),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: leaveTypes.map((lt) {
+              final isSelected = _leaveType == lt;
+              return BouncingButton(
+                onTap: () => setState(() => _leaveType = lt),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: isSelected ? ThemeColors.brand700 : ThemeColors.surface50,
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: isSelected ? ThemeColors.brand700 : ThemeColors.borderCard),
+                  ),
+                  child: Text(lt, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: isSelected ? Colors.white : ThemeColors.ink700)),
+                ),
+              );
+            }).toList(),
+          ),
+          const SizedBox(height: 20),
+
+          // Destination
+          Text('Destination', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: ThemeColors.ink900)),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _destinationController,
+            decoration: InputDecoration(
+              hintText: 'Where are you going?',
+              hintStyle: TextStyle(color: ThemeColors.ink300),
+              prefixIcon: Icon(Icons.location_on, color: ThemeColors.brand700),
+              filled: true,
+              fillColor: ThemeColors.surface50,
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: ThemeColors.borderCard)),
+              enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: ThemeColors.borderCard)),
+              focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: ThemeColors.brand700, width: 2)),
+            ),
+          ),
+          const SizedBox(height: 20),
+
+          // Purpose
+          Text('Purpose (Optional)', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: ThemeColors.ink900)),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _purposeController,
+            decoration: InputDecoration(
+              hintText: 'Reason for leave',
+              hintStyle: TextStyle(color: ThemeColors.ink300),
+              prefixIcon: Icon(Icons.edit_note, color: ThemeColors.brand700),
+              filled: true,
+              fillColor: ThemeColors.surface50,
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: ThemeColors.borderCard)),
+              enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: ThemeColors.borderCard)),
+              focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: ThemeColors.brand700, width: 2)),
+            ),
+          ),
+          const SizedBox(height: 20),
+
+          // Departure
+          Text('Departure', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: ThemeColors.ink900)),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(child: _buildDateTimePicker('Date', _departureDate, (d) => setState(() => _departureDate = d), isDate: true)),
+              const SizedBox(width: 12),
+              Expanded(child: _buildDateTimePicker('Time', _departureTime, (t) => setState(() => _departureTime = t), isDate: false)),
+            ],
+          ),
+          const SizedBox(height: 20),
+
+          // Return
+          Text('Return By', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: ThemeColors.ink900)),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(child: _buildDateTimePicker('Date', _returnDate, (d) => setState(() => _returnDate = d), isDate: true)),
+              const SizedBox(width: 12),
+              Expanded(child: _buildDateTimePicker('Time', _returnTime, (t) => setState(() => _returnTime = t), isDate: false)),
+            ],
+          ),
+          const SizedBox(height: 28),
+
+          // Submit
+          BouncingButton(
+            onTap: _isLoading ? null : _submitOutpass,
+            child: Container(
+              width: double.infinity,
+              height: 52,
+              decoration: BoxDecoration(
+                color: ThemeColors.brand700,
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Center(
+                child: _isLoading 
+                    ? const SizedBox(height: 20, width: 20, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
+                    : const Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(Icons.send, color: Colors.white, size: 20),
+                          SizedBox(width: 8),
+                          Text('Submit Request', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)),
+                        ],
+                      ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }

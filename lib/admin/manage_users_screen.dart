@@ -69,17 +69,27 @@ class _ManageUsersScreenState extends State<ManageUsersScreen> {
       // Call the RPC function we created in SQL
       await _supabase.rpc('delete_user_by_id', params: {'target_user_id': userId});
       
-      // Broadcast the deletion so the student's app logs them out in real-time
-      // Bug 2 Fix: Use a one-shot channel and properly remove it after broadcast
-      final channel = _supabase.channel('admin_actions_delete_${DateTime.now().millisecondsSinceEpoch}');
+      // Broadcast on the SAME channel name students subscribe to ('admin_actions')
+      // so their StudentDashboard realtime listener actually receives user_deleted.
+      final channel = _supabase.channel('admin_actions');
+      bool cleaned = false;
+      Future<void> cleanup() async {
+        if (cleaned) return;
+        cleaned = true;
+        try { await _supabase.removeChannel(channel); } catch (_) {}
+      }
+      Future.delayed(const Duration(seconds: 4), cleanup);
       channel.subscribe((status, error) async {
+        if (error != null) { await cleanup(); return; }
         if (status == RealtimeSubscribeStatus.subscribed) {
-          await channel.sendBroadcastMessage(
-            event: 'user_deleted',
-            payload: {'user_id': userId},
-          );
-          // Clean up: remove the channel from Supabase client registry
-          await _supabase.removeChannel(channel);
+          try {
+            await channel.sendBroadcastMessage(event: 'user_deleted', payload: {'user_id': userId});
+          } catch (_) {}
+          await cleanup();
+        } else if (status == RealtimeSubscribeStatus.channelError ||
+            status == RealtimeSubscribeStatus.timedOut ||
+            status == RealtimeSubscribeStatus.closed) {
+          await cleanup();
         }
       });
       

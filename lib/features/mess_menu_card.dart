@@ -44,7 +44,10 @@ class _MessMealPlanScreenState extends State<MessMealPlanScreen> {
     try {
       final dateStr = DateFormat('yyyy-MM-dd').format(_viewDate);
       final userId = _supabase.auth.currentUser?.id;
-      if (userId == null) return;
+      if (userId == null) {
+        if (mounted) setState(() => _isLoading = false);
+        return;
+      }
 
       final res = await _supabase
           .from('mess_opt_ins')
@@ -101,9 +104,11 @@ class _MessMealPlanScreenState extends State<MessMealPlanScreen> {
   Future<void> _toggleMeal(String mealType, bool isAttending) async {
     if (_isUpdatingMeal) return;
     if (_isLocked(mealType)) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Cutoff time has passed for this meal.')),
-      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Cutoff time has passed for this meal.')),
+        );
+      }
       return;
     }
 
@@ -114,6 +119,7 @@ class _MessMealPlanScreenState extends State<MessMealPlanScreen> {
     
     final dateStr = DateFormat('yyyy-MM-dd').format(_viewDate);
 
+    // Optimistic update
     setState(() {
       if (mealType == 'breakfast') _attendingBreakfast = isAttending;
       if (mealType == 'lunch') _attendingLunch = isAttending;
@@ -143,6 +149,7 @@ class _MessMealPlanScreenState extends State<MessMealPlanScreen> {
       }
     } catch (e) {
       // Revert UI on failure
+      if (!mounted) return;
       setState(() {
         if (mealType == 'breakfast') _attendingBreakfast = !isAttending;
         if (mealType == 'lunch') _attendingLunch = !isAttending;
@@ -154,7 +161,7 @@ class _MessMealPlanScreenState extends State<MessMealPlanScreen> {
         );
       }
     } finally {
-      _isUpdatingMeal = false;
+      if (mounted) _isUpdatingMeal = false;
     }
   }
 

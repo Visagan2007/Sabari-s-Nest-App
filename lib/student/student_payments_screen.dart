@@ -31,39 +31,48 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
   }
 
   Future<void> _fetchInvoices() async {
+    if (!mounted) return;
     setState(() => _isLoading = true);
     final user = _supabase.auth.currentUser;
-    if (user != null) {
-      try {
-        final res = await _supabase.from('rent_ledger')
+    if (user == null) {
+      if (mounted) setState(() => _isLoading = false);
+      return;
+    }
+    try {
+      // Was sequential (2x RTT) — now concurrent
+      final results = await Future.wait([
+        _supabase.from('rent_ledger')
             .select('status, amount_due, amount_paid, month_year, due_date, created_at')
             .eq('resident_id', user.id)
-            .order('created_at', ascending: false);
-            
-        final profileRes = await _supabase.from('profiles').select('deposit_paid, security_deposit').eq('id', user.id).maybeSingle();
-            
-        if (mounted) {
-          setState(() {
-            _invoices = List<Map<String, dynamic>>.from(res);
-            _profile = profileRes;
-            _totalDue = 0;
-            for (var inv in _invoices) {
-              if (inv['status'] != 'paid') {
-                _totalDue += ((inv['amount_due'] as num?)?.toInt() ?? 0) - ((inv['amount_paid'] as num?)?.toInt() ?? 0);
-              }
+            .order('created_at', ascending: false),
+        _supabase.from('profiles').select('deposit_paid, security_deposit').eq('id', user.id).maybeSingle(),
+      ]);
+      final res = results[0] as List;
+      final profileRes = results[1] as Map<String, dynamic>?;
+
+      if (mounted) {
+        setState(() {
+          _invoices = List<Map<String, dynamic>>.from(res);
+          _profile = profileRes;
+          _totalDue = 0;
+          for (var inv in _invoices) {
+            if (inv['status'] != 'paid') {
+              _totalDue += ((inv['amount_due'] as num?)?.toInt() ?? 0) - ((inv['amount_paid'] as num?)?.toInt() ?? 0);
             }
-          });
-        }
-      } catch (e) {
-        debugPrint('Error fetching invoices: $e');
+          }
+        });
       }
-    }
-    if (mounted) {
-      setState(() => _isLoading = false);
+    } catch (e) {
+      debugPrint('Error fetching invoices: $e');
+    } finally {
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
     }
   }
 
   void _showToast(String msg) {
+    if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), behavior: SnackBarBehavior.floating));
   }
 
@@ -293,7 +302,6 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
       ],
     );
   }
-
 
 
   Widget _buildUPIApps() {

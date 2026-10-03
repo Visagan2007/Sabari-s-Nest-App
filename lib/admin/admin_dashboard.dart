@@ -32,6 +32,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
   int _totalDiners = 0;
   int _optedOutDiners = 0;
   int _pendingOutpasses = 0;
+  bool _isLoading = true;
 
   RealtimeChannel? _adminChannel;
   RealtimeChannel? _messChannel;
@@ -53,7 +54,13 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
       _fetchCollections(),
       _fetchDiners(),
       _fetchPendingOutpasses(),
-    ]);
+    ]).then((_) {
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+        });
+      }
+    });
     _setupAdminChannel();
 
     _animController = AnimationController(
@@ -206,13 +213,14 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
 
   Future<void> _fetchPendingOutpasses() async {
     try {
-      final res = await _supabase
+      final countRes = await _supabase
           .from('outpasses')
           .select('id')
-          .eq('status', 'pending');
+          .eq('status', 'pending')
+          .count(CountOption.exact);
       if (mounted) {
         setState(() {
-          _pendingOutpasses = (res as List).length;
+          _pendingOutpasses = countRes.count;
         });
       }
     } catch (e) {
@@ -459,7 +467,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                                       _currentIndex = 1;
                                     });
                                   },
-                                  child: _buildNewStatCard(
+                                  child: _isLoading ? _buildSkeletonCard(cardColor) : _buildNewStatCard(
                                     title: 'Occupancy',
                                     mainValue: '$_occupiedBeds',
                                     suffixValue: '/$_totalBeds',
@@ -481,7 +489,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                                       _currentIndex = 2;
                                     });
                                   },
-                                  child: _buildNewStatCard(
+                                  child: _isLoading ? _buildSkeletonCard(cardColor) : _buildNewStatCard(
                                     title: 'Collected',
                                     mainValue: _formatAmount(_collectedAmount),
                                     suffixValue: '',
@@ -511,7 +519,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                                       _currentIndex = 4;
                                     });
                                   },
-                                  child: _buildNewStatCard(
+                                  child: _isLoading ? _buildSkeletonCard(cardColor) : _buildNewStatCard(
                                     title: 'Outpasses',
                                     mainValue: _pendingOutpasses.toString(),
                                     suffixValue: '',
@@ -537,7 +545,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                                       ),
                                     );
                                   },
-                                  child: _buildNewStatCard(
+                                  child: _isLoading ? _buildSkeletonCard(cardColor) : _buildNewStatCard(
                                     title: 'Diners',
                                     mainValue: '$_totalDiners',
                                     suffixValue: '',
@@ -756,6 +764,34 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildSkeletonCard(Color cardColor) {
+    return Container(
+      width: double.infinity,
+      height: 140,
+      padding: const EdgeInsets.all(16.0),
+      decoration: BoxDecoration(
+        color: cardColor,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: ThemeColors.borderCard, width: 1.0),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Container(width: 60, height: 14, color: Colors.black12),
+              Container(width: 24, height: 24, decoration: const BoxDecoration(shape: BoxShape.circle, color: Colors.black12)),
+            ],
+          ),
+          Container(width: 80, height: 32, color: Colors.black12),
+          Container(width: 100, height: 12, color: Colors.black12),
+        ],
       ),
     );
   }

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'dart:ui';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../main.dart'; // To access AppColors
 import 'student_profile_screen.dart';
@@ -30,6 +31,8 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
   String? _dueDateStr;
   String? _rentStatus;
   
+  bool _isLoading = true;
+  
   int _currentIndex = 0;
   RealtimeChannel? _adminChannel;
 
@@ -38,6 +41,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
     super.initState();
     _fetchProfileAndRent();
     _setupAdminChannel();
+    
   }
 
   void _setupAdminChannel() {
@@ -72,62 +76,77 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
 
   Future<void> _fetchProfileAndRent() async {
     final user = _supabase.auth.currentUser;
-    if (user != null) {
-      try {
-        final res = await _supabase.from('profiles').select('name, avatar_url, room_no, bed_no').eq('id', user.id).maybeSingle();
-        if (mounted && res != null) {
-          setState(() {
-            if (res['name'] != null) {
-              final fullName = res['name'] as String;
-              _firstName = fullName.split(' ')[0];
+    if (user == null) return;
+    try {
+      // Concurrent fetch: profile + rent (was sequential ~2x RTT)
+      final results = await Future.wait([
+        _supabase.from('profiles').select('name, avatar_url, room_no, bed_no').eq('id', user.id).maybeSingle(),
+        _supabase.from('rent_ledger').select('status, amount_due, amount_paid, month_year, due_date, created_at').eq('resident_id', user.id).order('created_at', ascending: false),
+      ]);
+      final res = results[0] as Map<String, dynamic>?;
+      final rentRes = results[1] as List;
+
+      if (mounted && res != null) {
+        setState(() {
+          if (res['name'] != null) {
+            final fullName = res['name'] as String;
+            _firstName = fullName.split(' ')[0];
+          }
+          if (res['avatar_url'] != null) {
+            _avatarUrl = res['avatar_url'] as String;
+          }
+          if (res['room_no'] != null) {
+            _roomNo = res['room_no'] as String;
+          }
+          if (res['bed_no'] != null) {
+            _bedNo = res['bed_no'] as String;
+          }
+        });
+      }
+      
+      if (mounted && rentRes.isNotEmpty) {
+        setState(() {
+          int totalDue = 0;
+          Map<String, dynamic>? latestUnpaid;
+          
+          for (var inv in rentRes) {
+            if (inv['status'] != 'paid') {
+              totalDue += ((inv['amount_due'] as num?)?.toInt() ?? 0) - ((inv['amount_paid'] as num?)?.toInt() ?? 0);
+              latestUnpaid ??= inv;
             }
-            if (res['avatar_url'] != null) {
-              _avatarUrl = res['avatar_url'] as String;
+          }
+          
+          final displayInv = latestUnpaid ?? rentRes.first;
+          
+          _amountDue = totalDue > 0 ? totalDue : (displayInv['amount_due'] as int?);
+          _rentMonth = displayInv['month_year'] as String?;
+          _rentStatus = totalDue > 0 ? 'pending' : 'paid';
+          
+          if (displayInv['due_date'] != null) {
+            final due = DateTime.parse(displayInv['due_date']);
+            final diff = due.difference(TimeService.now()).inDays;
+            if (diff < 0) {
+              _dueDateStr = 'Overdue by ${-diff} days';
+            } else if (diff == 0) {
+              _dueDateStr = 'Due today';
+            } else {
+              _dueDateStr = 'Due in $diff days';
             }
-            if (res['room_no'] != null) {
-              _roomNo = res['room_no'] as String;
-            }
-            if (res['bed_no'] != null) {
-              _bedNo = res['bed_no'] as String;
-            }
-          });
-        }
-        
-        // Fetch rent
-        final rentRes = await _supabase.from('rent_ledger').select('status, amount_due, amount_paid, month_year, due_date, created_at').eq('resident_id', user.id).order('created_at', ascending: false);
-        if (mounted && rentRes.isNotEmpty) {
-          setState(() {
-            int totalDue = 0;
-            Map<String, dynamic>? latestUnpaid;
-            
-            for (var inv in rentRes) {
-              if (inv['status'] != 'paid') {
-                totalDue += ((inv['amount_due'] as num?)?.toInt() ?? 0) - ((inv['amount_paid'] as num?)?.toInt() ?? 0);
-                latestUnpaid ??= inv;
-              }
-            }
-            
-            final displayInv = latestUnpaid ?? rentRes.first;
-            
-            _amountDue = totalDue > 0 ? totalDue : (displayInv['amount_due'] as int?);
-            _rentMonth = displayInv['month_year'] as String?;
-            _rentStatus = totalDue > 0 ? 'pending' : 'paid';
-            
-            if (displayInv['due_date'] != null) {
-              final due = DateTime.parse(displayInv['due_date']);
-              final diff = due.difference(TimeService.now()).inDays;
-              if (diff < 0) {
-                _dueDateStr = 'Overdue by ${-diff} days';
-              } else if (diff == 0) {
-                _dueDateStr = 'Due today';
-              } else {
-                _dueDateStr = 'Due in $diff days';
-              }
-            }
-          });
-        }
-      } catch (e) {
-        debugPrint('Error fetching data: $e');
+          }
+        });
+      } // Restore missing brace
+      
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+        });
+      }
+    } catch (e) {
+      debugPrint('Error fetching data: $e');
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+        });
       }
     }
   }
@@ -238,9 +257,10 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
             ),
             child: ClipRRect(
               borderRadius: BorderRadius.circular(30),
-              // M1 Fix: Skip BackdropFilter in dark mode where the opaque bg
-              // makes blur invisible — saves significant GPU cost on mobile & web.
-              child: _buildNavBarContent(),
+              child: BackdropFilter(
+                filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+                child: _buildNavBarContent(),
+              ),
             ),
           ),
         ),
@@ -382,26 +402,19 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('$greeting, $_firstName! 🌸', style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: ThemeColors.ink900, letterSpacing: -0.5)),
-                  const SizedBox(height: 4),
-                  Text(
-                    _roomNo != null && _bedNo != null ? 'Room $_roomNo • Bed $_bedNo' : 'Room not assigned yet',
-                    style: TextStyle(fontSize: 13, color: ThemeColors.ink500),
-                  ),
-                ],
-              ),
-              Container(
-                width: 48,
-                height: 48,
-                decoration: BoxDecoration(
-                  color: ThemeColors.pink100,
-                  borderRadius: BorderRadius.circular(24),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('$greeting, $_firstName! 🌸', style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: ThemeColors.ink900, letterSpacing: -0.5)),
+                    const SizedBox(height: 4),
+                    Text(
+                      _roomNo != null && _bedNo != null ? 'Room $_roomNo • Bed $_bedNo' : 'Room not assigned yet',
+                      style: TextStyle(fontSize: 13, color: ThemeColors.ink500),
+                    ),
+                  ],
                 ),
-                child: Icon(Icons.hotel, color: ThemeColors.statusDanger),
-              )
+              ),
             ],
           ),
           const SizedBox(height: 16),
@@ -461,6 +474,28 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
   }
 
   Widget _buildRentCard(BuildContext context) {
+    if (_isLoading) {
+      // Skeleton loader for Rent Card to improve LCP
+      return FrostedGlassCard(
+        borderRadius: 20,
+        padding: const EdgeInsets.all(20),
+        child: SizedBox(
+          height: 160,
+          width: double.infinity,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(height: 14, width: 150, color: Colors.black12),
+              const SizedBox(height: 8),
+              Container(height: 24, width: 200, color: Colors.black12),
+              const Spacer(),
+              Container(height: 48, width: double.infinity, decoration: BoxDecoration(color: Colors.black12, borderRadius: BorderRadius.circular(12))),
+            ],
+          ),
+        ),
+      );
+    }
+
     if (_amountDue == null) {
       return const SizedBox.shrink(); // Hide if no rent due
     }

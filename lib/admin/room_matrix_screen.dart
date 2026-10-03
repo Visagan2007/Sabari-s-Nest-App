@@ -48,7 +48,7 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
     if (!mounted) return;
     setState(() => _isLoading = true);
     try {
-      final res = await _supabase.from('profiles').select().neq('role', 'admin').neq('role', 'warden');
+      final res = await _supabase.from('profiles').select('id, name, avatar_url, phone, room_no, bed_no').neq('role', 'admin').neq('role', 'warden');
       // Bug 3 Fix: Guard against setState after dispose
       if (!mounted) return;
         _residents = List<Map<String, dynamic>>.from(res);
@@ -122,7 +122,7 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
     if (selectedResident != null) {
       // Update in DB
       try {
-        final existing = await _supabase.from('profiles').select().eq('room_no', roomNo).eq('bed_no', bedNo).maybeSingle();
+        final existing = await _supabase.from('profiles').select('id, name').eq('room_no', roomNo).eq('bed_no', bedNo).maybeSingle();
         if (existing != null) {
           if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: Bed already occupied by ${existing['name']}')));
           return;
@@ -131,7 +131,7 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
         final data = await _supabase.from('profiles').update({
           'room_no': roomNo,
           'bed_no': bedNo,
-        }).eq('id', selectedResident['id']).select();
+        }).eq('id', selectedResident['id']).select('id');
         
         if (data.isEmpty) {
           throw Exception('Update failed. Permission denied or user not found.');
@@ -169,7 +169,7 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
         final data = await _supabase.from('profiles').update({
           'room_no': null,
           'bed_no': null,
-        }).eq('id', occupant['id']).select();
+        }).eq('id', occupant['id']).select('id');
         
         if (data.isEmpty) {
           throw Exception('Update failed. Permission denied or user not found.');
