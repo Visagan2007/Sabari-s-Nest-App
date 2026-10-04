@@ -718,16 +718,6 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
               duration: const Duration(milliseconds: 300),
               curve: Curves.easeOutCubic,
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-              decoration: BoxDecoration(
-                color: isSelected
-                    ? (ThemeColors.isDark
-                          ? ThemeColors.mint500.withValues(alpha: 0.15)
-                          : ThemeColors.brand700.withValues(alpha: 0.15))
-                    : (ThemeColors.isDark
-                          ? ThemeColors.mint500.withValues(alpha: 0.0)
-                          : ThemeColors.brand700.withValues(alpha: 0.0)),
-                borderRadius: BorderRadius.circular(20),
-              ),
               child: Icon(
                 isSelected ? activeIcon : icon,
                 color: isSelected
