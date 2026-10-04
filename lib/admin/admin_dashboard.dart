@@ -1,20 +1,20 @@
-import 'package:flutter/material.dart';
-
+import 'dart:async';
 import 'dart:ui';
-
+import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-import '../shared/time_service.dart';
-import 'room_matrix_screen.dart';
-import 'rent_ledger_screen.dart' as rent;
-import 'manage_users_screen.dart';
-import '../features/mess_management_screen.dart';
-import '../shared/bouncing_button.dart';
-import '../features/student_outpass_screen.dart';
-import 'admin_tickets_screen.dart';
-import '../student/student_profile_screen.dart';
 import '../main.dart';
+import '../shared/admin_actions_bus.dart';
+import '../shared/bouncing_button.dart';
+import '../shared/time_service.dart';
+import '../features/mess_management_screen.dart';
+import '../features/student_outpass_screen.dart';
+import '../student/student_profile_screen.dart';
+import 'admin_tickets_screen.dart';
+import 'manage_users_screen.dart';
+import 'rent_ledger_screen.dart' as rent;
+import 'room_matrix_screen.dart';
 
 class AdminDashboardScreen extends StatefulWidget {
   const AdminDashboardScreen({super.key});
@@ -34,7 +34,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
   int _pendingOutpasses = 0;
   bool _isLoading = true;
 
-  RealtimeChannel? _adminChannel;
+  StreamSubscription<AdminAction>? _adminSub;
   RealtimeChannel? _messChannel;
   RealtimeChannel? _outpassChannel;
   int _currentIndex = 0;
@@ -80,15 +80,13 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
   }
 
   void _setupAdminChannel() {
-    _adminChannel = _supabase.channel('admin_actions');
-    _adminChannel!
-        .onBroadcast(
-          event: 'rent_updated',
-          callback: (payload) {
+    _adminSub = AdminActionsBus.instance
+        .on('rent_updated')
+        .listen((_) {
+          if (mounted) {
             _fetchCollections();
-          },
-        )
-        .subscribe();
+          }
+        });
 
     _messChannel = _supabase
         .channel('admin_dashboard:mess_opt_ins')
@@ -121,9 +119,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
 
   @override
   void dispose() {
-    if (_adminChannel != null) {
-      _supabase.removeChannel(_adminChannel!);
-    }
+    _adminSub?.cancel();
     if (_messChannel != null) {
       _supabase.removeChannel(_messChannel!);
     }
@@ -279,16 +275,20 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
 
   @override
   Widget build(BuildContext context) {
-    final int vacantBeds = _totalBeds - _occupiedBeds;
+    final int vacantBeds = (_totalBeds - _occupiedBeds).clamp(0, _totalBeds);
     final now = TimeService.now();
     final hour = now.hour;
     String greeting;
+    String partOfDay;
     if (hour < 12) {
       greeting = 'Good morning';
+      partOfDay = 'morning';
     } else if (hour < 17) {
       greeting = 'Good afternoon';
+      partOfDay = 'afternoon';
     } else {
       greeting = 'Good evening';
+      partOfDay = 'evening';
     }
 
     return ValueListenableBuilder<bool>(
@@ -448,7 +448,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                             ),
                             const SizedBox(height: 6),
                             Text(
-                              "Here is your serene evening briefing at Sabari's Nest.",
+                              "Here is your serene $partOfDay briefing at Sabari's Nest.",
                               style: TextStyle(fontSize: 14, color: ink500),
                             ),
                           ],
@@ -471,7 +471,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                                     title: 'Occupancy',
                                     mainValue: '$_occupiedBeds',
                                     suffixValue: '/$_totalBeds',
-                                    subValue: '$vacantBeds bed available',
+                                    subValue: '$vacantBeds ${vacantBeds == 1 ? 'bed' : 'beds'} available',
                                     icon: Icons.bed,
                                     iconColor: brandColor,
                                     dotColor: brandColor,

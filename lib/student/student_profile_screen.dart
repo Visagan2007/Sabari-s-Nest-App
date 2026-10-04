@@ -1,13 +1,14 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:image_picker/image_picker.dart';
 import 'dart:ui' as ui;
-import 'dart:typed_data';
 import 'package:crop_image/crop_image.dart';
 import 'package:intl/intl.dart';
 import '../main.dart'; // To access AppColors
 import '../shared/bouncing_button.dart';
 import '../shared/frosted_glass_card.dart';
+import '../shared/theme_mode_slider.dart';
 
 class StudentProfileScreen extends StatefulWidget {
   const StudentProfileScreen({super.key});
@@ -35,12 +36,16 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
     final user = _supabase.auth.currentUser;
     if (user != null) {
       try {
-        final res = await _supabase.from('profiles').select('name, phone, institution, avatar_url, room_no, bed_no, created_at, deposit_paid, security_deposit').eq('id', user.id).maybeSingle();
-        final rentRes = await _supabase.from('rent_ledger').select('amount_due').eq('resident_id', user.id).order('created_at', ascending: false).limit(1).maybeSingle();
+        final results = await Future.wait<dynamic>([
+          _supabase.from('profiles').select('name, phone, institution, avatar_url, room_no, bed_no, created_at, deposit_paid, security_deposit').eq('id', user.id).maybeSingle(),
+          _supabase.from('rent_ledger').select('amount_due').eq('resident_id', user.id).order('created_at', ascending: false).limit(1).maybeSingle(),
+        ]);
+        final res = results[0] as Map<String, dynamic>?;
+        final rentRes = results[1] as Map<String, dynamic>?;
         if (mounted) {
           setState(() {
             if (res != null) _profile = res;
-            if (rentRes != null) _monthlyTariff = rentRes['amount_due'] as int?;
+            if (rentRes != null) _monthlyTariff = (rentRes['amount_due'] as num?)?.toInt();
           });
         }
       } catch (e) {
@@ -52,12 +57,30 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
     }
   }
 
+  String _formatBedNo(dynamic bedNo) {
+    if (bedNo == null) return '—';
+    final str = bedNo.toString().trim();
+    final upper = str.toUpperCase();
+    if (upper.length == 1 && upper.codeUnitAt(0) >= 65 && upper.codeUnitAt(0) <= 90) {
+      return (upper.codeUnitAt(0) - 64).toString();
+    }
+    final clean = str.replaceAll(RegExp(r'[^0-9]'), '');
+    return clean.isNotEmpty ? clean : str;
+  }
+
   Future<void> _pickAndUploadAvatar() async {
     final user = _supabase.auth.currentUser;
     if (user == null) return;
 
     final picker = ImagePicker();
-    final image = await picker.pickImage(source: ImageSource.gallery);
+    // Downscale at pick time: an avatar never needs a 12MP image, and decoding
+    // the full-resolution photo for the cropper can exhaust memory.
+    final image = await picker.pickImage(
+      source: ImageSource.gallery,
+      maxWidth: 1080,
+      maxHeight: 1080,
+      imageQuality: 90,
+    );
     if (image == null) return;
 
     final bytes = await image.readAsBytes();
@@ -125,9 +148,8 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
 
       // Reload profile
       await _fetchProfile();
-      
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Profile picture updated successfully!')));
+        HapticFeedback.lightImpact();
       }
     } catch (e) {
       if (mounted) {
@@ -222,7 +244,7 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
     try {
       await _supabase.from('profiles').update({'avatar_url': null}).eq('id', user.id);
       await _fetchProfile();
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Profile photo removed')));
+      if (mounted) HapticFeedback.lightImpact();
     } catch (e) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e')));
     } finally {
@@ -243,33 +265,53 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
     }
 
     final user = _supabase.auth.currentUser;
-    final name = _profile?['name'] ?? 'Student Name';
-    final phone = _profile?['phone'] ?? '+91 XXXXXXXXXX';
-    final institution = _profile?['institution'] ?? 'Not Provided';
+    final name = _profile?['name']?.toString() ?? 'Student Name';
+    final phone = _profile?['phone']?.toString() ?? '+91 XXXXXXXXXX';
+    final institution = _profile?['institution']?.toString() ?? 'Not Provided';
     final email = user?.email ?? '';
     final role = user?.userMetadata?['role']?.toString().toLowerCase() ?? 'student';
     final isAdmin = role == 'admin' || role == 'warden' || role == 'staff';
 
-    return Scaffold(
-      backgroundColor: ThemeColors.surface,
-      appBar: AppBar(
-        backgroundColor: ThemeColors.surface0,
-        elevation: 1,
-        shadowColor: Colors.black.withValues(alpha: 0.05),
-        title: Row(
-          children: [
-            Icon(Icons.person_outline, color: ThemeColors.brand700),
-            const SizedBox(width: 8),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text("Sabari's Nest", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: ThemeColors.brand700)),
-                Text("Profile & Settings", style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: ThemeColors.ink900)),
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 350),
+      curve: Curves.easeInOut,
+      color: ThemeColors.surface,
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        appBar: PreferredSize(
+          preferredSize: const Size.fromHeight(kToolbarHeight),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 350),
+            curve: Curves.easeInOut,
+            decoration: BoxDecoration(
+              color: ThemeColors.surface0,
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: isDark ? 0.3 : 0.05),
+                  blurRadius: 4,
+                  offset: const Offset(0, 1),
+                ),
               ],
             ),
-          ],
+            child: AppBar(
+              backgroundColor: Colors.transparent,
+              elevation: 0,
+              title: Row(
+                children: [
+                  Icon(Icons.person_outline, color: ThemeColors.brand700),
+                  const SizedBox(width: 8),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text("Sabari's Nest", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: ThemeColors.brand700)),
+                      Text("Profile & Settings", style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: ThemeColors.ink900)),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
         ),
-      ),
       body: SingleChildScrollView(
         physics: const BouncingScrollPhysics(),
         padding: const EdgeInsets.all(20.0),
@@ -385,7 +427,7 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                               const SizedBox(width: 8),
                               Text(
                                 _profile?['room_no'] != null && _profile?['bed_no'] != null
-                                    ? 'Room ${_profile!['room_no']} • Bed ${_profile!['bed_no']}'
+                                    ? 'Room ${_profile!['room_no']} • Bed ${_formatBedNo(_profile!['bed_no'])}'
                                     : 'Room not assigned',
                                 style: TextStyle(fontWeight: FontWeight.bold, color: ThemeColors.brand700, fontSize: 14),
                               ),
@@ -572,7 +614,16 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                     ),
                     BouncingButton(
                       onTap: () {
-                        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Wi-Fi Password copied!')));
+                        Clipboard.setData(const ClipboardData(text: 'SabariNest@2024'));
+                        HapticFeedback.selectionClick();
+                        ScaffoldMessenger.of(context).clearSnackBars();
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('Wi-Fi Password copied to clipboard'),
+                            duration: Duration(seconds: 2),
+                            behavior: SnackBarBehavior.floating,
+                          ),
+                        );
                       },
                       child: ElevatedButton.icon(
                         onPressed: null,
@@ -603,88 +654,12 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
               child: ValueListenableBuilder<ThemeMode>(
                 valueListenable: appThemeMode,
                 builder: (context, currentMode, _) {
-                  Widget buildThemeTab(String title, ThemeMode mode) {
-                    final isSelected = currentMode == mode;
-                    return Expanded(
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onTap: () {
-                          appThemeMode.value = mode;
-                          updateTheme();
-                        },
-                        child: Center(
-                          child: AnimatedDefaultTextStyle(
-                            duration: const Duration(milliseconds: 300),
-                            style: TextStyle(
-                              fontFamily: 'Inter',
-                              fontWeight: FontWeight.bold,
-                              fontSize: 12,
-                              color: isSelected ? ThemeColors.brand700 : ThemeColors.ink500,
-                            ),
-                            child: Text(title),
-                          ),
-                        ),
-                      ),
-                    );
-                  }
-
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('App Theme Mode', style: TextStyle(fontWeight: FontWeight.w600, color: ThemeColors.ink900)),
-                      const SizedBox(height: 12),
-                      AnimatedContainer(
-                        duration: const Duration(milliseconds: 400),
-                        curve: Curves.easeInOut,
-                        height: 40,
-                        decoration: BoxDecoration(
-                          color: ThemeColors.surface100,
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: ThemeColors.isDark ? Colors.white.withValues(alpha: 0.05) : Colors.transparent),
-                        ),
-                        child: Stack(
-                          children: [
-                            // Sliding indicator
-                            AnimatedAlign(
-                              duration: const Duration(milliseconds: 300),
-                              curve: Curves.easeOutCubic,
-                              alignment: currentMode == ThemeMode.light 
-                                ? Alignment.centerLeft 
-                                : currentMode == ThemeMode.dark 
-                                  ? Alignment.center 
-                                  : Alignment.centerRight,
-                              child: FractionallySizedBox(
-                                widthFactor: 1 / 3,
-                                heightFactor: 1.0,
-                                child: Padding(
-                                  padding: const EdgeInsets.all(4.0),
-                                  child: Container(
-                                    decoration: BoxDecoration(
-                                      color: ThemeColors.isDark ? Colors.white.withValues(alpha: 0.1) : Colors.white,
-                                      borderRadius: BorderRadius.circular(8),
-                                      boxShadow: ThemeColors.isDark ? [] : [
-                                        BoxShadow(color: Colors.black.withValues(alpha: 0.05), blurRadius: 4, offset: const Offset(0, 1))
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                            // Buttons
-                            Positioned.fill(
-                              child: Row(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  buildThemeTab('Light', ThemeMode.light),
-                                  buildThemeTab('Dark', ThemeMode.dark),
-                                  buildThemeTab('System', ThemeMode.system),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
+                  return ThemeModeSlider(
+                    currentMode: currentMode,
+                    onModeChanged: (mode) {
+                      appThemeMode.value = mode;
+                      updateTheme();
+                    },
                   );
                 },
               ),
@@ -750,10 +725,11 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
           ],
         ),
       ),
-    );
-      }
-    );
-  }
+    ),
+  );
+    }
+  );
+}
   
   Widget _buildDigitalIdCard(String name) {
     return FrostedGlassCard(

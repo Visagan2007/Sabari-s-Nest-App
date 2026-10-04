@@ -84,11 +84,27 @@ class TimeService {
     }
   }
 
-  /// Returns the current synchronized time
-  static DateTime now() {
-    // Return true IST time, ignoring local device timezone
-    final epochNow = DateTime.now().millisecondsSinceEpoch + _offset;
-    final utcNow = DateTime.fromMillisecondsSinceEpoch(epochNow, isUtc: true);
-    return utcNow.add(const Duration(hours: 5, minutes: 30));
-  }
+  /// The real current instant (UTC), corrected by the server clock offset.
+  ///
+  /// Use this when comparing against / diffing with server-generated
+  /// timestamps such as `created_at` (e.g. "5m ago" labels).
+  static DateTime nowUtc() => DateTime.fromMillisecondsSinceEpoch(
+        DateTime.now().millisecondsSinceEpoch + _offset,
+        isUtc: true,
+      );
+
+  /// IST wall-clock time, independent of the device timezone.
+  ///
+  /// NOTE: the returned value is flagged `isUtc` but its fields hold IST
+  /// wall-clock values. Use it for formatting dates/months, building
+  /// IST-encoded values, and comparing against other IST wall-clock values
+  /// built with [DateTime.utc]. Do NOT diff it against real instants — use
+  /// [nowUtc] for that.
+  static DateTime now() =>
+      nowUtc().add(const Duration(hours: 5, minutes: 30));
+
+  /// Builds an IST wall-clock value comparable with [now].
+  static DateTime istWallClock(int year, int month, int day,
+          [int hour = 0, int minute = 0]) =>
+      DateTime.utc(year, month, day, hour, minute);
 }

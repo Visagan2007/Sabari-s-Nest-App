@@ -29,6 +29,7 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
   static final _timeFormat = DateFormat('h:mm a');
 
   RealtimeChannel? _outpassesSubscription;
+  RealtimeChannel? _profileSubscription;
 
   Map<String, dynamic>? _profile;
   Map<String, dynamic>? _activeOutpass;
@@ -43,12 +44,42 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
   }
 
   void _setupRealtimeSubscription() {
+    final user = _supabase.auth.currentUser;
+    if (user == null) return;
+
+    final role = user.userMetadata?['role']?.toString().toLowerCase() ?? 'student';
+    final isAdmin = role == 'admin' || role == 'warden' || role == 'staff';
+
     _outpassesSubscription = _supabase
-        .channel('public:outpasses')
+        .channel('student_outpasses_realtime_${user.id}')
         .onPostgresChanges(
           event: PostgresChangeEvent.all,
           schema: 'public',
           table: 'outpasses',
+          filter: isAdmin
+              ? null
+              : PostgresChangeFilter(
+                  type: PostgresChangeFilterType.eq,
+                  column: 'student_id',
+                  value: user.id,
+                ),
+          callback: (payload) {
+            _fetchData();
+          },
+        )
+        .subscribe();
+
+    _profileSubscription = _supabase
+        .channel('student_outpass_profile_${user.id}')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'profiles',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'id',
+            value: user.id,
+          ),
           callback: (payload) {
             _fetchData();
           },
@@ -60,6 +91,9 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
   void dispose() {
     if (_outpassesSubscription != null) {
       _supabase.removeChannel(_outpassesSubscription!);
+    }
+    if (_profileSubscription != null) {
+      _supabase.removeChannel(_profileSubscription!);
     }
     super.dispose();
   }
@@ -73,20 +107,21 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
     }
 
     final user = _supabase.auth.currentUser;
-    if (user == null) return;
+    if (user == null) {
+      setState(() => _isLoading = false);
+      return;
+    }
 
     try {
       // 1. Fetch Profile
-      if (_profile == null) {
-        final profileRes = await _supabase
-            .from('profiles')
-            .select('name, room_no, bed_no, avatar_url, role')
-            .eq('id', user.id)
-            .maybeSingle();
+      final profileRes = await _supabase
+          .from('profiles')
+          .select('name, room_no, bed_no, avatar_url, role')
+          .eq('id', user.id)
+          .maybeSingle();
 
-        if (!mounted) return;
-        _profile = profileRes;
-      }
+      if (!mounted) return;
+      _profile = profileRes;
 
       final role = _profile?['role']?.toString().toLowerCase() ?? 'student';
       final isAdmin = role == 'admin' || role == 'warden' || role == 'staff';
@@ -95,11 +130,11 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
       // This prevents N+1 fetching and unbounded table scans
       var activeQuery = _supabase.from('outpasses')
           .select('id, student_id, status, destination, purpose, leave_type, departure_time, return_time, created_at, profiles!outpasses_student_id_fkey(name, room_no)')
-          .or('status.eq.pending,status.eq.approved');
+          .or('status.eq.pending,status.eq.approved,status.eq.Pending,status.eq.Approved');
           
       var pastQuery = _supabase.from('outpasses')
           .select('id, student_id, status, destination, purpose, leave_type, departure_time, return_time, created_at, profiles!outpasses_student_id_fkey(name, room_no)')
-          .or('status.eq.completed,status.eq.rejected,status.eq.expired');
+          .or('status.eq.completed,status.eq.rejected,status.eq.expired,status.eq.Completed,status.eq.Rejected,status.eq.Expired');
 
       if (!isAdmin) {
         activeQuery = activeQuery.eq('student_id', user.id);
@@ -122,12 +157,12 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
 
       // Post-process active to move locally expired passes to past history
       for (var op in fetchedActive) {
-        final status = op['status'] as String? ?? '';
+        final status = (op['status'] as String? ?? '').toLowerCase();
         final returnTimeStr = op['return_time'] as String?;
         
         if (returnTimeStr != null) {
-          final returnTime = DateTime.parse(returnTimeStr);
-          if ((status == 'approved' || status == 'pending') && returnTime.isBefore(now)) {
+          final returnTime = DateTime.tryParse(returnTimeStr);
+          if (returnTime != null && (status == 'approved' || status == 'pending') && returnTime.isBefore(now)) {
             // Pass expired locally, move it to history
             op['status'] = status == 'approved' ? 'completed' : 'expired';
             fetchedPast.insert(0, op);
@@ -191,12 +226,7 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
       }).eq('id', outpassId);
       
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Outpass $newStatus successfully'),
-          backgroundColor: newStatus == 'approved' ? ThemeColors.brand700 : ThemeColors.statusDanger,
-        ),
-      );
+      HapticFeedback.lightImpact();
     } catch (e) {
       // Revert if network call fails
       if (!mounted) return;
@@ -503,15 +533,31 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
         SliverToBoxAdapter(
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16.0),
-            child: NewOutpassRequestForm(
-              profile: _profile,
-              activePass: _activeOutpass,
-              onViewActivePass: () => setState(() => _selectedTab = 0),
-              onPassCancelled: _fetchData,
-              onSubmitted: () {
-                _fetchData();
-                setState(() => _selectedTab = 0);
+            child: TweenAnimationBuilder<double>(
+              key: const ValueKey('new-outpass-tab'),
+              tween: Tween<double>(begin: 0.0, end: 1.0),
+              duration: const Duration(milliseconds: 350),
+              curve: Curves.easeOutCubic,
+              builder: (context, progress, child) {
+                return Transform.translate(
+                  offset: Offset(0, 18 * (1.0 - progress)),
+                  child: Opacity(
+                    opacity: progress.clamp(0.0, 1.0),
+                    child: child,
+                  ),
+                );
               },
+              child: NewOutpassRequestForm(
+                key: const ValueKey('new-outpass-form'),
+                profile: _profile,
+                activePass: _activeOutpass,
+                onViewActivePass: () => setState(() => _selectedTab = 0),
+                onPassCancelled: _fetchData,
+                onSubmitted: () {
+                  _fetchData();
+                  setState(() => _selectedTab = 0);
+                },
+              ),
             ),
           ),
         )
@@ -527,6 +573,7 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
     final studentName = _profile?['name'] ?? 'Resident';
 
     return TweenAnimationBuilder<double>(
+      key: const ValueKey('no-active-pass'),
       tween: Tween<double>(begin: 0.0, end: 1.0),
       duration: const Duration(milliseconds: 350),
       curve: Curves.easeOutCubic,
@@ -885,6 +932,7 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
     }
 
     return TweenAnimationBuilder<double>(
+      key: const ValueKey('active-pass'),
       tween: Tween<double>(begin: 0.0, end: 1.0),
       duration: const Duration(milliseconds: 380),
       curve: Curves.easeOutCubic,
@@ -1109,14 +1157,6 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                             onTap: () {
                               Clipboard.setData(ClipboardData(text: token));
                               HapticFeedback.selectionClick();
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(
-                                  content: Text('Gate Pass Token $token copied to clipboard!'),
-                                  behavior: SnackBarBehavior.floating,
-                                  backgroundColor: ThemeColors.brand700,
-                                  duration: const Duration(seconds: 2),
-                                ),
-                              );
                             },
                             child: Container(
                               padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
@@ -1615,13 +1655,6 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                     onTap: () {
                       Clipboard.setData(ClipboardData(text: token));
                       HapticFeedback.selectionClick();
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text('Gate Pass Token $token copied!'),
-                          behavior: SnackBarBehavior.floating,
-                          backgroundColor: ThemeColors.brand700,
-                        ),
-                      );
                     },
                     child: Container(
                       height: 46,
@@ -1867,13 +1900,6 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
             onTap: () {
               Clipboard.setData(ClipboardData(text: phone));
               HapticFeedback.selectionClick();
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text('Copied phone number $phone'),
-                  behavior: SnackBarBehavior.floating,
-                  backgroundColor: ThemeColors.brand700,
-                ),
-              );
             },
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
@@ -1941,13 +1967,6 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
         await _supabase.from('outpasses').update({'status': 'rejected'}).eq('id', passId);
         HapticFeedback.lightImpact();
         if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: const Text('Pending request withdrawn. You can now request a new pass.'),
-            backgroundColor: ThemeColors.brand700,
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
         _fetchData();
       } catch (e) {
         if (!mounted) return;
@@ -2113,10 +2132,12 @@ class _OutpassHistoryCardState extends State<OutpassHistoryCard> {
     // Dates & Times
     final depRaw = op['departure_time'];
     final retRaw = op['return_time'];
-    final depDate = depRaw != null ? _StudentOutpassScreenState._dateFormat.format(DateTime.parse(depRaw)) : '—';
-    final depTime = depRaw != null ? _StudentOutpassScreenState._timeFormat.format(DateTime.parse(depRaw)) : '—';
-    final retDate = retRaw != null ? _StudentOutpassScreenState._dateFormat.format(DateTime.parse(retRaw)) : '—';
-    final retTime = retRaw != null ? _StudentOutpassScreenState._timeFormat.format(DateTime.parse(retRaw)) : '—';
+    final depParsed = depRaw != null ? DateTime.tryParse(depRaw.toString()) : null;
+    final retParsed = retRaw != null ? DateTime.tryParse(retRaw.toString()) : null;
+    final depDate = depParsed != null ? _StudentOutpassScreenState._dateFormat.format(depParsed) : '—';
+    final depTime = depParsed != null ? _StudentOutpassScreenState._timeFormat.format(depParsed) : '—';
+    final retDate = retParsed != null ? _StudentOutpassScreenState._dateFormat.format(retParsed) : '—';
+    final retTime = retParsed != null ? _StudentOutpassScreenState._timeFormat.format(retParsed) : '—';
 
     final outpassId = op['id']?.toString().substring(0, 8).toUpperCase() ?? '00000000';
     final token = '#OUT-$outpassId';
@@ -2444,13 +2465,6 @@ class _OutpassHistoryCardState extends State<OutpassHistoryCard> {
                       onTap: () {
                         Clipboard.setData(ClipboardData(text: token));
                         HapticFeedback.lightImpact();
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text('Gate Pass Token copied: $token'),
-                            duration: const Duration(seconds: 2),
-                            behavior: SnackBarBehavior.floating,
-                          ),
-                        );
                       },
                       child: Container(
                         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
@@ -2987,7 +3001,7 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
           .from('outpasses')
           .select('id, status')
           .eq('student_id', user.id)
-          .or('status.eq.pending,status.eq.approved')
+          .or('status.eq.pending,status.eq.approved,status.eq.Pending,status.eq.Approved')
           .limit(1);
 
       if (activeCheck.isNotEmpty) {
@@ -3022,19 +3036,6 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
 
       if (!mounted) return;
       HapticFeedback.lightImpact();
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Row(
-            children: const [
-              Icon(Icons.check_circle_rounded, color: Colors.white, size: 20),
-              SizedBox(width: 8),
-              Text('Gate pass request submitted successfully!'),
-            ],
-          ),
-          backgroundColor: ThemeColors.brand700,
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -3087,13 +3088,6 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
         await _supabase.from('outpasses').update({'status': 'rejected'}).eq('id', passId);
         HapticFeedback.lightImpact();
         if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: const Text('Pending request cancelled. You can now submit a new request.'),
-            backgroundColor: ThemeColors.brand700,
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
         widget.onPassCancelled?.call();
       } catch (e) {
         if (!mounted) return;
@@ -3115,8 +3109,10 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
 
     final depRaw = activePass['departure_time'];
     final retRaw = activePass['return_time'];
-    final depStr = depRaw != null ? _shortDateFormatter.format(DateTime.parse(depRaw)) : '—';
-    final retStr = retRaw != null ? _shortDateFormatter.format(DateTime.parse(retRaw)) : '—';
+    final depParsed = depRaw != null ? DateTime.tryParse(depRaw.toString()) : null;
+    final retParsed = retRaw != null ? DateTime.tryParse(retRaw.toString()) : null;
+    final depStr = depParsed != null ? _shortDateFormatter.format(depParsed) : '—';
+    final retStr = retParsed != null ? _shortDateFormatter.format(retParsed) : '—';
 
     final isPending = status == 'pending';
 
@@ -3340,25 +3336,10 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
     final durationStr = _calculateDuration();
     final isDurationValid = durationStr != 'Invalid';
 
-    return TweenAnimationBuilder<double>(
-      tween: Tween<double>(begin: 0.0, end: 1.0),
-      duration: const Duration(milliseconds: 350),
-      curve: Curves.easeOutCubic,
-      builder: (context, anim, child) {
-        return Transform.translate(
-          offset: Offset(0, 16 * (1.0 - anim)),
-          child: Opacity(
-            opacity: anim.clamp(0.0, 1.0),
-            child: child,
-          ),
-        );
-      },
-      child: Column(
+    return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // 1. Resident Identity & Curfew Banner
-          _buildResidentHeader(isDark, studentName, roomNo),
-          const SizedBox(height: 16),
+
 
           // Main Form Card
           FrostedGlassCard(
@@ -3443,82 +3424,9 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
 
           const SizedBox(height: 32),
         ],
-      ),
-    );
+      );
   }
 
-  Widget _buildResidentHeader(bool isDark, String name, String roomNo) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-      decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF141C18) : ThemeColors.surface100,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: isDark ? Colors.white.withValues(alpha: 0.08) : Colors.black.withValues(alpha: 0.05),
-        ),
-      ),
-      child: Row(
-        children: [
-          Container(
-            width: 34,
-            height: 34,
-            decoration: BoxDecoration(
-              color: isDark ? const Color(0xFF1F2E26) : ThemeColors.mint100,
-              shape: BoxShape.circle,
-            ),
-            child: Icon(Icons.person_rounded, size: 18, color: ThemeColors.brand700),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  name,
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.bold,
-                    color: ThemeColors.ink900,
-                  ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                Text(
-                  'Room $roomNo • Gate pass will be linked to your student ID',
-                  style: TextStyle(
-                    fontSize: 10.5,
-                    color: ThemeColors.ink500,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-            decoration: BoxDecoration(
-              color: isDark ? const Color(0xFF26332C) : ThemeColors.mint100,
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(Icons.shield_outlined, size: 12, color: ThemeColors.brand700),
-                const SizedBox(width: 4),
-                Text(
-                  'Verified',
-                  style: TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.bold,
-                    color: ThemeColors.brand700,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
 
   Widget _buildSectionTitle({
     required IconData icon,
@@ -4043,9 +3951,13 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
         children: [
           _buildPresetChip('⚡ Today 9 PM', () {
             final now = TimeService.now();
+            // Round up to the next 15-minute slot (rolls the hour over correctly).
+            final extra = (15 - now.minute % 15) % 15;
+            final start = DateTime.utc(now.year, now.month, now.day, now.hour, now.minute)
+                .add(Duration(minutes: extra));
             setState(() {
-              _departureDate = DateTime(now.year, now.month, now.day);
-              _departureTime = TimeOfDay(hour: now.hour, minute: (now.minute / 15).ceil() * 15 % 60);
+              _departureDate = DateTime(start.year, start.month, start.day);
+              _departureTime = TimeOfDay(hour: start.hour, minute: start.minute);
               _returnDate = _departureDate;
               _returnTime = const TimeOfDay(hour: 21, minute: 0);
             });

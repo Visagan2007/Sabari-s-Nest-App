@@ -1,9 +1,13 @@
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:intl/intl.dart';
 import '../main.dart'; // AppColors, isBlackAndWhiteTheme
 import '../shared/bouncing_button.dart';
 import '../shared/frosted_glass_card.dart';
+import 'payments/payments_models.dart';
+import 'payments/widgets/receipt_dialog.dart';
 
 class PaymentHistoryScreen extends StatefulWidget {
   const PaymentHistoryScreen({super.key});
@@ -16,6 +20,7 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
   final _supabase = Supabase.instance.client;
   bool _isLoading = true;
   List<Map<String, dynamic>> _invoices = [];
+  Map<String, dynamic>? _profile;
   String _activeFilter = 'all';
 
   @override
@@ -29,14 +34,40 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
     final user = _supabase.auth.currentUser;
     if (user != null) {
       try {
-        final res = await _supabase.from('rent_ledger')
-            .select('status, amount_due, amount_paid, month_year, due_date, created_at')
-            .eq('resident_id', user.id)
-            .order('created_at', ascending: false);
+        final results = await Future.wait([
+          _supabase.from('rent_ledger')
+              .select('id, status, amount_due, amount_paid, month_year, due_date, created_at')
+              .eq('resident_id', user.id)
+              .order('created_at', ascending: false),
+          _supabase.from('profiles')
+              .select('name, room_no, bed_no, deposit_paid, security_deposit')
+              .eq('id', user.id)
+              .maybeSingle(),
+        ]);
             
         if (mounted) {
+          final rawInvoices = List<Map<String, dynamic>>.from(results[0] as List? ?? []);
+          final profile = results[1] as Map<String, dynamic>?;
+          final invoicesList = rawInvoices.map((inv) => {...inv, 'type': 'rent'}).toList();
+
+          if (profile != null && profile['security_deposit'] != null) {
+            final depositAmt = (profile['security_deposit'] as num?)?.toInt() ?? 10000;
+            final isPaid = profile['deposit_paid'] == true;
+            invoicesList.add({
+              'id': 'DEP-${user.id.substring(0, math.min(8, user.id.length))}',
+              'status': isPaid ? 'paid' : 'pending',
+              'amount_due': depositAmt,
+              'amount_paid': isPaid ? depositAmt : 0,
+              'month_year': 'Security Deposit',
+              'due_date': null,
+              'created_at': null,
+              'type': 'deposit',
+            });
+          }
+
           setState(() {
-            _invoices = List<Map<String, dynamic>>.from(res);
+            _invoices = invoicesList;
+            _profile = profile;
           });
         }
       } catch (e) {
@@ -48,15 +79,12 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
     }
   }
 
-  void _showToast(String msg) {
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), behavior: SnackBarBehavior.floating));
-  }
 
   @override
   Widget build(BuildContext context) {
     List<Map<String, dynamic>> filteredInvoices = _invoices;
     if (_activeFilter == 'rent') {
-      filteredInvoices = _invoices.where((inv) => inv['type'] != 'deposit').toList(); // Assuming rent/mess is not deposit
+      filteredInvoices = _invoices.where((inv) => inv['type'] != 'deposit').toList();
     } else if (_activeFilter == 'deposit') {
       filteredInvoices = _invoices.where((inv) => inv['type'] == 'deposit').toList();
     }
@@ -115,12 +143,16 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
                       itemBuilder: (context, index) {
                         final inv = filteredInvoices[index];
                         final bool isPaid = inv['status'] == 'paid';
-                        final dueAmt = inv['amount_due'];
+                        final num dueAmt = (inv['amount_due'] as num?) ?? 0;
                         final month = inv['month_year'] ?? 'Unknown';
+                        final bool isDeposit = inv['type'] == 'deposit';
                         
                         String dueDateStr = 'Unknown';
                         if (inv['due_date'] != null) {
-                          dueDateStr = DateFormat('dd MMM yyyy').format(DateTime.parse(inv['due_date']));
+                          final parsedDate = DateTime.tryParse(inv['due_date'].toString());
+                          if (parsedDate != null) {
+                            dueDateStr = DateFormat('dd MMM yyyy').format(parsedDate);
+                          }
                         }
 
                         return Padding(
@@ -148,19 +180,26 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
                                   child: Column(
                                     crossAxisAlignment: CrossAxisAlignment.start,
                                     children: [
-                                      Text("$month Rent", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: ThemeColors.ink900)),
+                                      Text(isDeposit ? "Security Deposit" : "$month Rent", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: ThemeColors.ink900)),
                                       const SizedBox(height: 4),
-                                      Text(isPaid ? "Paid via UPI" : "Due: $dueDateStr", style: TextStyle(color: ThemeColors.ink500, fontSize: 12)),
+                                      Text(isPaid ? "Paid via UPI" : (isDeposit ? "Refundable Deposit" : "Due: $dueDateStr"), style: TextStyle(color: ThemeColors.ink500, fontSize: 12)),
                                     ],
                                   ),
                                 ),
                                 Column(
                                   crossAxisAlignment: CrossAxisAlignment.end,
                                   children: [
-                                    Text("₹$dueAmt", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: ThemeColors.ink900)),
+                                    Text(Money.format(dueAmt), style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: ThemeColors.ink900)),
                                     const SizedBox(height: 6),
                                     BouncingButton(
-                                      onTap: () => _showToast('Downloading receipt...'),
+                                      onTap: () {
+                                        HapticFeedback.lightImpact();
+                                        ReceiptDialog.show(
+                                          context,
+                                          invoice: RentInvoice.fromJson(inv),
+                                          profile: ResidentProfile.fromJson(_profile),
+                                        );
+                                      },
                                       child: Container(
                                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                                         decoration: BoxDecoration(

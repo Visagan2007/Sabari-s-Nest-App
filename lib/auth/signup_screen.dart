@@ -232,16 +232,18 @@ class _SignupScreenState extends State<SignupScreen> {
                             if (context.mounted) {
                               showDialog(
                                 context: context,
-                                builder: (_) => AlertDialog(
-                                  title: Text('Verify your email'),
-                                  content: Text('We just sent a confirmation link to your email. You MUST click that link to confirm your account before you can log in!'),
+                                builder: (dialogCtx) => AlertDialog(
+                                  title: const Text('Verify your email'),
+                                  content: const Text('We just sent a confirmation link to your email. You MUST click that link to confirm your account before you can log in!'),
                                   actions: [
                                     TextButton(
                                       onPressed: () {
-                                        Navigator.pop(context); // Close dialog
-                                        Navigator.pop(context); // Go back to login
+                                        Navigator.pop(dialogCtx); // Close dialog
+                                        if (context.mounted) {
+                                          Navigator.pop(context); // Go back to login
+                                        }
                                       },
-                                      child: Text('OK, I will check my email'),
+                                      child: const Text('OK, I will check my email'),
                                     )
                                   ],
                                 ),

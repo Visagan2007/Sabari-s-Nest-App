@@ -22,9 +22,22 @@ class _AdminTicketDetailScreenState extends State<AdminTicketDetailScreen> {
     _fetchData();
   }
 
+  static const _statuses = ['Open', 'Assigned', 'In Progress', 'Resolved', 'Closed', 'On Hold', 'Rejected'];
+  static const _priorities = ['Low', 'Medium', 'High', 'Urgent'];
+
+  /// Maps a DB value onto one of [options] case-insensitively so the
+  /// DropdownButton never receives a value that isn't in its item list.
+  static String _canonical(dynamic raw, List<String> options, String fallback) {
+    final v = raw?.toString().trim().toLowerCase();
+    for (final o in options) {
+      if (o.toLowerCase() == v) return o;
+    }
+    return fallback;
+  }
+
   Future<void> _fetchData() async {
     if (!mounted) return;
-    setState(() => _isLoading = true);
+    if (_ticket == null) setState(() => _isLoading = true);
 
     try {
       final ticketRes = await _supabase
@@ -50,29 +63,10 @@ class _AdminTicketDetailScreenState extends State<AdminTicketDetailScreen> {
     }
   }
 
-  Future<void> _updateTicket(String field, dynamic value) async {
+  Future<void> _logActivity(String field, dynamic oldValue, dynamic value) async {
+    final user = _supabase.auth.currentUser;
+    if (user == null) return;
     try {
-      if (field == 'status' && (value == 'Resolved' || value == 'Closed')) {
-        final oldValue = _ticket![field];
-        await _supabase.from('tickets').update({field: value}).eq('id', widget.ticketId);
-        final user = _supabase.auth.currentUser!;
-        await _supabase.from('ticket_activity').insert({
-          'ticket_id': widget.ticketId,
-          'actor_id': user.id,
-          'action': '${field}_changed',
-          'old_value': oldValue?.toString(),
-          'new_value': value?.toString(),
-        });
-        if (mounted) {
-          Navigator.pop(context);
-        }
-        return;
-      }
-
-      final oldValue = _ticket![field];
-      await _supabase.from('tickets').update({field: value}).eq('id', widget.ticketId);
-      
-      final user = _supabase.auth.currentUser!;
       await _supabase.from('ticket_activity').insert({
         'ticket_id': widget.ticketId,
         'actor_id': user.id,
@@ -80,10 +74,31 @@ class _AdminTicketDetailScreenState extends State<AdminTicketDetailScreen> {
         'old_value': oldValue?.toString(),
         'new_value': value?.toString(),
       });
-      
+    } catch (e) {
+      debugPrint('Error logging ticket activity: $e');
+    }
+  }
+
+  Future<void> _updateTicket(String field, dynamic value) async {
+    final oldValue = _ticket?[field];
+    if (oldValue?.toString() == value?.toString()) return;
+    try {
+      await _supabase.from('tickets').update({field: value}).eq('id', widget.ticketId);
+      await _logActivity(field, oldValue, value);
+
+      if (field == 'status' && (value == 'Resolved' || value == 'Closed')) {
+        if (mounted) Navigator.pop(context);
+        return;
+      }
+
       await _fetchData();
     } catch (e) {
       debugPrint('Error updating ticket: $e');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to update ticket: $e')),
+        );
+      }
     }
   }
 
@@ -104,7 +119,7 @@ class _AdminTicketDetailScreenState extends State<AdminTicketDetailScreen> {
 
   @override
   Widget build(BuildContext context) {
-    if (_isLoading) {
+    if (_isLoading && _ticket == null) {
       return Scaffold(
         backgroundColor: ThemeColors.surface,
         appBar: AppBar(backgroundColor: ThemeColors.surface, elevation: 0),
@@ -120,13 +135,17 @@ class _AdminTicketDetailScreenState extends State<AdminTicketDetailScreen> {
       );
     }
 
-    final displayId = _ticket!['display_id'] ?? 'TKT-0000';
-    final status = _ticket!['status'] as String;
-    final priority = _ticket!['priority'] as String;
-    final studentName = _ticket!['profiles'] != null ? _ticket!['profiles']['name'] : 'Unknown';
-    final studentRoom = _ticket!['profiles'] != null ? _ticket!['profiles']['room_no'] : '?';
-    final studentAvatar = _ticket!['profiles'] != null ? _ticket!['profiles']['avatar_url'] : null;
-    final catName = _ticket!['categories'] != null ? _ticket!['categories']['name'] : 'Other';
+    final displayId = _ticket!['display_id']?.toString() ?? 'TKT-0000';
+    final status = _canonical(_ticket!['status'], _statuses, 'Open');
+    final priority = _canonical(_ticket!['priority'], _priorities, 'Medium');
+    final profile = _ticket!['profiles'] is Map ? _ticket!['profiles'] as Map : null;
+    final category = _ticket!['categories'] is Map ? _ticket!['categories'] as Map : null;
+    final studentName = profile?['name']?.toString() ?? 'Unknown';
+    final studentRoom = profile?['room_no']?.toString() ?? '?';
+    final studentAvatar = profile?['avatar_url']?.toString();
+    final catName = category?['name']?.toString() ?? 'Other';
+    final title = _ticket!['title']?.toString() ?? 'Untitled';
+    final description = _ticket!['description']?.toString() ?? 'No description provided.';
 
     return Scaffold(
       backgroundColor: ThemeColors.surface,
@@ -148,7 +167,7 @@ class _AdminTicketDetailScreenState extends State<AdminTicketDetailScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(_ticket!['title'], style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: ThemeColors.ink900)),
+                      Text(title, style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: ThemeColors.ink900)),
                       const SizedBox(height: 8),
                       Row(
                         children: [
@@ -171,12 +190,14 @@ class _AdminTicketDetailScreenState extends State<AdminTicketDetailScreen> {
                               child: studentAvatar == null ? Icon(Icons.person, color: ThemeColors.brand700) : null,
                             ),
                             const SizedBox(width: 16),
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(studentName, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: ThemeColors.ink900)),
-                                Text('Room $studentRoom', style: TextStyle(color: ThemeColors.ink500, fontSize: 13)),
-                              ],
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(studentName, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: ThemeColors.ink900), maxLines: 1, overflow: TextOverflow.ellipsis),
+                                  Text('Room $studentRoom', style: TextStyle(color: ThemeColors.ink500, fontSize: 13)),
+                                ],
+                              ),
                             ),
                           ],
                         ),
@@ -189,7 +210,7 @@ class _AdminTicketDetailScreenState extends State<AdminTicketDetailScreen> {
                         width: double.infinity,
                         padding: const EdgeInsets.all(16),
                         decoration: BoxDecoration(color: ThemeColors.cardColor, borderRadius: BorderRadius.circular(12), border: Border.all(color: ThemeColors.borderCard)),
-                        child: Text(_ticket!['description'], style: TextStyle(color: ThemeColors.ink700, height: 1.5)),
+                        child: Text(description, style: TextStyle(color: ThemeColors.ink700, height: 1.5)),
                       ),
                     ],
                   ),
@@ -223,7 +244,7 @@ class _AdminTicketDetailScreenState extends State<AdminTicketDetailScreen> {
                         value: status,
                         isExpanded: true,
                         dropdownColor: ThemeColors.surface,
-                        items: ['Open', 'Assigned', 'In Progress', 'Resolved', 'Closed', 'On Hold', 'Rejected'].map((s) {
+                        items: _statuses.map((s) {
                           return DropdownMenuItem(value: s, child: Text(s, style: TextStyle(color: _getStatusColor(s), fontWeight: FontWeight.bold)));
                         }).toList(),
                         onChanged: (val) {
@@ -245,7 +266,7 @@ class _AdminTicketDetailScreenState extends State<AdminTicketDetailScreen> {
                         value: priority,
                         isExpanded: true,
                         dropdownColor: ThemeColors.surface,
-                        items: ['Low', 'Medium', 'High', 'Urgent'].map((p) {
+                        items: _priorities.map((p) {
                           return DropdownMenuItem(
                             value: p, 
                             child: Text(p, style: TextStyle(color: p == 'Urgent' ? ThemeColors.statusDanger : ThemeColors.ink900, fontWeight: p == 'Urgent' ? FontWeight.bold : FontWeight.normal))

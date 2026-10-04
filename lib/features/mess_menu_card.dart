@@ -38,8 +38,11 @@ class _MessMealPlanScreenState extends State<MessMealPlanScreen> {
     _fetchOptIns();
   }
 
+  int _fetchToken = 0;
+
   Future<void> _fetchOptIns() async {
     if (!mounted) return;
+    final token = ++_fetchToken;
     setState(() => _isLoading = true);
     try {
       final dateStr = DateFormat('yyyy-MM-dd').format(_viewDate);
@@ -54,6 +57,7 @@ class _MessMealPlanScreenState extends State<MessMealPlanScreen> {
           .select('meal_type')
           .eq('opt_in_date', dateStr)
           .eq('resident_id', userId);
+      if (token != _fetchToken) return; // superseded by a newer tab fetch
 
       bool bOpt = false;
       bool lOpt = false;
@@ -74,7 +78,7 @@ class _MessMealPlanScreenState extends State<MessMealPlanScreen> {
         });
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && token == _fetchToken) {
         setState(() => _isLoading = false);
       }
     }
@@ -161,7 +165,7 @@ class _MessMealPlanScreenState extends State<MessMealPlanScreen> {
         );
       }
     } finally {
-      if (mounted) _isUpdatingMeal = false;
+      _isUpdatingMeal = false;
     }
   }
 

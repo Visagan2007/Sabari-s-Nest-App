@@ -1,12 +1,28 @@
 import 'package:flutter/material.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
-import 'package:intl/intl.dart';
-import '../main.dart'; // AppColors
-import '../shared/bouncing_button.dart';
-import '../shared/time_service.dart';
-import '../shared/frosted_glass_card.dart';
-import 'payment_history_screen.dart';
+import 'package:flutter/services.dart';
 
+import '../main.dart';
+import '../shared/time_service.dart';
+import 'payments/payment_config.dart';
+import 'payments/payments_controller.dart';
+import 'payments/payments_models.dart';
+import 'payments/upi_launcher.dart';
+import 'payments/widgets/autopay_card.dart';
+import 'payments/widgets/bank_transfer_card.dart';
+import 'payments/widgets/hero_statement_card.dart';
+import 'payments/widgets/history_tab.dart';
+import 'payments/widgets/payment_method_sheet.dart';
+import 'payments/widgets/payments_segmented_control.dart';
+import 'payments/widgets/payments_theme.dart';
+import 'payments/widgets/receipt_dialog.dart';
+import 'payments/widgets/security_deposit_card.dart';
+import 'payments/widgets/upi_section.dart';
+
+/// Student Payments & Rent Management.
+///
+/// This widget only orchestrates: data and realtime live in
+/// [PaymentsController]; every visual block is its own widget under
+/// `lib/student/payments/widgets/`.
 class StudentPaymentsScreen extends StatefulWidget {
   const StudentPaymentsScreen({super.key});
 
@@ -15,487 +31,322 @@ class StudentPaymentsScreen extends StatefulWidget {
 }
 
 class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
-  final _supabase = Supabase.instance.client;
-  bool _isLoading = true;
-  List<Map<String, dynamic>> _invoices = [];
-  Map<String, dynamic>? _profile;
-  
-  int _totalDue = 0;
-  bool _showBankDetails = false;
-  bool _autopayEnabled = false;
+  final PaymentsController _controller = PaymentsController();
+  final Listenable _themeChanges =
+      Listenable.merge([appThemeMode, isBlackAndWhiteTheme]);
+  late final AppLifecycleListener _lifecycle;
+
+  int _selectedTab = 0;
 
   @override
   void initState() {
     super.initState();
-    _fetchInvoices();
-  }
-
-  Future<void> _fetchInvoices() async {
-    if (!mounted) return;
-    setState(() => _isLoading = true);
-    final user = _supabase.auth.currentUser;
-    if (user == null) {
-      if (mounted) setState(() => _isLoading = false);
-      return;
-    }
-    try {
-      // Was sequential (2x RTT) — now concurrent
-      final results = await Future.wait([
-        _supabase.from('rent_ledger')
-            .select('status, amount_due, amount_paid, month_year, due_date, created_at')
-            .eq('resident_id', user.id)
-            .order('created_at', ascending: false),
-        _supabase.from('profiles').select('deposit_paid, security_deposit').eq('id', user.id).maybeSingle(),
-      ]);
-      final res = results[0] as List;
-      final profileRes = results[1] as Map<String, dynamic>?;
-
-      if (mounted) {
-        setState(() {
-          _invoices = List<Map<String, dynamic>>.from(res);
-          _profile = profileRes;
-          _totalDue = 0;
-          for (var inv in _invoices) {
-            if (inv['status'] != 'paid') {
-              _totalDue += ((inv['amount_due'] as num?)?.toInt() ?? 0) - ((inv['amount_paid'] as num?)?.toInt() ?? 0);
-            }
-          }
-        });
-      }
-    } catch (e) {
-      debugPrint('Error fetching invoices: $e');
-    } finally {
-      if (mounted) {
-        setState(() => _isLoading = false);
-      }
-    }
-  }
-
-  void _showToast(String msg) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), behavior: SnackBarBehavior.floating));
+    _controller.start();
+    // Returning from a UPI app (or the background) is the most likely moment
+    // for a payment to have been reconciled — re-sync once, debounced.
+    _lifecycle = AppLifecycleListener(onResume: _controller.requestRefresh);
   }
 
   @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: ThemeColors.surface,
-      body: _isLoading 
-        ? Center(child: CircularProgressIndicator(color: ThemeColors.brand700))
-        : SingleChildScrollView(
-            padding: const EdgeInsets.all(16),
-            physics: const BouncingScrollPhysics(),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _buildResidentBanner(),
-                const SizedBox(height: 16),
-                _buildOutstandingCard(),
-                const SizedBox(height: 16),
-                _buildUPIApps(),
-                const SizedBox(height: 16),
-                _buildAutopayCard(),
-                const SizedBox(height: 16),
-                _buildBankTransfer(),
-                const SizedBox(height: 16),
-                _buildPaymentHistoryButton(),
-                const SizedBox(height: 120),
-              ],
-            ),
-          ),
+  void dispose() {
+    _lifecycle.dispose();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Actions
+  // ---------------------------------------------------------------------------
+
+  UpiPaymentRequest _requestFor(PaymentsSnapshot data, DateTime now) {
+    final room = data.profile.roomNo;
+    return UpiPaymentRequest(
+      amount: data.totalDue,
+      note: 'Rent ${data.billingLabel(now)}${room == null ? '' : ' Rm $room'}',
+      reference: data.oldestUnpaid?.receiptNumber,
     );
   }
 
-  Widget _buildResidentBanner() {
-    return FrostedGlassCard(
-      padding: const EdgeInsets.all(16),
-      borderRadius: 16,
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Row(
-            children: [
-              Container(
-                width: 44,
-                height: 44,
-                decoration: BoxDecoration(
-                  color: ThemeColors.cardColor,
-                  shape: BoxShape.circle,
-                  image: DecorationImage(image: AssetImage('assets/images/logo.png'), fit: BoxFit.cover),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text("Sabari's Nest", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: ThemeColors.ink900)),
-                  const SizedBox(height: 4),
-                  Text((_profile?['deposit_paid'] == true) ? 'Security Deposit Locked' : 'Security Deposit Unpaid', style: TextStyle(color: (_profile?['deposit_paid'] == true) ? ThemeColors.ink500 : ThemeColors.statusDanger, fontSize: 12)),
-                ],
-              ),
-            ],
-          ),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Text((_profile?['deposit_paid'] == true) ? 'DEPOSIT HELD' : 'DEPOSIT PENDING', style: TextStyle(color: (_profile?['deposit_paid'] == true) ? ThemeColors.ink500 : ThemeColors.statusDanger, fontSize: 10, fontWeight: FontWeight.bold)),
-              Text('₹${_profile?['security_deposit'] ?? 10000}', style: TextStyle(color: (_profile?['deposit_paid'] == true) ? ThemeColors.brand700 : ThemeColors.statusDanger, fontSize: 16, fontWeight: FontWeight.bold)),
-            ],
-          )
-        ],
-      ),
+  void _openPaymentSheet(PaymentsSnapshot data, {bool showQr = false}) {
+    if (!data.hasDues) return;
+    HapticFeedback.mediumImpact();
+    final now = TimeService.now();
+    PaymentMethodSheet.show(
+      context,
+      billingLabel: data.billingLabel(now),
+      request: _requestFor(data, now),
+      showQr: showQr,
+      onSelect: (app) => _payWith(app, data),
     );
   }
 
-  Widget _buildOutstandingCard() {
-    final pendingInvoices = _invoices.where((i) => i['status'] != 'paid').toList();
-    final latestPending = pendingInvoices.isNotEmpty ? pendingInvoices.first : null;
-    final monthStr = latestPending != null ? latestPending['month_year'] : DateFormat('MMMM yyyy').format(TimeService.now());
-    
-    return Column(
-      children: [
-        FrostedGlassCard(
-          padding: const EdgeInsets.all(20),
-          borderRadius: 16,
-          gradient: LinearGradient(
-            colors: ThemeColors.isDark 
-                ? [const Color(0xFF19221E), const Color(0xFF19221E)] 
-                : [const Color(0xFF3A655B).withValues(alpha: 0.88), const Color(0xFF4C786D).withValues(alpha: 0.88)],
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-          ),
-          border: Border.all(
-            color: ThemeColors.isDark ? const Color(0xFF283630) : Colors.white.withValues(alpha: 0.25),
-            width: 1.0,
-          ),
-          boxShadow: [
-            BoxShadow(
-              color: ThemeColors.isDark ? Colors.black.withValues(alpha: 0.5) : const Color(0xFF3A655B).withValues(alpha: 0.3),
-              blurRadius: 16,
-              offset: const Offset(0, 6),
-            )
-          ],
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('MONTHLY DUES • CYCLE', style: TextStyle(color: ThemeColors.isDark ? ThemeColors.brand700 : ThemeColors.mint100, fontSize: 11, fontWeight: FontWeight.bold)),
-                      Text(monthStr, style: const TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.bold)),
-                    ],
-                  ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: ThemeColors.accentYellow.withValues(alpha: 0.2),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Row(
-                      children: [
-                        Container(width: 6, height: 6, decoration: BoxDecoration(color: ThemeColors.accentYellow, shape: BoxShape.circle)),
-                        const SizedBox(width: 6),
-                        Text('Due soon', style: TextStyle(color: ThemeColors.accentYellow, fontSize: 11, fontWeight: FontWeight.bold)),
-                      ],
-                    ),
-                  )
-                ],
-              ),
-              const SizedBox(height: 16),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text('Total Payable Amount', style: TextStyle(color: Colors.white70, fontSize: 13)),
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.center,
-                        children: [
-                          Text('₹$_totalDue', style: const TextStyle(color: Colors.white, fontSize: 32, fontWeight: FontWeight.bold, letterSpacing: -1)),
-                          const SizedBox(width: 8),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                            decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.2), borderRadius: BorderRadius.circular(4)),
-                            child: const Text('Grace Period', style: TextStyle(color: Colors.white, fontSize: 10)),
-                          )
-                        ],
-                      )
-                    ],
-                  ),
-                ],
-              ),
-              const SizedBox(height: 20),
-              BouncingButton(
-                onTap: _totalDue > 0 ? () => _showToast('Redirecting to secure Razorpay UPI gateway...') : null,
-                child: SizedBox(
-                  width: double.infinity,
-                  height: 48,
-                  child: ElevatedButton.icon(
-                    onPressed: null,
-                    icon: _totalDue > 0 
-                        ? Icon(Icons.bolt, color: ThemeColors.statusWarning)
-                        : Icon(Icons.check_circle, color: ThemeColors.isDark ? Colors.white54 : ThemeColors.brand700.withValues(alpha: 0.5)),
-                    label: Text(
-                      _totalDue > 0 ? 'Pay via UPI / GPay' : 'Payment Successful', 
-                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)
-                    ),
-                    style: ElevatedButton.styleFrom(
-                      disabledBackgroundColor: _totalDue > 0 
-                          ? (ThemeColors.isDark ? ThemeColors.brand700 : Colors.white)
-                          : (ThemeColors.isDark ? Colors.white.withValues(alpha: 0.1) : ThemeColors.surface100),
-                      disabledForegroundColor: _totalDue > 0
-                          ? (ThemeColors.isDark ? const Color(0xFF121A18) : const Color(0xFF3A655B))
-                          : (ThemeColors.isDark ? Colors.white54 : ThemeColors.brand700.withValues(alpha: 0.5)),
-                      elevation: 0,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  Expanded(
-                    child: BouncingButton(
-                      onTap: () => _showToast('Link copied to share with parents!'),
-                      child: ElevatedButton.icon(
-                        onPressed: null,
-                        icon: Icon(Icons.share, size: 16),
-                        label: Text('Send to Parent', style: TextStyle(fontSize: 12)),
-                        style: ElevatedButton.styleFrom(
-                          disabledBackgroundColor: Colors.white.withValues(alpha: 0.1),
-                          disabledForegroundColor: Colors.white,
-                          elevation: 0,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: BouncingButton(
-                      onTap: () => _showToast('Generating invoice...'),
-                      child: ElevatedButton.icon(
-                        onPressed: null,
-                        icon: Icon(Icons.download, size: 16),
-                        label: Text('Invoice PDF', style: TextStyle(fontSize: 12)),
-                        style: ElevatedButton.styleFrom(
-                          disabledBackgroundColor: Colors.white.withValues(alpha: 0.1),
-                          disabledForegroundColor: Colors.white,
-                          elevation: 0,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              )
-            ],
-          ),
-        ),
-      ],
+  Future<void> _payWith(UpiApp app, PaymentsSnapshot data) async {
+    if (!data.hasDues) return;
+    HapticFeedback.selectionClick();
+    final result = await UpiLauncher.launch(
+      app,
+      _requestFor(data, TimeService.now()),
     );
-  }
+    if (!mounted) return;
 
-
-  Widget _buildUPIApps() {
-    return FrostedGlassCard(
-      padding: const EdgeInsets.all(16),
-      borderRadius: 16,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Row(
-                children: [
-                  Icon(Icons.account_balance_wallet, color: ThemeColors.brand700, size: 20),
-                  SizedBox(width: 8),
-                  Text('Instant UPI Payment', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: ThemeColors.ink900)),
-                ],
-              ),
-              Text('Zero Surcharge', style: TextStyle(color: ThemeColors.mint500, fontSize: 12, fontWeight: FontWeight.bold)),
-            ],
-          ),
-          const SizedBox(height: 16),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceAround,
-            children: [
-              _buildUPIAppBtn(Icons.payments, 'GPay', ThemeColors.statusInfo, assetPath: 'assets/images/gpay.png'),
-              _buildUPIAppBtn(Icons.contactless, 'PhonePe', ThemeColors.secondary, assetPath: 'assets/images/phonepe.png'),
-              _buildUPIAppBtn(Icons.account_balance, 'Paytm', ThemeColors.statusInfo),
-              _buildUPIAppBtn(Icons.qr_code_scanner, 'Any UPI', ThemeColors.accentYellow),
-            ],
-          )
-        ],
-      ),
-    );
-  }
-
-  Widget _buildUPIAppBtn(IconData icon, String name, Color color, {String? assetPath}) {
-    return BouncingButton(
-      onTap: () => _showToast('Opening $name...'),
-      child: Container(
-        padding: const EdgeInsets.all(8),
-        child: Column(
-          children: [
-            Container(
-              width: 44,
-              height: 44,
-              decoration: BoxDecoration(
-                color: ThemeColors.surface0,
-                shape: BoxShape.circle,
-                boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.05), blurRadius: 4)]
-              ),
-              child: assetPath != null 
-                  ? Padding(padding: const EdgeInsets.all(8), child: Image.asset(assetPath))
-                  : Icon(icon, color: color),
-            ),
-            const SizedBox(height: 8),
-            Text(name, style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: ThemeColors.ink900)),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildAutopayCard() {
-    return FrostedGlassCard(
-      padding: const EdgeInsets.all(12),
-      borderRadius: 12,
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Row(
-            children: [
-              Container(
-                width: 32,
-                height: 32,
-                decoration: BoxDecoration(color: ThemeColors.mint100, borderRadius: BorderRadius.circular(8)),
-                child: Icon(Icons.verified_user, color: ThemeColors.brand700, size: 16),
-              ),
-              const SizedBox(width: 12),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('UPI Autopay via Razorpay', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: ThemeColors.ink900)),
-                  Text('Auto-debit on 5th • Never miss rent', style: TextStyle(fontSize: 11, color: ThemeColors.ink500)),
-                ],
-              )
-            ],
-          ),
-          Switch(
-            value: _autopayEnabled,
-            onChanged: (val) {
-              setState(() => _autopayEnabled = val);
-              _showToast(val ? 'Autopay enabled!' : 'Autopay disabled');
-            },
-            activeThumbColor: ThemeColors.brand700,
-          )
-        ],
-      ),
-    );
-  }
-
-  Widget _buildBankTransfer() {
-    return Column(
-      children: [
-        BouncingButton(
-          onTap: () => setState(() => _showBankDetails = !_showBankDetails),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Row(
-                  children: [
-                    Icon(Icons.account_balance, color: ThemeColors.ink500, size: 18),
-                    SizedBox(width: 8),
-                    Text('Need Direct NEFT / RTGS Bank Details?', style: TextStyle(color: ThemeColors.ink700, fontSize: 13, fontWeight: FontWeight.bold)),
-                  ],
-                ),
-                Icon(_showBankDetails ? Icons.expand_less : Icons.expand_more, color: ThemeColors.ink500),
-              ],
-            ),
-          ),
-        ),
-        if (_showBankDetails)
-          FrostedGlassCard(
-            padding: const EdgeInsets.all(16),
-            borderRadius: 12,
-            child: Column(
-              children: [
-                _buildBankRow('Account Name:', 'Sabari Hostels Pvt Ltd'),
-                _buildBankRow('Virtual A/C Number:', 'NEST204A9840', isCopy: true),
-                _buildBankRow('IFSC Code:', 'HDFC0001234', isCopy: true),
-                _buildBankRow('Bank & Branch:', 'HDFC Bank, Anna Nagar'),
-              ],
-            ),
-          )
-      ],
-    );
-  }
-
-  Widget _buildBankRow(String label, String val, {bool isCopy = false}) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Text(label, style: TextStyle(color: ThemeColors.ink500, fontSize: 13)),
-          Row(
-            children: [
-              Text(val, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: ThemeColors.ink900)),
-              if (isCopy) ...[
-                SizedBox(width: 8),
-                BouncingButton(
-                  onTap: () => _showToast('Copied to clipboard'),
-                  child: Icon(Icons.content_copy, size: 16, color: ThemeColors.brand700),
-                )
-              ]
-            ],
-          )
-        ],
-      ),
-    );
-  }
-
-  Widget _buildPaymentHistoryButton() {
-    return BouncingButton(
-      onTap: () {
-        Navigator.push(
+    switch (result) {
+      case UpiLaunchResult.launched:
+        showPaymentSnack(
           context,
-          MaterialPageRoute(builder: (context) => const PaymentHistoryScreen()),
+          'Finish the payment in your UPI app. Your receipt will appear here '
+          'once the hostel confirms it.',
+        );
+      case UpiLaunchResult.appNotFound:
+        showPaymentSnack(context, 'No UPI app found — scan the QR instead.');
+        _openPaymentSheet(data, showQr: true);
+      case UpiLaunchResult.unsupportedPlatform:
+        _openPaymentSheet(data, showQr: true);
+    }
+  }
+
+  void _shareWithParent(PaymentsSnapshot data) {
+    final now = TimeService.now();
+    final profile = data.profile;
+    final who =
+        '${profile.name} (Room ${profile.roomNo ?? '-'}) at ${HostelPaymentConfig.hostelName}';
+    final text = data.hasDues
+        ? 'Hi, hostel dues of ${Money.format(data.totalDue)} for '
+              '${data.billingLabel(now)} for $who can be paid via UPI to '
+              '${HostelPaymentConfig.upiId} (${HostelPaymentConfig.payeeName}).'
+        : 'Hi, all hostel dues for $who are cleared as of '
+              '${PaymentDates.full.format(now)}.';
+    copyWithFeedback(context, text, 'Payment note');
+  }
+
+  void _openReceipt(RentInvoice invoice, ResidentProfile profile) {
+    HapticFeedback.lightImpact();
+    ReceiptDialog.show(context, invoice: invoice, profile: profile);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Build
+  // ---------------------------------------------------------------------------
+
+  @override
+  Widget build(BuildContext context) {
+    // Rebuild the palette only when the theme actually changes. Previously
+    // this screen never listened to theme changes, so a `const` instance in
+    // the dashboard's IndexedStack could keep stale colours.
+    return ListenableBuilder(
+      listenable: _themeChanges,
+      builder: (context, _) {
+        final palette = PaymentsPalette.resolve();
+        return PaymentsTheme(
+          palette: palette,
+          child: Scaffold(
+            backgroundColor: palette.surface,
+            body: SafeArea(
+              child: ListenableBuilder(
+                listenable: _controller,
+                builder: (context, _) => _buildBody(context),
+              ),
+            ),
+          ),
         );
       },
-      child: FrostedGlassCard(
-        padding: const EdgeInsets.all(16),
-        borderRadius: 16,
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Row(
-              children: [
-                Icon(Icons.history, color: ThemeColors.brand700, size: 24),
-                const SizedBox(width: 12),
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('Payment History', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: ThemeColors.ink900)),
-                    const SizedBox(height: 2),
-                    Text('View all past receipts', style: TextStyle(color: ThemeColors.ink500, fontSize: 12)),
-                  ],
+    );
+  }
+
+  Widget _buildBody(BuildContext context) {
+    final p = PaymentsTheme.of(context);
+    final data = _controller.data;
+    final error = _controller.error;
+    final now = TimeService.now();
+
+    return Column(
+      children: [
+        PaymentsSegmentedControl(
+          selectedIndex: _selectedTab,
+          snapshot: data,
+          onChanged: (index) => setState(() => _selectedTab = index),
+        ),
+        if (data != null && error != null)
+          _StaleDataBanner(onRetry: _controller.refresh),
+        Expanded(
+          child: data == null
+              ? (error == null
+                    ? Center(child: CircularProgressIndicator(color: p.brand))
+                    : _LoadErrorView(onRetry: _controller.refresh))
+              : RefreshIndicator(
+                  onRefresh: _controller.refresh,
+                  color: p.brand,
+                  backgroundColor: p.surface0,
+                  child: KeyedSubtree(
+                    key: ValueKey(_selectedTab),
+                    child: TweenAnimationBuilder<double>(
+                      tween: Tween<double>(begin: 0.0, end: 1.0),
+                      duration: const Duration(milliseconds: 350),
+                      curve: Curves.easeOutCubic,
+                      builder: (context, progress, child) {
+                        return Transform.translate(
+                          offset: Offset(0, 18 * (1.0 - progress)),
+                          child: Opacity(
+                            opacity: progress.clamp(0.0, 1.0),
+                            child: child,
+                          ),
+                        );
+                      },
+                      child: _selectedTab == 0
+                          ? _DuesTab(
+                              key: const ValueKey('dues'),
+                              snapshot: data,
+                              now: now,
+                              onPay: () => _openPaymentSheet(data),
+                              onPayWith: (app) => _payWith(app, data),
+                              onShare: () => _shareWithParent(data),
+                              onOpenReceipt: (inv) => _openReceipt(inv, data.profile),
+                            )
+                          : HistoryTab(
+                              key: const ValueKey('history'),
+                              snapshot: data,
+                              now: now,
+                              onOpenReceipt: (inv) => _openReceipt(inv, data.profile),
+                            ),
+                    ),
+                  ),
                 ),
-              ],
+        ),
+      ],
+    );
+  }
+}
+
+/// Tab 0 — Dues & Pay. A plain `ListView` gives each card its own
+/// RepaintBoundary, so scrolling recomposites instead of repainting.
+class _DuesTab extends StatelessWidget {
+  const _DuesTab({
+    super.key,
+    required this.snapshot,
+    required this.now,
+    required this.onPay,
+    required this.onPayWith,
+    required this.onShare,
+    required this.onOpenReceipt,
+  });
+
+  final PaymentsSnapshot snapshot;
+  final DateTime now;
+  final VoidCallback onPay;
+  final ValueChanged<UpiApp> onPayWith;
+  final VoidCallback onShare;
+  final ValueChanged<RentInvoice> onOpenReceipt;
+
+  @override
+  Widget build(BuildContext context) {
+    final primary = snapshot.primaryInvoice;
+
+    return ListView(
+      key: const PageStorageKey('payments-dues'),
+      physics: const AlwaysScrollableScrollPhysics(
+        parent: BouncingScrollPhysics(),
+      ),
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 100),
+      children: [
+        HeroStatementCard(
+          snapshot: snapshot,
+          now: now,
+          onPay: onPay,
+          onShare: onShare,
+          onViewInvoice: primary == null ? null : () => onOpenReceipt(primary),
+        ),
+        const SizedBox(height: 16),
+        SecurityDepositCard(profile: snapshot.profile),
+        const SizedBox(height: 16),
+        UPISection(enabled: snapshot.hasDues, onPay: onPayWith),
+        const SizedBox(height: 16),
+        const AutopayCard(),
+        const SizedBox(height: 16),
+        BankTransferCard(profile: snapshot.profile),
+      ],
+    );
+  }
+}
+
+
+class _StaleDataBanner extends StatelessWidget {
+  const _StaleDataBanner({required this.onRetry});
+
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = PaymentsTheme.of(context);
+    return Material(
+      color: p.isDark ? const Color(0xFF332A1C) : const Color(0xFFFEF7E8),
+      child: InkWell(
+        onTap: onRetry,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          child: Row(
+            children: [
+              Icon(Icons.cloud_off_rounded, size: 16, color: p.warning),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  "Couldn't sync — showing last loaded balance.",
+                  style: TextStyle(fontSize: 12, color: p.ink700),
+                ),
+              ),
+              Text(
+                'Retry',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.bold,
+                  color: p.brand,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Shown when the first load fails. The old screen swallowed the error and
+/// rendered "₹0 · All Cleared · Account in Good Standing" instead.
+class _LoadErrorView extends StatelessWidget {
+  const _LoadErrorView({required this.onRetry});
+
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = PaymentsTheme.of(context);
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.cloud_off_rounded, size: 48, color: p.ink300),
+            const SizedBox(height: 12),
+            Text(
+              "Couldn't load your payments",
+              style: TextStyle(
+                fontWeight: FontWeight.bold,
+                fontSize: 15,
+                color: p.ink900,
+              ),
             ),
-            Icon(Icons.chevron_right, color: ThemeColors.ink500),
+            const SizedBox(height: 4),
+            Text(
+              'Check your connection and try again. Your balance has not changed.',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 12, color: p.ink500),
+            ),
+            const SizedBox(height: 16),
+            FilledButton.icon(
+              onPressed: onRetry,
+              icon: const Icon(Icons.refresh_rounded, size: 18),
+              label: const Text('Retry'),
+              style: FilledButton.styleFrom(backgroundColor: p.brand),
+            ),
           ],
         ),
       ),

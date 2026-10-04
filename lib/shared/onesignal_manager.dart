@@ -8,13 +8,15 @@ class OneSignalManager {
   OneSignalManager._internal();
 
   bool _isInitialized = false;
+  String? _currentExternalId;
+  bool _loggedOut = false;
 
   Future<void> initialize(String appId) async {
     if (kIsWeb) return; // OneSignal does not support Flutter Web
     if (_isInitialized) return;
     
-    // Debug logging
-    OneSignal.Debug.setLogLevel(OSLogLevel.verbose);
+    // Verbose native logging is expensive; only enable it in debug builds.
+    OneSignal.Debug.setLogLevel(kDebugMode ? OSLogLevel.verbose : OSLogLevel.none);
 
     // Initialize OneSignal
     OneSignal.initialize(appId);
@@ -32,12 +34,18 @@ class OneSignalManager {
   }
 
   void login(String userId) {
-    if (kIsWeb) return;
+    if (kIsWeb || !_isInitialized) return;
+    if (_currentExternalId == userId) return;
+    _currentExternalId = userId;
+    _loggedOut = false;
     OneSignal.login(userId);
   }
 
   void logout() {
-    if (kIsWeb) return;
+    if (kIsWeb || !_isInitialized) return;
+    if (_loggedOut) return;
+    _loggedOut = true;
+    _currentExternalId = null;
     OneSignal.logout();
   }
 

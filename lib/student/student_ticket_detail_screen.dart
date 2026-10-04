@@ -15,16 +15,47 @@ class _StudentTicketDetailScreenState extends State<StudentTicketDetailScreen> {
   final _supabase = Supabase.instance.client;
   bool _isLoading = true;
   Map<String, dynamic>? _ticket;
+  RealtimeChannel? _ticketChannel;
 
   @override
   void initState() {
     super.initState();
     _fetchTicketDetails();
+    _setupRealtime();
+  }
+
+  void _setupRealtime() {
+    _ticketChannel = _supabase
+        .channel('student_ticket_detail_${widget.ticketId}')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'tickets',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'id',
+            value: widget.ticketId,
+          ),
+          callback: (payload) {
+            _fetchTicketDetails();
+          },
+        )
+        .subscribe();
+  }
+
+  @override
+  void dispose() {
+    if (_ticketChannel != null) {
+      _supabase.removeChannel(_ticketChannel!);
+    }
+    super.dispose();
   }
 
   Future<void> _fetchTicketDetails() async {
     if (!mounted) return;
-    setState(() => _isLoading = true);
+    if (_ticket == null) {
+      setState(() => _isLoading = true);
+    }
 
     try {
       final ticketRes = await _supabase
@@ -32,7 +63,6 @@ class _StudentTicketDetailScreenState extends State<StudentTicketDetailScreen> {
           .select('id, display_id, title, description, status, priority, location, created_at, categories(name)')
           .eq('id', widget.ticketId)
           .maybeSingle();
-
 
       if (mounted) {
         setState(() {
@@ -48,19 +78,22 @@ class _StudentTicketDetailScreenState extends State<StudentTicketDetailScreen> {
     }
   }
 
-
-
   Future<void> _changeStatus(String newStatus) async {
     try {
-      if (newStatus == 'Resolved' || newStatus == 'Closed') {
+      final s = newStatus.trim().toLowerCase();
+      if (s == 'resolved' || s == 'closed') {
         await _supabase.from('tickets').update({'status': newStatus}).eq('id', widget.ticketId);
-        final user = _supabase.auth.currentUser!;
-        await _supabase.from('ticket_activity').insert({
-          'ticket_id': widget.ticketId,
-          'actor_id': user.id,
-          'action': 'status_changed',
-          'new_value': newStatus,
-        });
+        final user = _supabase.auth.currentUser;
+        if (user != null) {
+          try {
+            await _supabase.from('ticket_activity').insert({
+              'ticket_id': widget.ticketId,
+              'actor_id': user.id,
+              'action': 'status_changed',
+              'new_value': newStatus,
+            });
+          } catch (_) {}
+        }
         if (mounted) {
           Navigator.pop(context);
         }
@@ -69,36 +102,45 @@ class _StudentTicketDetailScreenState extends State<StudentTicketDetailScreen> {
 
       await _supabase.from('tickets').update({'status': newStatus}).eq('id', widget.ticketId);
       
-      final user = _supabase.auth.currentUser!;
-      await _supabase.from('ticket_activity').insert({
-        'ticket_id': widget.ticketId,
-        'actor_id': user.id,
-        'action': 'status_changed',
-        'new_value': newStatus,
-      });
+      final user = _supabase.auth.currentUser;
+      if (user != null) {
+        try {
+          await _supabase.from('ticket_activity').insert({
+            'ticket_id': widget.ticketId,
+            'actor_id': user.id,
+            'action': 'status_changed',
+            'new_value': newStatus,
+          });
+        } catch (_) {}
+      }
       
       await _fetchTicketDetails();
     } catch (e) {
       debugPrint('Error changing status: $e');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to update ticket: $e')),
+        );
+      }
     }
   }
 
   Color _getStatusColor(String status) {
-    switch (status) {
-      case 'Open': return ThemeColors.ink500;
-      case 'Assigned':
-      case 'In Progress': return ThemeColors.statusInfo;
-      case 'Resolved':
-      case 'Closed': return ThemeColors.brand700;
-      case 'Rejected': return ThemeColors.statusDanger;
-      case 'On Hold': return ThemeColors.statusWarning;
+    switch (status.trim().toLowerCase()) {
+      case 'open': return const Color(0xFFF59E0B);
+      case 'assigned':
+      case 'in progress': return const Color(0xFF0284C7);
+      case 'resolved':
+      case 'closed': return const Color(0xFF10B981);
+      case 'rejected': return ThemeColors.statusDanger;
+      case 'on hold': return ThemeColors.statusWarning;
       default: return ThemeColors.ink500;
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    if (_isLoading) {
+    if (_isLoading && _ticket == null) {
       return Scaffold(
         backgroundColor: ThemeColors.surface,
         appBar: AppBar(backgroundColor: ThemeColors.surface, elevation: 0),
@@ -114,10 +156,20 @@ class _StudentTicketDetailScreenState extends State<StudentTicketDetailScreen> {
       );
     }
 
-    final status = _ticket!['status'] as String;
-    final displayId = _ticket!['display_id'] ?? 'TKT-0000';
-    final priority = _ticket!['priority'] as String;
-    final catName = _ticket!['categories'] != null ? _ticket!['categories']['name'] : 'Other';
+    final status = (_ticket!['status'] ?? 'Open').toString();
+    final rawDisplayId = _ticket!['display_id']?.toString().trim();
+    final displayId = (rawDisplayId != null && rawDisplayId.isNotEmpty)
+        ? rawDisplayId
+        : (_ticket!['id'] != null
+            ? 'TKT-${_ticket!['id'].toString().substring(0, 6).toUpperCase()}'
+            : 'TKT-0000');
+    final priority = (_ticket!['priority'] ?? 'Medium').toString();
+    final s = status.trim().toLowerCase();
+    final p = priority.trim().toLowerCase();
+    final catName = _ticket!['categories'] != null ? (_ticket!['categories']['name'] ?? 'Other').toString() : 'Other';
+    final title = _ticket!['title']?.toString() ?? 'Maintenance Request';
+    final location = _ticket!['location']?.toString() ?? 'Hostel';
+    final description = _ticket!['description']?.toString() ?? 'No additional description provided.';
 
     return Scaffold(
       backgroundColor: ThemeColors.surface,
@@ -141,19 +193,19 @@ class _StudentTicketDetailScreenState extends State<StudentTicketDetailScreen> {
                     children: [
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                        decoration: BoxDecoration(color: _getStatusColor(status).withValues(alpha: 0.1), borderRadius: BorderRadius.circular(8)),
+                        decoration: BoxDecoration(color: _getStatusColor(status).withValues(alpha: 0.12), borderRadius: BorderRadius.circular(8)),
                         child: Text(status, style: TextStyle(color: _getStatusColor(status), fontWeight: FontWeight.bold)),
                       ),
-                      if (priority == 'Urgent' || priority == 'High')
+                      if (p == 'urgent' || p == 'high')
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                          decoration: BoxDecoration(color: ThemeColors.statusDanger.withValues(alpha: 0.1), borderRadius: BorderRadius.circular(8)),
+                          decoration: BoxDecoration(color: ThemeColors.statusDanger.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(8)),
                           child: Text(priority, style: TextStyle(color: ThemeColors.statusDanger, fontWeight: FontWeight.bold)),
                         )
                     ],
                   ),
                   const SizedBox(height: 16),
-                  Text(_ticket!['title'], style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: ThemeColors.ink900)),
+                  Text(title, style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: ThemeColors.ink900)),
                   const SizedBox(height: 16),
                   
                   // Details block
@@ -168,7 +220,7 @@ class _StudentTicketDetailScreenState extends State<StudentTicketDetailScreen> {
                       children: [
                         _buildDetailRow(Icons.category, 'Category', catName),
                         const Divider(height: 24),
-                        _buildDetailRow(Icons.location_on, 'Location', _ticket!['location']),
+                        _buildDetailRow(Icons.location_on, 'Location', location),
                       ],
                     ),
                   ),
@@ -185,12 +237,12 @@ class _StudentTicketDetailScreenState extends State<StudentTicketDetailScreen> {
                       borderRadius: BorderRadius.circular(16),
                       border: Border.all(color: ThemeColors.borderCard),
                     ),
-                    child: Text(_ticket!['description'], style: TextStyle(color: ThemeColors.ink700, height: 1.5)),
+                    child: Text(description, style: TextStyle(color: ThemeColors.ink700, height: 1.5)),
                   ),
                   const SizedBox(height: 32),
 
                   // Actions
-                  if (status == 'Open') ...[
+                  if (s == 'open') ...[
                     Center(
                       child: TextButton(
                         onPressed: () => _changeStatus('Closed'),

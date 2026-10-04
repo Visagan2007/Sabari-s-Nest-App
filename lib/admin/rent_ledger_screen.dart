@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:intl/intl.dart';
 import '../main.dart'; // AppColors
+import '../shared/admin_actions_bus.dart';
 import '../shared/time_service.dart';
 import '../shared/bouncing_button.dart';
 
@@ -29,7 +30,7 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
   
   Future<void> _fetchData() async {
     if (!mounted) return;
-    setState(() => _isLoading = true);
+    if (_residents.isEmpty) setState(() => _isLoading = true);
     try {
       // OPTIMIZATION: Run independent queries concurrently (was sequential ~2x latency)
       final results = await Future.wait([
@@ -53,7 +54,7 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
           
           _currentMonthInvoices.clear();
           for (var invoice in (invoicesRes as List)) {
-            _currentMonthInvoices[invoice['resident_id']] = invoice as Map<String, dynamic>;
+            _currentMonthInvoices[invoice['resident_id'].toString()] = invoice as Map<String, dynamic>;
           }
         });
       }
@@ -66,48 +67,9 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
     }
   }
 
-  /// Broadcasts a rent update event to all listening clients.
-  /// Uses the shared 'admin_actions' channel so student listeners actually receive it.
-  /// One-shot: subscribes, broadcasts, then immediately removes to avoid leaks.
-  /// Includes timeout + error cleanup so the channel never lingers on failure.
+  /// Broadcasts a rent update event to all listening clients via the shared bus.
   Future<void> _broadcastRentUpdate() async {
-    // Use the shared channel name 'admin_actions' – must match
-    // StudentDashboard's _adminChannel subscription.
-    final channel = _supabase.channel('admin_actions');
-    bool cleaned = false;
-    Future<void> cleanup() async {
-      if (cleaned) return;
-      cleaned = true;
-      try {
-        await _supabase.removeChannel(channel);
-      } catch (_) {}
-    }
-
-    // Safety timeout: if subscribe never succeeds, remove channel after 4s.
-    Future.delayed(const Duration(seconds: 4), cleanup);
-
-    channel.subscribe((status, error) async {
-      if (error != null) {
-        debugPrint('Broadcast subscribe error: $error');
-        await cleanup();
-        return;
-      }
-      if (status == RealtimeSubscribeStatus.subscribed) {
-        try {
-          await channel.sendBroadcastMessage(
-            event: 'rent_updated',
-            payload: {'user_id': '*'},
-          );
-        } catch (e) {
-          debugPrint('Broadcast send failed: $e');
-        }
-        await cleanup();
-      } else if (status == RealtimeSubscribeStatus.channelError ||
-          status == RealtimeSubscribeStatus.timedOut ||
-          status == RealtimeSubscribeStatus.closed) {
-        await cleanup();
-      }
-    });
+    await AdminActionsBus.instance.broadcast('rent_updated', {'user_id': '*'});
   }
 
   Future<void> _markAsPaid(String recordId, String name) async {
@@ -210,7 +172,7 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
           }
         } catch (e) {
           if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e')));
-          setState(() => _isLoading = false);
+          if (mounted) setState(() => _isLoading = false);
         }
       }
     }
@@ -343,7 +305,7 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
         if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Generated ${inserts.length} invoices!')));
       } catch (e) {
         if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e')));
-        setState(() => _isLoading = false);
+        if (mounted) setState(() => _isLoading = false);
       }
     }
   }
@@ -460,15 +422,17 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
   }
   
   Widget _buildResidentRow(Map<String, dynamic> resident) {
-    final residentId = resident['id'];
-    final name = resident['name'] ?? 'Unknown';
-    final avatarUrl = resident['avatar_url'];
-    final bedNo = resident['bed_no'] ?? 'N/A';
+    final residentId = resident['id'].toString();
+    final name = resident['name']?.toString() ?? 'Unknown';
+    final avatarUrl = resident['avatar_url']?.toString();
+    final bedNo = resident['bed_no']?.toString() ?? 'N/A';
+    final deposit = (resident['security_deposit'] as num?)?.toInt() ?? 10000;
+    final depositPaid = resident['deposit_paid'] == true;
     
     final invoice = _currentMonthInvoices[residentId];
     final bool hasInvoice = invoice != null;
     final bool isPaid = hasInvoice && invoice['status'] == 'paid';
-    final int amount = hasInvoice ? invoice['amount_due'] : 0;
+    final int amount = hasInvoice ? ((invoice['amount_due'] as num?)?.toInt() ?? 0) : 0;
     
     return Padding(
       padding: const EdgeInsets.all(16.0),
@@ -480,7 +444,7 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
             radius: 20,
             backgroundImage: avatarUrl != null ? NetworkImage(avatarUrl) : null,
             child: avatarUrl == null 
-              ? Text(name.substring(0, 1).toUpperCase(), style: TextStyle(color: ThemeColors.brand700, fontWeight: FontWeight.bold))
+              ? Text(name.isNotEmpty ? name.substring(0, 1).toUpperCase() : '?', style: TextStyle(color: ThemeColors.brand700, fontWeight: FontWeight.bold))
               : null,
           ),
           const SizedBox(width: 12),
@@ -496,8 +460,8 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
                     SizedBox(width: 8),
                     Container(
                       padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                      decoration: BoxDecoration(color: (resident['deposit_paid'] == true) ? ThemeColors.mint100 : ThemeColors.pink100, borderRadius: BorderRadius.circular(4)),
-                      child: Text('Dep: ₹${resident['security_deposit'] ?? 10000} ${(resident['deposit_paid'] == true) ? '(Paid)' : '(Unpaid)'}', style: TextStyle(color: (resident['deposit_paid'] == true) ? ThemeColors.brand700 : ThemeColors.statusDanger, fontSize: 10, fontWeight: FontWeight.bold)),
+                      decoration: BoxDecoration(color: depositPaid ? ThemeColors.mint100 : ThemeColors.pink100, borderRadius: BorderRadius.circular(4)),
+                      child: Text('Dep: ₹$deposit ${depositPaid ? '(Paid)' : '(Unpaid)'}', style: TextStyle(color: depositPaid ? ThemeColors.brand700 : ThemeColors.statusDanger, fontSize: 10, fontWeight: FontWeight.bold)),
                     ),
                   ],
                 ),
@@ -527,7 +491,7 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
                     Text('₹$amount', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: ThemeColors.ink900)),
                     const SizedBox(width: 4),
                     InkWell(
-                      onTap: () => _editFinances(residentId, name, invoice['id'], amount, resident['security_deposit'] ?? 10000, resident['deposit_paid'] ?? false),
+                      onTap: () => _editFinances(residentId, name, invoice['id'].toString(), amount, deposit, depositPaid),
                       borderRadius: BorderRadius.circular(12),
                       child: Padding(
                         padding: EdgeInsets.all(4.0),
@@ -545,7 +509,7 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
                   )
                 else
                   InkWell(
-                    onTap: () => _markAsPaid(invoice['id'], name),
+                    onTap: () => _markAsPaid(invoice['id'].toString(), name),
                     borderRadius: BorderRadius.circular(4),
                     child: Container(
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),

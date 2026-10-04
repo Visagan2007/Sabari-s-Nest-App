@@ -1,0 +1,987 @@
+import 'dart:async';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:intl/intl.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import '../main.dart';
+import '../shared/admin_actions_bus.dart';
+import '../shared/bouncing_button.dart';
+import '../shared/frosted_glass_card.dart';
+import '../shared/time_service.dart';
+import '../features/mess_menu_card.dart';
+
+class StudentHomeScreen extends StatefulWidget {
+  final Function(int targetTab) onNavigateTab;
+  final VoidCallback? onProfileRefresh;
+
+  const StudentHomeScreen({
+    super.key,
+    required this.onNavigateTab,
+    this.onProfileRefresh,
+  });
+
+  @override
+  State<StudentHomeScreen> createState() => _StudentHomeScreenState();
+}
+
+typedef StudentHomeTab = StudentHomeScreen;
+
+class _StudentHomeScreenState extends State<StudentHomeScreen> {
+  final _supabase = Supabase.instance.client;
+
+  String _firstName = 'Student';
+  String? _roomNo;
+  String? _bedNo;
+
+  // Rent state
+  int? _amountDue;
+  String? _rentMonth;
+  String? _dueDateStr;
+  String? _rentStatus;
+
+  // Mess opt-ins for today
+  bool _breakfastAttending = false;
+  bool _lunchAttending = false;
+  bool _dinnerAttending = false;
+
+  bool _isLoading = true;
+
+  StreamSubscription<AdminAction>? _adminSub;
+  RealtimeChannel? _messChannel;
+
+  @override
+  void initState() {
+    super.initState();
+    _fetchHomeData();
+    _setupRealtime();
+  }
+
+  @override
+  void dispose() {
+    _adminSub?.cancel();
+    if (_messChannel != null) _supabase.removeChannel(_messChannel!);
+    super.dispose();
+  }
+
+  void _setupRealtime() {
+    final user = _supabase.auth.currentUser;
+    if (user == null) return;
+
+    _adminSub = AdminActionsBus.instance
+        .on('rent_updated')
+        .where((action) => action.targets(user.id))
+        .listen((_) {
+          if (mounted) _fetchRentData();
+        });
+
+    _messChannel = _supabase
+        .channel('student_home:mess')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'mess_opt_ins',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'resident_id',
+            value: user.id,
+          ),
+          callback: (_) => _fetchMessData(),
+        )
+        .subscribe();
+  }
+
+  Future<void> _fetchHomeData() async {
+    final user = _supabase.auth.currentUser;
+    if (user == null) {
+      if (mounted) setState(() => _isLoading = false);
+      return;
+    }
+
+    try {
+      final todayStr = DateFormat('yyyy-MM-dd').format(TimeService.now());
+
+      // Concurrent fetch: profile + rent + mess opt-ins
+      final results = await Future.wait([
+        _supabase
+            .from('profiles')
+            .select('name, room_no, bed_no')
+            .eq('id', user.id)
+            .maybeSingle(),
+        _supabase
+            .from('rent_ledger')
+            .select('status, amount_due, amount_paid, month_year, due_date, created_at')
+            .eq('resident_id', user.id)
+            .order('created_at', ascending: false),
+        _supabase
+            .from('mess_opt_ins')
+            .select('meal_type')
+            .eq('resident_id', user.id)
+            .eq('opt_in_date', todayStr),
+      ]);
+
+      if (!mounted) return;
+
+      final profileRes = results[0] as Map<String, dynamic>?;
+      final rentRes = results[1] as List;
+      final messRes = results[2] as List;
+
+      if (profileRes != null) {
+        if (profileRes['name'] != null) {
+          final fullName = profileRes['name'] as String;
+          _firstName = fullName.split(' ')[0];
+        }
+        _roomNo = profileRes['room_no']?.toString();
+        if (profileRes['bed_no'] != null) {
+          final raw = profileRes['bed_no'].toString().trim();
+          final upper = raw.toUpperCase();
+          if (upper.length == 1 &&
+              upper.codeUnitAt(0) >= 65 &&
+              upper.codeUnitAt(0) <= 90) {
+            _bedNo = (upper.codeUnitAt(0) - 64).toString();
+          } else {
+            _bedNo = raw;
+          }
+        }
+      }
+
+      _processRent(rentRes);
+      _processMess(messRes);
+
+      setState(() => _isLoading = false);
+    } catch (e) {
+      debugPrint('Error fetching minimal home data: $e');
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  void _processRent(List rentRes) {
+    if (rentRes.isEmpty) {
+      _amountDue = null;
+      _rentMonth = null;
+      _dueDateStr = null;
+      _rentStatus = 'paid';
+      return;
+    }
+
+    int totalDue = 0;
+    Map<String, dynamic>? latestUnpaid;
+
+    for (var inv in rentRes) {
+      final status = (inv['status'] as String? ?? '').toLowerCase();
+      if (status != 'paid') {
+        final due = (inv['amount_due'] as num?)?.toInt() ?? 0;
+        final paid = (inv['amount_paid'] as num?)?.toInt() ?? 0;
+        totalDue += (due - paid);
+        latestUnpaid ??= inv as Map<String, dynamic>;
+      }
+    }
+
+    final displayInv = latestUnpaid ?? (rentRes.first as Map<String, dynamic>);
+    _amountDue = totalDue > 0 ? totalDue : ((displayInv['amount_due'] as num?)?.toInt() ?? 0);
+    _rentMonth = displayInv['month_year'] as String? ?? 'Monthly';
+    _rentStatus = totalDue > 0 ? 'pending' : 'paid';
+    _dueDateStr = null;
+
+    if (displayInv['due_date'] != null) {
+      final due = DateTime.tryParse(displayInv['due_date'].toString());
+      if (due != null) {
+        final now = TimeService.now();
+        final dueDay = DateTime(due.year, due.month, due.day);
+        final today = DateTime(now.year, now.month, now.day);
+        final diff = dueDay.difference(today).inDays;
+        if (diff < 0) {
+          _dueDateStr = 'Overdue by ${-diff} ${-diff == 1 ? 'day' : 'days'}';
+        } else if (diff == 0) {
+          _dueDateStr = 'Due today';
+        } else if (diff == 1) {
+          _dueDateStr = 'Due tomorrow';
+        } else {
+          _dueDateStr = 'Due in $diff days';
+        }
+      }
+    }
+  }
+
+  void _processMess(List messRes) {
+    bool bOpt = false;
+    bool lOpt = false;
+    bool dOpt = false;
+
+    for (var row in messRes) {
+      final type = (row['meal_type'] as String? ?? '').toLowerCase();
+      if (type == 'breakfast') bOpt = true;
+      if (type == 'lunch') lOpt = true;
+      if (type == 'dinner') dOpt = true;
+    }
+
+    _breakfastAttending = bOpt;
+    _lunchAttending = lOpt;
+    _dinnerAttending = dOpt;
+  }
+
+  Future<void> _fetchRentData() async {
+    final user = _supabase.auth.currentUser;
+    if (user == null || !mounted) return;
+    try {
+      final rentRes = await _supabase
+          .from('rent_ledger')
+          .select('status, amount_due, amount_paid, month_year, due_date, created_at')
+          .eq('resident_id', user.id)
+          .order('created_at', ascending: false);
+      if (mounted) setState(() => _processRent(rentRes));
+    } catch (_) {}
+  }
+
+  Future<void> _fetchMessData() async {
+    final user = _supabase.auth.currentUser;
+    if (user == null || !mounted) return;
+    try {
+      final todayStr = DateFormat('yyyy-MM-dd').format(TimeService.now());
+      final messRes = await _supabase
+          .from('mess_opt_ins')
+          .select('meal_type')
+          .eq('resident_id', user.id)
+          .eq('opt_in_date', todayStr);
+      if (mounted) setState(() => _processMess(messRes));
+    } catch (_) {}
+  }
+
+  void _showWardenEmergencySheet(BuildContext context) {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (ctx) {
+        final isDark = ThemeColors.isDark;
+        return Container(
+          decoration: BoxDecoration(
+            color: ThemeColors.surface0,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.2),
+                blurRadius: 20,
+                offset: const Offset(0, -4),
+              )
+            ],
+          ),
+          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
+          child: SafeArea(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 40,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: ThemeColors.ink300.withValues(alpha: 0.5),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 18),
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: ThemeColors.statusDanger.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: Icon(Icons.support_agent_rounded, color: ThemeColors.statusDanger, size: 24),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            "Campus Support & SOS",
+                            style: TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.bold,
+                              color: ThemeColors.ink900,
+                            ),
+                          ),
+                          Text(
+                            "Sabari's Nest Warden & Security Desk",
+                            style: TextStyle(fontSize: 12, color: ThemeColors.ink500),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 20),
+                _buildEmergencyContactTile(
+                  icon: Icons.person_pin_circle_rounded,
+                  title: 'Resident Warden Office',
+                  subtitle: 'Leave approvals & emergencies',
+                  phone: '+91 94422 10002',
+                  isDark: isDark,
+                ),
+                const SizedBox(height: 10),
+                _buildEmergencyContactTile(
+                  icon: Icons.shield_rounded,
+                  title: 'Hostel Gate 1 Security',
+                  subtitle: 'Biometric verification & late entries',
+                  phone: '+91 94422 10001',
+                  isDark: isDark,
+                ),
+                const SizedBox(height: 16),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: isDark ? const Color(0xFF2E2416) : const Color(0xFFFEF3C7),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: const Color(0xFFF59E0B).withValues(alpha: 0.3),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.access_time_filled_rounded, color: Color(0xFFD97706), size: 16),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Gate curfew is 8:30 PM. Transit delay? Call warden desk immediately.',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: isDark ? const Color(0xFFFCD34D) : const Color(0xFF92400E),
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildEmergencyContactTile({
+    required IconData icon,
+    required String title,
+    required String subtitle,
+    required String phone,
+    required bool isDark,
+  }) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF1E2822) : ThemeColors.surface100,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: isDark ? Colors.white.withValues(alpha: 0.08) : ThemeColors.borderCard,
+        ),
+      ),
+      child: Row(
+        children: [
+          Container(
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: ThemeColors.brand700.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Icon(icon, color: ThemeColors.brand700, size: 20),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.bold, color: ThemeColors.ink900),
+                ),
+                Text(subtitle, style: TextStyle(fontSize: 11, color: ThemeColors.ink500)),
+              ],
+            ),
+          ),
+          BouncingButton(
+            onTap: () async {
+              final uri = Uri.parse('tel:${phone.replaceAll(' ', '')}');
+              try {
+                if (await canLaunchUrl(uri)) {
+                  await launchUrl(uri);
+                } else {
+                  await Clipboard.setData(ClipboardData(text: phone));
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text('Phone number copied: $phone')),
+                    );
+                  }
+                }
+              } catch (_) {
+                await Clipboard.setData(ClipboardData(text: phone));
+              }
+            },
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: ThemeColors.brand700,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.call, size: 13, color: Colors.white),
+                  SizedBox(width: 4),
+                  Text('Call', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12)),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_isLoading) {
+      return _buildMinimalSkeleton();
+    }
+
+    final now = TimeService.now();
+    final hour = now.hour;
+    String greeting;
+    if (hour < 12) {
+      greeting = 'Good morning';
+    } else if (hour < 17) {
+      greeting = 'Good afternoon';
+    } else {
+      greeting = 'Good evening';
+    }
+
+    // Curfew calculation (IST wall clock on both sides — see TimeService.now)
+    final curfewTarget = TimeService.istWallClock(now.year, now.month, now.day, 20, 30);
+    final isCurfewPassed = now.isAfter(curfewTarget);
+    final curfewDiff = curfewTarget.difference(now);
+
+    String curfewText;
+    Color curfewBg;
+    Color curfewColor;
+    IconData curfewIcon;
+
+    if (!isCurfewPassed) {
+      if (curfewDiff.inHours < 2) {
+        final m = curfewDiff.inMinutes;
+        curfewText = m >= 60 ? 'Curfew in 1h ${m % 60}m' : 'Curfew in ${m}m';
+        curfewBg = ThemeColors.warningBg;
+        curfewColor = ThemeColors.statusWarning;
+        curfewIcon = Icons.warning_amber_rounded;
+      } else {
+        curfewText = 'Curfew: 8:30 PM';
+        curfewBg = ThemeColors.surfaceContainer;
+        curfewColor = ThemeColors.ink700;
+        curfewIcon = Icons.nightlight_round;
+      }
+    } else {
+      curfewText = 'Curfew Active (8:30 PM)';
+      curfewBg = ThemeColors.pink100;
+      curfewColor = ThemeColors.statusDanger;
+      curfewIcon = Icons.lock_clock;
+    }
+
+    return RefreshIndicator(
+      color: ThemeColors.brand700,
+      backgroundColor: ThemeColors.surface0,
+      onRefresh: () async {
+        await _fetchHomeData();
+        widget.onProfileRefresh?.call();
+      },
+      child: SingleChildScrollView(
+        physics: const AlwaysScrollableScrollPhysics(
+          parent: BouncingScrollPhysics(),
+        ),
+        padding: const EdgeInsets.only(
+          left: 20.0,
+          right: 20.0,
+          top: 18.0,
+          bottom: 120.0,
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // 1. Serene Greeting Header
+            Text(
+              '$greeting, $_firstName 🌿',
+              style: TextStyle(
+                fontSize: 22,
+                fontWeight: FontWeight.bold,
+                color: ThemeColors.ink900,
+                letterSpacing: -0.5,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              _roomNo != null && _bedNo != null
+                  ? 'Room $_roomNo • Bed $_bedNo'
+                  : 'Room not assigned yet',
+              style: TextStyle(fontSize: 13, color: ThemeColors.ink500),
+            ),
+            const SizedBox(height: 16),
+
+            // 2. Micro Status Badges (Wrap to prevent overflow on any screen size)
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                _buildMicroBadge(
+                  'Resident Active',
+                  ThemeColors.mint100,
+                  ThemeColors.brand700,
+                  Icons.check_circle_rounded,
+                  ThemeColors.brand700,
+                ),
+                _buildMicroBadge(
+                  curfewText,
+                  curfewBg,
+                  curfewColor,
+                  curfewIcon,
+                  curfewColor,
+                ),
+              ],
+            ),
+            const SizedBox(height: 24),
+
+            // 3. Hero Rent Card
+            _buildRentCard(),
+            const SizedBox(height: 20),
+
+            // 4. Dining & Mess Meal Plan Card
+            _buildMessCard(),
+            const SizedBox(height: 24),
+
+            // 5. Discreet Campus Support / Warden Helpdesk Action
+            BouncingButton(
+              onTap: () => _showWardenEmergencySheet(context),
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 16),
+                decoration: BoxDecoration(
+                  color: ThemeColors.surface50,
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: ThemeColors.borderCard),
+                ),
+                child: Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(7),
+                      decoration: BoxDecoration(
+                        color: ThemeColors.brand700.withValues(alpha: 0.1),
+                        shape: BoxShape.circle,
+                      ),
+                      child: Icon(Icons.shield_outlined, color: ThemeColors.brand700, size: 17),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            "Campus Support Desk",
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: ThemeColors.ink900,
+                            ),
+                          ),
+                          Text(
+                            "Warden & Security Gate assistance",
+                            style: TextStyle(fontSize: 11, color: ThemeColors.ink500),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Icon(Icons.chevron_right_rounded, size: 18, color: ThemeColors.ink500),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMicroBadge(
+    String text,
+    Color bgColor,
+    Color textColor,
+    IconData icon,
+    Color iconColor,
+  ) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      decoration: BoxDecoration(
+        color: bgColor,
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 13, color: iconColor),
+          const SizedBox(width: 6),
+          Text(
+            text,
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.bold,
+              color: textColor,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildRentCard() {
+    final isDark = ThemeColors.isDark;
+
+    if (_amountDue == null) {
+      return const SizedBox.shrink();
+    }
+
+    final isPaid = _rentStatus == 'paid';
+
+    return BouncingButton(
+      onTap: () => widget.onNavigateTab(2), // Switch to Payments tab
+      child: FrostedGlassCard(
+        borderRadius: 20,
+        padding: const EdgeInsets.all(20),
+        gradient: LinearGradient(
+          colors: isDark
+              ? [const Color(0xFF19221E), const Color(0xFF19221E)]
+              : (isPaid
+                  ? [const Color(0xFF2C5E53), const Color(0xFF3A786B)]
+                  : [const Color(0xFF3A655B).withValues(alpha: 0.95), const Color(0xFF4C786D).withValues(alpha: 0.95)]),
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        border: Border.all(
+          color: isDark ? const Color(0xFF283630) : Colors.white.withValues(alpha: 0.25),
+          width: 1.0,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: isDark
+                ? Colors.black.withValues(alpha: 0.4)
+                : const Color(0xFF3A655B).withValues(alpha: 0.25),
+            blurRadius: 16,
+            offset: const Offset(0, 6),
+          )
+        ],
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      "SABARI'S NEST DUES",
+                      style: TextStyle(
+                        color: ThemeColors.isDark ? ThemeColors.brand700 : ThemeColors.mint500,
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                        letterSpacing: 1,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      "$_rentMonth Rent",
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ],
+                ),
+                if (!isPaid)
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: ThemeColors.pink100,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Text(
+                      _dueDateStr ?? 'Due Soon',
+                      style: TextStyle(
+                        color: ThemeColors.statusDanger,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 11,
+                      ),
+                    ),
+                  )
+                else
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.18),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: const Text(
+                      'PAID',
+                      style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 11),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 18),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Text(
+                  '₹${isPaid ? 0 : _amountDue}',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 32,
+                    fontWeight: FontWeight.bold,
+                    letterSpacing: -1,
+                  ),
+                ),
+                const Padding(
+                  padding: EdgeInsets.only(bottom: 5.0, left: 4.0),
+                  child: Text('/ month', style: TextStyle(color: Colors.white70, fontSize: 14)),
+                ),
+              ],
+            ),
+            const SizedBox(height: 18),
+            if (!isPaid)
+              Container(
+                width: double.infinity,
+                height: 46,
+                decoration: BoxDecoration(
+                  color: isDark ? ThemeColors.brand700 : Colors.white,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(
+                      Icons.bolt_rounded,
+                      color: isDark ? const Color(0xFF121A18) : ThemeColors.statusWarning,
+                      size: 20,
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      'Pay via UPI / GPay',
+                      style: TextStyle(
+                        color: isDark ? const Color(0xFF121A18) : const Color(0xFF3A655B),
+                        fontWeight: FontWeight.bold,
+                        fontSize: 14.5,
+                      ),
+                    ),
+                  ],
+                ),
+              )
+            else
+              Container(
+                width: double.infinity,
+                height: 44,
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: const Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(Icons.check_circle, color: Colors.white, size: 18),
+                    SizedBox(width: 8),
+                    Text(
+                      'Payment Complete • View Ledger',
+                      style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13.5),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMessCard() {
+    final now = TimeService.now();
+    final hour = now.hour;
+
+    String currentMeal;
+    if (hour < 10) {
+      currentMeal = 'Breakfast';
+    } else if (hour < 15) {
+      currentMeal = 'Lunch';
+    } else if (hour < 18) {
+      currentMeal = 'Evening Snacks';
+    } else if (hour < 22) {
+      currentMeal = 'Dinner';
+    } else {
+      currentMeal = 'Tomorrow\'s Breakfast';
+    }
+
+    return BouncingButton(
+      onTap: () {
+        Navigator.push(
+          context,
+          MaterialPageRoute(builder: (context) => const MessMealPlanScreen()),
+        ).then((_) => _fetchMessData());
+      },
+      child: FrostedGlassCard(
+        borderRadius: 20,
+        padding: const EdgeInsets.all(18),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: ThemeColors.mint100,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Icon(Icons.restaurant_menu, color: ThemeColors.brand700, size: 22),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        "Mess Meal Plan",
+                        style: TextStyle(
+                          fontSize: 15.5,
+                          fontWeight: FontWeight.bold,
+                          color: ThemeColors.ink900,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        "Next meal: $currentMeal • Tap to edit meals",
+                        style: TextStyle(fontSize: 12, color: ThemeColors.ink500),
+                      ),
+                    ],
+                  ),
+                ),
+                Icon(Icons.chevron_right, color: ThemeColors.ink500),
+              ],
+            ),
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                _buildMealChip('Breakfast', _breakfastAttending),
+                const SizedBox(width: 8),
+                _buildMealChip('Lunch', _lunchAttending),
+                const SizedBox(width: 8),
+                _buildMealChip('Dinner', _dinnerAttending),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMealChip(String label, bool isAttending) {
+    final isDark = ThemeColors.isDark;
+    return Expanded(
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 6),
+        decoration: BoxDecoration(
+          color: isAttending
+              ? (isDark ? const Color(0xFF1B3125) : ThemeColors.mint100)
+              : (isDark ? const Color(0xFF1E2421) : ThemeColors.surface100),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: isAttending
+                ? ThemeColors.brand700.withValues(alpha: 0.3)
+                : ThemeColors.borderCard,
+          ),
+        ),
+        child: Column(
+          children: [
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: ThemeColors.ink900,
+              ),
+            ),
+            const SizedBox(height: 3),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(
+                  isAttending ? Icons.check_circle_rounded : Icons.cancel_outlined,
+                  size: 11,
+                  color: isAttending ? ThemeColors.brand700 : ThemeColors.ink500,
+                ),
+                const SizedBox(width: 3),
+                Text(
+                  isAttending ? 'Going' : 'Skip',
+                  style: TextStyle(
+                    fontSize: 9.5,
+                    fontWeight: FontWeight.bold,
+                    color: isAttending ? ThemeColors.brand700 : ThemeColors.ink500,
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMinimalSkeleton() {
+    final isDark = ThemeColors.isDark;
+    final skeletonColor = isDark ? Colors.white.withValues(alpha: 0.06) : Colors.black.withValues(alpha: 0.06);
+
+    return SingleChildScrollView(
+      physics: const NeverScrollableScrollPhysics(),
+      padding: const EdgeInsets.all(20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(height: 24, width: 160, decoration: BoxDecoration(color: skeletonColor, borderRadius: BorderRadius.circular(6))),
+          const SizedBox(height: 8),
+          Container(height: 14, width: 120, decoration: BoxDecoration(color: skeletonColor, borderRadius: BorderRadius.circular(6))),
+          const SizedBox(height: 18),
+          Row(
+            children: [
+              Container(height: 28, width: 110, decoration: BoxDecoration(color: skeletonColor, borderRadius: BorderRadius.circular(20))),
+              const SizedBox(width: 8),
+              Container(height: 28, width: 140, decoration: BoxDecoration(color: skeletonColor, borderRadius: BorderRadius.circular(20))),
+            ],
+          ),
+          const SizedBox(height: 24),
+          Container(
+            height: 160,
+            width: double.infinity,
+            decoration: BoxDecoration(color: skeletonColor, borderRadius: BorderRadius.circular(20)),
+          ),
+          const SizedBox(height: 20),
+          Container(
+            height: 90,
+            width: double.infinity,
+            decoration: BoxDecoration(color: skeletonColor, borderRadius: BorderRadius.circular(20)),
+          ),
+        ],
+      ),
+    );
+  }
+}

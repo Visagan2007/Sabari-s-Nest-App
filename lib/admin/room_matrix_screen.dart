@@ -46,7 +46,7 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
 
   Future<void> _fetchData() async {
     if (!mounted) return;
-    setState(() => _isLoading = true);
+    if (_residents.isEmpty) setState(() => _isLoading = true);
     try {
       final res = await _supabase.from('profiles').select('id, name, avatar_url, phone, room_no, bed_no').neq('role', 'admin').neq('role', 'warden');
       // Bug 3 Fix: Guard against setState after dispose
@@ -55,7 +55,21 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
         _occupantsByBed.clear();
         for (var r in _residents) {
           if (r['room_no'] != null && r['bed_no'] != null) {
-            _occupantsByBed['${r['room_no']}_${r['bed_no']}'] = r;
+            final room = r['room_no'].toString().trim();
+            final bed = r['bed_no'].toString().trim();
+            _occupantsByBed['${room}_$bed'] = r;
+
+            // Backward compatibility: If legacy bed is letter (e.g. 'A'), also map to numeric ('1')
+            final upper = bed.toUpperCase();
+            if (upper.length == 1 && upper.codeUnitAt(0) >= 65 && upper.codeUnitAt(0) <= 90) {
+              final numStr = (upper.codeUnitAt(0) - 64).toString();
+              _occupantsByBed.putIfAbsent('${room}_$numStr', () => r);
+            } else {
+              final clean = bed.replaceAll(RegExp(r'[^0-9]'), '');
+              if (clean.isNotEmpty) {
+                _occupantsByBed.putIfAbsent('${room}_$clean', () => r);
+              }
+            }
           }
         }
     } catch (e) {
@@ -67,7 +81,18 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
 
   // Helper to get occupant of a specific room and bed
   Map<String, dynamic>? _getOccupant(String roomNo, String bedNo) {
-    return _occupantsByBed['${roomNo}_$bedNo'];
+    if (_occupantsByBed.containsKey('${roomNo}_$bedNo')) {
+      return _occupantsByBed['${roomNo}_$bedNo'];
+    }
+    // Fallback: check legacy letter equivalent (e.g. '1' -> 'A')
+    final num = int.tryParse(bedNo);
+    if (num != null && num >= 1 && num <= 26) {
+      final letter = String.fromCharCode(64 + num);
+      if (_occupantsByBed.containsKey('${roomNo}_$letter')) {
+        return _occupantsByBed['${roomNo}_$letter'];
+      }
+    }
+    return null;
   }
 
   Future<void> _assignResident(String roomNo, String bedNo) async {
@@ -100,14 +125,16 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
                   itemCount: unassignedResidents.length,
                   itemBuilder: (context, index) {
                     final res = unassignedResidents[index];
+                    final resName = res['name']?.toString() ?? 'Unknown';
+                    final resAvatar = res['avatar_url']?.toString();
                     return ListTile(
                       leading: CircleAvatar(
                         backgroundColor: ThemeColors.mint100,
-                        backgroundImage: res['avatar_url'] != null ? NetworkImage(res['avatar_url']) : null,
-                        child: res['avatar_url'] == null ? Text(res['name'][0].toUpperCase(), style: TextStyle(color: ThemeColors.brand700, fontWeight: FontWeight.bold)) : null,
+                        backgroundImage: resAvatar != null ? NetworkImage(resAvatar) : null,
+                        child: resAvatar == null ? Text(resName.isNotEmpty ? resName[0].toUpperCase() : '?', style: TextStyle(color: ThemeColors.brand700, fontWeight: FontWeight.bold)) : null,
                       ),
-                      title: Text(res['name'], style: const TextStyle(fontWeight: FontWeight.bold)),
-                      subtitle: Text(res['phone'] ?? 'No phone', style: const TextStyle(fontSize: 12)),
+                      title: Text(resName, style: const TextStyle(fontWeight: FontWeight.bold)),
+                      subtitle: Text(res['phone']?.toString() ?? 'No phone', style: const TextStyle(fontSize: 12)),
                       onTap: () => Navigator.pop(context, res),
                     );
                   },
@@ -122,7 +149,22 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
     if (selectedResident != null) {
       // Update in DB
       try {
-        final existing = await _supabase.from('profiles').select('id, name').eq('room_no', roomNo).eq('bed_no', bedNo).maybeSingle();
+        String? letterEquivalent;
+        final num = int.tryParse(bedNo);
+        if (num != null && num >= 1 && num <= 26) {
+          letterEquivalent = String.fromCharCode(64 + num);
+        }
+
+        final existingQuery = _supabase
+            .from('profiles')
+            .select('id, name')
+            .eq('room_no', roomNo);
+
+        final existingRows = await (letterEquivalent != null
+            ? existingQuery.or('bed_no.eq.$bedNo,bed_no.eq.$letterEquivalent').limit(1)
+            : existingQuery.eq('bed_no', bedNo).limit(1));
+        final existing = existingRows.isNotEmpty ? existingRows.first : null;
+
         if (existing != null) {
           if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: Bed already occupied by ${existing['name']}')));
           return;
@@ -215,7 +257,7 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
       }
     }
 
-    final vacantBeds = totalBeds - occupiedBeds;
+    final vacantBeds = (totalBeds - occupiedBeds).clamp(0, totalBeds);
 
     return Row(
       children: [
@@ -289,8 +331,8 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
     // Count vacant
     int vacantCount = 0;
     for (int i = 0; i < capacity; i++) {
-      final bedLetter = String.fromCharCode(65 + i);
-      if (_getOccupant(roomNo, bedLetter) == null) vacantCount++;
+      final bedNo = '${i + 1}';
+      if (_getOccupant(roomNo, bedNo) == null) vacantCount++;
     }
     
     final isFull = vacantCount == 0;
@@ -346,9 +388,9 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
               spacing: 12,
               runSpacing: 12,
               children: List.generate(capacity, (index) {
-                final String bedLetter = String.fromCharCode(65 + index); // A, B, C...
-                final occupant = _getOccupant(roomNo, bedLetter);
-                return _buildBedPill(roomNo, bedLetter, occupant);
+                final String bedNo = '${index + 1}'; // Bed 1, Bed 2, Bed 3, Bed 4...
+                final occupant = _getOccupant(roomNo, bedNo);
+                return _buildBedPill(roomNo, bedNo, occupant);
               }),
             ),
           )
@@ -357,19 +399,19 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
     );
   }
 
-  Widget _buildBedPill(String roomNo, String bedLetter, Map<String, dynamic>? occupant) {
+  Widget _buildBedPill(String roomNo, String bedNo, Map<String, dynamic>? occupant) {
     final isVacant = occupant == null;
 
     return BouncingButton(
       onTap: () {
         if (isVacant) {
-          _assignResident(roomNo, bedLetter);
+          _assignResident(roomNo, bedNo);
         } else {
-          _unassignResident(occupant, roomNo, bedLetter);
+          _unassignResident(occupant, roomNo, bedNo);
         }
       },
       child: Container(
-        padding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
         decoration: BoxDecoration(
           color: isVacant ? ThemeColors.surface0 : ThemeColors.mint100,
           borderRadius: BorderRadius.circular(12),
@@ -383,9 +425,9 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
             Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('Bed $bedLetter', style: TextStyle(fontSize: 10, color: isVacant ? ThemeColors.ink500 : ThemeColors.brand700, fontWeight: FontWeight.bold)),
+                Text('Bed $bedNo', style: TextStyle(fontSize: 10, color: isVacant ? ThemeColors.ink500 : ThemeColors.brand700, fontWeight: FontWeight.bold)),
                 Text(
-                  isVacant ? 'Add Assignee' : (occupant['name'] ?? 'Unknown'),
+                  isVacant ? 'Add Assignee' : (occupant['name']?.toString() ?? 'Unknown'),
                   style: TextStyle(
                     fontSize: 13,
                     fontWeight: isVacant ? FontWeight.normal : FontWeight.bold,

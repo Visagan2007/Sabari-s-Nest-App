@@ -1,7 +1,8 @@
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
-import '../main.dart'; // AppColors
-import '../shared/frosted_glass_card.dart';
+import '../main.dart';
 import '../shared/bouncing_button.dart';
 
 class StudentRoomScreen extends StatefulWidget {
@@ -13,161 +14,1405 @@ class StudentRoomScreen extends StatefulWidget {
 
 class _StudentRoomScreenState extends State<StudentRoomScreen> {
   final _supabase = Supabase.instance.client;
+
   bool _isLoading = true;
   String? _roomNo;
-  List<Map<String, dynamic>> _roommates = [];
+  String? _myBedNo;
+  int? _dbFloorNumber;
+  List<Map<String, dynamic>> _allOccupants = [];
+  List<Map<String, dynamic>> _dbBeds = [];
+
+  RealtimeChannel? _profileChannel;
+  RealtimeChannel? _roomOccupantsChannel;
+
+  // Known template capacities for Sabari's Nest rooms
+  static const Map<String, int> _knownCapacities = {
+    'F1': 4,
+    'F2': 4,
+    'F3': 6,
+    'F4': 5,
+    'F5': 8,
+    'S1': 5,
+    'S2': 6,
+    'S3': 6,
+  };
 
   @override
   void initState() {
     super.initState();
     _fetchRoomData();
+    _setupProfileRealtime();
+  }
+
+  @override
+  void dispose() {
+    if (_profileChannel != null) {
+      _supabase.removeChannel(_profileChannel!);
+      _profileChannel = null;
+    }
+    _cleanupRoomChannels();
+    super.dispose();
+  }
+
+  void _cleanupRoomChannels() {
+    if (_roomOccupantsChannel != null) {
+      _supabase.removeChannel(_roomOccupantsChannel!);
+      _roomOccupantsChannel = null;
+    }
+  }
+
+  void _setupProfileRealtime() {
+    final user = _supabase.auth.currentUser;
+    if (user == null) return;
+
+    _profileChannel = _supabase
+        .channel('student_room_profile_${user.id}')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'profiles',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'id',
+            value: user.id,
+          ),
+          callback: (payload) {
+            _fetchRoomData();
+          },
+        )
+        .subscribe();
+  }
+
+  void _setupRoomSpecificRealtime(String roomNo) {
+    _cleanupRoomChannels();
+
+    _roomOccupantsChannel = _supabase
+        .channel('student_room_occupants_$roomNo')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'profiles',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'room_no',
+            value: roomNo,
+          ),
+          callback: (payload) {
+            _fetchRoomData();
+          },
+        )
+        .subscribe();
   }
 
   Future<void> _fetchRoomData() async {
     final user = _supabase.auth.currentUser;
-    if (user == null) return;
+    if (user == null) {
+      if (mounted) setState(() => _isLoading = false);
+      return;
+    }
 
     try {
-      final profile = await _supabase.from('profiles').select('room_no').eq('id', user.id).maybeSingle();
-      if (profile != null && profile['room_no'] != null) {
-        _roomNo = profile['room_no'];
-        
-        final res = await _supabase.from('profiles')
-            .select('name, phone, bed_no, avatar_url')
-            .eq('room_no', _roomNo!)
-            .neq('id', user.id)
-            .order('bed_no');
-            
-        if (mounted) {
-          setState(() {
-            _roommates = List<Map<String, dynamic>>.from(res);
+      // 1. Fetch current user's profile with institution and room assignment
+      final myProfileRes = await _supabase
+          .from('profiles')
+          .select('id, name, phone, institution, room_no, bed_no, avatar_url, role')
+          .eq('id', user.id)
+          .maybeSingle();
+
+      if (!mounted) return;
+
+      final newRoomNo = myProfileRes?['room_no']?.toString();
+      final newBedNo = myProfileRes?['bed_no']?.toString();
+
+      if (newRoomNo == null || newRoomNo.isEmpty) {
+        setState(() {
+          _roomNo = null;
+          _myBedNo = null;
+          _allOccupants = [];
+          _dbBeds = [];
+          _dbFloorNumber = null;
+          _isLoading = false;
+        });
+        _cleanupRoomChannels();
+        return;
+      }
+
+      final bool roomChanged = _roomNo != newRoomNo;
+      _roomNo = newRoomNo;
+      _myBedNo = newBedNo;
+
+      // 2. Concurrently fetch occupants and room/beds definitions
+      final occupantsFuture = _supabase
+          .from('profiles')
+          .select('id, name, phone, institution, room_no, bed_no, avatar_url')
+          .eq('room_no', _roomNo!)
+          .order('bed_no');
+      final roomAndBedsFuture = _fetchRoomAndBedsSafe(_roomNo!);
+
+      final results = await Future.wait<dynamic>([
+        occupantsFuture,
+        roomAndBedsFuture,
+      ]);
+
+      if (!mounted) return;
+
+      final occupantsRes = List<Map<String, dynamic>>.from(results[0] as List);
+      final roomAndBeds = results[1] as Map<String, dynamic>;
+
+      setState(() {
+        _allOccupants = occupantsRes;
+        _dbFloorNumber = roomAndBeds['floor_number'] as int?;
+        _dbBeds = roomAndBeds['beds'] as List<Map<String, dynamic>>;
+        _isLoading = false;
+      });
+
+      if (roomChanged || _roomOccupantsChannel == null) {
+        _setupRoomSpecificRealtime(_roomNo!);
+      }
+    } catch (e) {
+      debugPrint('Error fetching room data: $e');
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  Future<Map<String, dynamic>> _fetchRoomAndBedsSafe(String roomNo) async {
+    try {
+      final roomRow = await _supabase
+          .from('rooms')
+          .select('id, floor_number, room_number')
+          .eq('room_number', roomNo)
+          .maybeSingle();
+
+      int? floorNumber;
+      List<Map<String, dynamic>> beds = [];
+
+      if (roomRow != null) {
+        floorNumber = roomRow['floor_number'] as int?;
+        final roomId = roomRow['id'];
+        if (roomId != null) {
+          final bedsRes = await _supabase
+              .from('beds')
+              .select('id, bed_identifier, is_occupied, resident_id')
+              .eq('room_id', roomId)
+              .order('bed_identifier');
+          beds = List<Map<String, dynamic>>.from(bedsRes);
+          // Sort beds in ascending numerical order (Bed 1, Bed 2, Bed 3, Bed 4...)
+          beds.sort((a, b) {
+            final aStr = _formatBedNo(a['bed_identifier']);
+            final bStr = _formatBedNo(b['bed_identifier']);
+            final aNum = int.tryParse(aStr) ?? 999;
+            final bNum = int.tryParse(bStr) ?? 999;
+            if (aNum != bNum) return aNum.compareTo(bNum);
+            return aStr.compareTo(bStr);
           });
         }
       }
+      return {'floor_number': floorNumber, 'beds': beds};
     } catch (e) {
-      debugPrint('Error fetching room: $e');
-    } finally {
-      if (mounted) setState(() => _isLoading = false);
+      debugPrint('Note: rooms/beds table query skipped or failed: $e');
+      return {'floor_number': null, 'beds': <Map<String, dynamic>>[]};
     }
+  }
+
+  String _formatBedNo(dynamic bedNo) {
+    if (bedNo == null) return '?';
+    final str = bedNo.toString().trim();
+    if (str.isEmpty) return '?';
+    final upper = str.toUpperCase();
+    if (upper.length == 1 && upper.codeUnitAt(0) >= 65 && upper.codeUnitAt(0) <= 90) {
+      return (upper.codeUnitAt(0) - 64).toString();
+    }
+    final clean = str.replaceAll(RegExp(r'[^0-9]'), '');
+    return clean.isNotEmpty ? clean : str;
+  }
+
+  int get _roomCapacity {
+    if (_dbBeds.isNotEmpty) {
+      return math.max(_dbBeds.length, _allOccupants.length);
+    }
+    if (_roomNo == null) return 4;
+    final upper = _roomNo!.toUpperCase().trim();
+    if (_knownCapacities.containsKey(upper)) {
+      return math.max(_knownCapacities[upper]!, _allOccupants.length);
+    }
+    // Infer from bed numbers or default to at least 4
+    int maxBed = 4;
+    for (final o in _allOccupants) {
+      final bedStr = _formatBedNo(o['bed_no']);
+      final parsed = int.tryParse(bedStr);
+      if (parsed != null && parsed > maxBed) {
+        maxBed = parsed;
+      }
+    }
+    return math.max(maxBed, _allOccupants.length);
+  }
+
+  String get _floorName {
+    if (_dbFloorNumber != null) {
+      if (_dbFloorNumber == 0) return 'Ground Floor';
+      if (_dbFloorNumber == 1) return '1st Floor';
+      if (_dbFloorNumber == 2) return '2nd Floor';
+      if (_dbFloorNumber == 3) return '3rd Floor';
+      return '${_dbFloorNumber}th Floor';
+    }
+    if (_roomNo == null) return 'Hostel Wing';
+    final upper = _roomNo!.toUpperCase().trim();
+    if (upper.startsWith('F') || upper.startsWith('1')) {
+      return '1st Floor';
+    } else if (upper.startsWith('S') || upper.startsWith('2')) {
+      return '2nd Floor';
+    } else if (upper.startsWith('G') || upper.startsWith('0')) {
+      return 'Ground Floor';
+    } else if (upper.startsWith('T') || upper.startsWith('3')) {
+      return '3rd Floor';
+    }
+    return 'Residential Wing';
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: ThemeColors.surface,
-      body: _isLoading 
-        ? Center(child: CircularProgressIndicator(color: ThemeColors.brand700))
-        : _roomNo == null 
-          ? _buildNotAssigned()
-          : _buildRoomDetails(),
+      body: _isLoading
+          ? Center(
+              child: CircularProgressIndicator(color: ThemeColors.brand700),
+            )
+          : _roomNo == null
+              ? _buildNotAssigned()
+              : RefreshIndicator(
+                  onRefresh: _fetchRoomData,
+                  color: ThemeColors.brand700,
+                  backgroundColor: ThemeColors.surface0,
+                  child: SingleChildScrollView(
+                    physics: const AlwaysScrollableScrollPhysics(
+                      parent: BouncingScrollPhysics(),
+                    ),
+                    padding: const EdgeInsets.fromLTRB(16, 14, 16, 100),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        // 1. Hero Room Showcase
+                        _buildHeroRoomCard(),
+                        const SizedBox(height: 20),
+
+                        // 2. Interactive Bed Layout Matrix
+                        _buildBedLayoutSection(),
+                      ],
+                    ),
+                  ),
+                ),
     );
   }
 
-  Widget _buildNotAssigned() {
-    return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(Icons.hotel_outlined, size: 64, color: ThemeColors.ink500.withValues(alpha: 0.5)),
-          const SizedBox(height: 16),
-          Text('You have not been assigned a room yet.', style: TextStyle(color: ThemeColors.ink700, fontSize: 16)),
+  // ==========================================
+  // 1. HERO ROOM SHOWCASE
+  // ==========================================
+
+  Widget _buildHeroRoomCard() {
+    final isDark = ThemeColors.isDark;
+    final totalCapacity = _roomCapacity;
+    final occupiedCount = _allOccupants.length;
+    final vacantCount = math.max(0, totalCapacity - occupiedCount);
+
+    return Container(
+      width: double.infinity,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(22),
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: isDark
+              ? const [Color(0xFF1E2D25), Color(0xFF121B16)]
+              : const [Color(0xFF28483F), Color(0xFF1C342D)],
+        ),
+        border: Border.all(
+          color: isDark
+              ? const Color(0xFF81C784).withValues(alpha: 0.35)
+              : Colors.white.withValues(alpha: 0.2),
+          width: 1.2,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: isDark ? 0.45 : 0.15),
+            blurRadius: 18,
+            offset: const Offset(0, 8),
+          ),
         ],
       ),
-    );
-  }
-
-  Widget _buildRoomDetails() {
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(20),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      child: Stack(
         children: [
-          FrostedGlassCard(
-            width: double.infinity,
-            padding: const EdgeInsets.all(24),
-            borderRadius: 20,
-            gradient: LinearGradient(
-              colors: ThemeColors.isDark 
-                  ? [const Color(0xFF19221E), const Color(0xFF19221E)] 
-                  : [const Color(0xFF3A655B).withValues(alpha: 0.88), const Color(0xFF4C786D).withValues(alpha: 0.88)],
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-            ),
-            border: Border.all(
-              color: ThemeColors.isDark ? const Color(0xFF283630) : Colors.white.withValues(alpha: 0.25),
-              width: 1.0,
-            ),
-            boxShadow: [
-              BoxShadow(
-                color: ThemeColors.isDark ? Colors.black.withValues(alpha: 0.5) : const Color(0xFF3A655B).withValues(alpha: 0.3),
-                blurRadius: 16,
-                offset: const Offset(0, 6),
-              )
-            ],
-            child: Column(
-              children: [
-                const Icon(Icons.meeting_room, color: Colors.white, size: 48),
-                const SizedBox(height: 12),
-                Text('Room $_roomNo', style: const TextStyle(color: Colors.white, fontSize: 28, fontWeight: FontWeight.bold)),
-                const SizedBox(height: 4),
-                Text('${_roommates.length + 1} Occupants', style: TextStyle(color: ThemeColors.isDark ? ThemeColors.brand700 : ThemeColors.mint500, fontSize: 14)),
-              ],
+          // Background ambient decoration circles
+          Positioned(
+            right: -25,
+            top: -25,
+            child: Container(
+              width: 130,
+              height: 130,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: (isDark ? const Color(0xFF81C784) : Colors.white)
+                    .withValues(alpha: 0.05),
+              ),
             ),
           ),
-          const SizedBox(height: 32),
-          Text('Your Roommates', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: ThemeColors.ink900)),
-          const SizedBox(height: 16),
-          if (_roommates.isEmpty)
-            Padding(
-              padding: EdgeInsets.all(16.0),
-              child: Text("You don't have any roommates yet.", style: TextStyle(color: ThemeColors.ink500)),
-            )
-          else
-            ListView.builder(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              itemCount: _roommates.length,
-              itemBuilder: (context, index) {
-                final r = _roommates[index];
-                return FrostedGlassCard(
-                  useBlur: false,
-                  margin: const EdgeInsets.only(bottom: 12),
-                  padding: const EdgeInsets.all(16),
-                  borderRadius: 16,
-                  child: Row(
-                    children: [
-                      CircleAvatar(
-                        backgroundColor: ThemeColors.mint100,
-                        backgroundImage: r['avatar_url'] != null ? NetworkImage(r['avatar_url']) : null,
-                        child: r['avatar_url'] == null 
-                          ? Text(r['name']?.substring(0, 1) ?? 'U', style: TextStyle(color: ThemeColors.brand700, fontWeight: FontWeight.bold))
-                          : null,
-                      ),
-                      const SizedBox(width: 16),
-                      Expanded(
-                        child: Column(
+          Positioned(
+            right: 40,
+            bottom: -35,
+            child: Container(
+              width: 110,
+              height: 110,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: (isDark ? const Color(0xFF81C784) : Colors.white)
+                    .withValues(alpha: 0.04),
+              ),
+            ),
+          ),
+
+          Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // Top Row: Room Subtitle + Bed Badge
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: const Icon(
+                            Icons.meeting_room_rounded,
+                            color: Colors.white,
+                            size: 20,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(r['name'] ?? 'Unknown', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: ThemeColors.ink900)),
-                            const SizedBox(height: 4),
-                            Text('Bed ${r['bed_no'] ?? '?'}', style: TextStyle(color: ThemeColors.ink500, fontSize: 13)),
+                            Text(
+                              'ROOM ASSIGNMENT',
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: 1.1,
+                                color: Colors.white.withValues(alpha: 0.7),
+                              ),
+                            ),
+                            Text(
+                              _floorName,
+                              style: const TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                color: Colors.white,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                    // Bed Number Pill
+                    if (_myBedNo != null && _myBedNo!.isNotEmpty)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 5),
+                        decoration: BoxDecoration(
+                          color: (isDark
+                                  ? const Color(0xFF81C784)
+                                  : Colors.white)
+                              .withValues(alpha: 0.18),
+                          borderRadius: BorderRadius.circular(20),
+                          border: Border.all(
+                            color: (isDark
+                                    ? const Color(0xFF81C784)
+                                    : Colors.white)
+                                .withValues(alpha: 0.4),
+                            width: 1,
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.bed_rounded,
+                              size: 13,
+                              color: isDark
+                                  ? const Color(0xFF81C784)
+                                  : Colors.white,
+                            ),
+                            const SizedBox(width: 5),
+                            Text(
+                              'Your Bed: #${_formatBedNo(_myBedNo)}',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.bold,
+                                color: isDark
+                                    ? const Color(0xFF81C784)
+                                    : Colors.white,
+                              ),
+                            ),
                           ],
                         ),
                       ),
-                      BouncingButton(
-                        onTap: () {},
-                        child: IconButton(
-                          icon: Icon(Icons.phone, color: ThemeColors.brand700),
-                          onPressed: null,
-                        ),
-                      )
-                    ],
+                  ],
+                ),
+                const SizedBox(height: 16),
+
+                // Main Room Number
+                Text(
+                  'Room $_roomNo',
+                  style: const TextStyle(
+                    fontSize: 32,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.5,
+                    color: Colors.white,
+                    height: 1.1,
                   ),
-                );
-              },
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '$totalCapacity-Sharing Room • Sabari\'s Nest Hostel',
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: Colors.white.withValues(alpha: 0.75),
+                  ),
+                ),
+                const SizedBox(height: 18),
+
+                // Segmented Progress Bar for Bed Occupancy
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          'Occupancy: $occupiedCount of $totalCapacity Beds',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.white,
+                          ),
+                        ),
+                        Text(
+                          vacantCount == 0
+                              ? 'Fully Occupied'
+                              : '$vacantCount Available',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: vacantCount == 0
+                                ? (isDark
+                                    ? const Color(0xFF81C784)
+                                    : const Color(0xFFA5D6A7))
+                                : const Color(0xFFFFD54F),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+
+                    // Multi-segment progress bar
+                    Row(
+                      children: List.generate(totalCapacity, (index) {
+                        final isFilled = index < occupiedCount;
+                        return Expanded(
+                          child: Container(
+                            height: 6,
+                            margin: EdgeInsets.only(
+                              right: index == totalCapacity - 1 ? 0 : 4,
+                            ),
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(3),
+                              color: isFilled
+                                  ? (isDark
+                                      ? const Color(0xFF81C784)
+                                      : const Color(0xFF80E27E))
+                                  : Colors.white.withValues(alpha: 0.18),
+                              boxShadow: isFilled
+                                  ? [
+                                      BoxShadow(
+                                        color: (isDark
+                                                ? const Color(0xFF81C784)
+                                                : const Color(0xFF80E27E))
+                                            .withValues(alpha: 0.4),
+                                        blurRadius: 4,
+                                        offset: const Offset(0, 1),
+                                      ),
+                                    ]
+                                  : null,
+                            ),
+                          ),
+                        );
+                      }),
+                    ),
+                  ],
+                ),
+              ],
             ),
+          ),
         ],
       ),
+    );
+  }
+
+  // ==========================================
+  // 2. INTERACTIVE BED LAYOUT MATRIX
+  // ==========================================
+
+  Widget _buildBedLayoutSection() {
+    final currentUserId = _supabase.auth.currentUser?.id;
+    final totalCapacity = _roomCapacity;
+
+    // Map occupants by bed number and by resident id
+    final occupantByBed = <String, Map<String, dynamic>>{};
+    final occupantById = <String, Map<String, dynamic>>{};
+    final unassignedBedOccupants = <Map<String, dynamic>>[];
+
+    for (final o in _allOccupants) {
+      final oId = o['id']?.toString();
+      if (oId != null) {
+        occupantById[oId] = o;
+      }
+      final b = o['bed_no']?.toString().trim();
+      if (b != null && b.isNotEmpty) {
+        occupantByBed[b] = o;
+        // Also support pure number match
+        final clean = b.replaceAll(RegExp(r'[^0-9]'), '');
+        if (clean.isNotEmpty) {
+          occupantByBed[clean] = o;
+        }
+        // Support legacy letter matching (e.g. 'A' -> '1', 'B' -> '2')
+        final upper = b.toUpperCase();
+        if (upper.length == 1 && upper.codeUnitAt(0) >= 65 && upper.codeUnitAt(0) <= 90) {
+          final mappedNum = (upper.codeUnitAt(0) - 64).toString();
+          occupantByBed.putIfAbsent(mappedNum, () => o);
+        }
+        final formatted = _formatBedNo(b);
+        occupantByBed.putIfAbsent(formatted, () => o);
+      } else {
+        unassignedBedOccupants.add(o);
+      }
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _buildSectionHeader(
+          title: 'BED ALLOCATION',
+          subtitle: 'Interactive layout & live occupancy',
+          icon: Icons.grid_view_rounded,
+        ),
+        const SizedBox(height: 12),
+
+        // Grid of Beds (Bed 1 first, followed by Bed 2, Bed 3, Bed 4...)
+        Builder(
+          builder: (context) {
+            // Sort beds in natural ascending order
+            final sortedDbBeds = List<Map<String, dynamic>>.from(_dbBeds)..sort((a, b) {
+              final aStr = _formatBedNo(a['bed_identifier']);
+              final bStr = _formatBedNo(b['bed_identifier']);
+              final aNum = int.tryParse(aStr) ?? 999;
+              final bNum = int.tryParse(bStr) ?? 999;
+              if (aNum != bNum) return aNum.compareTo(bNum);
+              return aStr.compareTo(bStr);
+            });
+
+            return GridView.builder(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              itemCount: totalCapacity,
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 2,
+                crossAxisSpacing: 10,
+                mainAxisSpacing: 10,
+                childAspectRatio: 1.45,
+              ),
+              itemBuilder: (context, index) {
+                String bedIdentifier = (index + 1).toString();
+                Map<String, dynamic>? occupant;
+
+                if (sortedDbBeds.isNotEmpty && index < sortedDbBeds.length) {
+                  final dbBed = sortedDbBeds[index];
+                  final raw = dbBed['bed_identifier']?.toString() ?? (index + 1).toString();
+                  bedIdentifier = _formatBedNo(raw);
+                  final residentId = dbBed['resident_id']?.toString();
+                  if (residentId != null && occupantById.containsKey(residentId)) {
+                    occupant = occupantById[residentId];
+                  }
+                } else {
+                  bedIdentifier = (index + 1).toString();
+                }
+
+                occupant ??= occupantByBed[bedIdentifier];
+                if (occupant == null && unassignedBedOccupants.isNotEmpty) {
+                  occupant = unassignedBedOccupants.removeAt(0);
+                }
+
+                final isMe = occupant != null && occupant['id'] == currentUserId;
+                final isOccupied = occupant != null;
+
+                return _buildBedSlotCard(
+                  bedNumber: bedIdentifier,
+                  isOccupied: isOccupied,
+                  isMe: isMe,
+                  occupant: occupant,
+                );
+              },
+            );
+          },
+        ),
+      ],
+    );
+  }
+
+  Widget _buildBedSlotCard({
+    required String bedNumber,
+    required bool isOccupied,
+    required bool isMe,
+    Map<String, dynamic>? occupant,
+  }) {
+    final isDark = ThemeColors.isDark;
+
+    if (isMe) {
+      // Current student's bed (highlighted with brand green)
+      return BouncingButton(
+        onTap: () {
+          _showMyBedModal(occupant);
+        },
+        child: Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: isDark
+                ? const Color(0xFF1B2A22)
+                : const Color(0xFFE8F5E9),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: isDark ? const Color(0xFF81C784) : ThemeColors.brand700,
+              width: 1.8,
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: (isDark ? const Color(0xFF81C784) : ThemeColors.brand700)
+                    .withValues(alpha: 0.18),
+                blurRadius: 8,
+                offset: const Offset(0, 3),
+              ),
+            ],
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Row(
+                    children: [
+                      Icon(
+                        Icons.bed_rounded,
+                        size: 16,
+                        color: isDark
+                            ? const Color(0xFF81C784)
+                            : ThemeColors.brand700,
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        'Bed $bedNumber',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.bold,
+                          color: isDark
+                              ? const Color(0xFF81C784)
+                              : ThemeColors.brand700,
+                        ),
+                      ),
+                    ],
+                  ),
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: isDark
+                          ? const Color(0xFF81C784)
+                          : ThemeColors.brand700,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      'YOU',
+                      style: TextStyle(
+                        fontSize: 9,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: 0.5,
+                        color: isDark ? const Color(0xFF0F1A13) : Colors.white,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              Row(
+                children: [
+                  CircleAvatar(
+                    radius: 14,
+                    backgroundColor: ThemeColors.brand700,
+                    backgroundImage: occupant?['avatar_url'] != null
+                        ? NetworkImage(occupant!['avatar_url'])
+                        : null,
+                    child: occupant?['avatar_url'] == null
+                        ? Text(
+                            (occupant?['name']?.toString() ?? 'U')
+                                .substring(0, 1)
+                                .toUpperCase(),
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          )
+                        : null,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          occupant?['name'] ?? 'You',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.bold,
+                            color: ThemeColors.ink900,
+                          ),
+                        ),
+                        Text(
+                          'Your Bed',
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w600,
+                            color: isDark
+                                ? const Color(0xFF81C784)
+                                : ThemeColors.brand700,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    if (isOccupied) {
+      // Roommate's bed
+      return BouncingButton(
+        onTap: () {
+          if (occupant != null) {
+            _showRoommateModal(occupant);
+          }
+        },
+        child: Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: ThemeColors.cardColor,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: ThemeColors.borderCard,
+              width: 1,
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: isDark ? 0.25 : 0.04),
+                blurRadius: 6,
+                offset: const Offset(0, 2),
+              ),
+            ],
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Row(
+                    children: [
+                      Icon(
+                        Icons.bed_outlined,
+                        size: 15,
+                        color: ThemeColors.ink500,
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        'Bed $bedNumber',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: ThemeColors.ink700,
+                        ),
+                      ),
+                    ],
+                  ),
+                  Container(
+                    width: 7,
+                    height: 7,
+                    decoration: const BoxDecoration(
+                      color: Color(0xFF0284C7),
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                ],
+              ),
+              Row(
+                children: [
+                  CircleAvatar(
+                    radius: 13,
+                    backgroundColor: ThemeColors.mint100,
+                    backgroundImage: occupant?['avatar_url'] != null
+                        ? NetworkImage(occupant!['avatar_url'])
+                        : null,
+                    child: occupant?['avatar_url'] == null
+                        ? Text(
+                            (occupant?['name']?.toString() ?? 'R')
+                                .substring(0, 1)
+                                .toUpperCase(),
+                            style: TextStyle(
+                              color: ThemeColors.brand700,
+                              fontSize: 10,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          )
+                        : null,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          occupant?['name'] ?? 'Roommate',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: ThemeColors.ink900,
+                          ),
+                        ),
+                        Text(
+                          'Occupied',
+                          style: TextStyle(
+                            fontSize: 10,
+                            color: ThemeColors.ink500,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    // Vacant Bed
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: isDark
+            ? Colors.white.withValues(alpha: 0.02)
+            : Colors.black.withValues(alpha: 0.015),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: isDark
+              ? Colors.white.withValues(alpha: 0.08)
+              : Colors.black.withValues(alpha: 0.08),
+          width: 1,
+          style: BorderStyle.solid,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                'Bed $bedNumber',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                  color: ThemeColors.ink500,
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                decoration: BoxDecoration(
+                  color: ThemeColors.ink500.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: Text(
+                  'VACANT',
+                  style: TextStyle(
+                    fontSize: 8,
+                    fontWeight: FontWeight.bold,
+                    letterSpacing: 0.5,
+                    color: ThemeColors.ink500,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          Center(
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.add_circle_outline_rounded,
+                  size: 14,
+                  color: ThemeColors.ink500.withValues(alpha: 0.5),
+                ),
+                const SizedBox(width: 4),
+                Text(
+                  'Available',
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: ThemeColors.ink500.withValues(alpha: 0.7),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showRoommateModal(Map<String, dynamic> r) {
+    final phone = r['phone']?.toString();
+    final name = r['name']?.toString() ?? 'Roommate';
+    final bed = _formatBedNo(r['bed_no']);
+    final institution = r['institution']?.toString();
+    final isDark = ThemeColors.isDark;
+
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => Container(
+        padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
+        decoration: BoxDecoration(
+          color: ThemeColors.surface0,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+          border: Border.all(color: ThemeColors.borderCard),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            // Drag handle
+            Container(
+              width: 36,
+              height: 4,
+              decoration: BoxDecoration(
+                color: ThemeColors.ink500.withValues(alpha: 0.3),
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+            const SizedBox(height: 20),
+
+            CircleAvatar(
+              radius: 30,
+              backgroundColor: ThemeColors.mint100,
+              backgroundImage: r['avatar_url'] != null
+                  ? NetworkImage(r['avatar_url'])
+                  : null,
+              child: r['avatar_url'] == null
+                  ? Text(
+                      name.substring(0, 1).toUpperCase(),
+                      style: TextStyle(
+                        fontSize: 22,
+                        fontWeight: FontWeight.bold,
+                        color: ThemeColors.brand700,
+                      ),
+                    )
+                  : null,
+            ),
+            const SizedBox(height: 12),
+            Text(
+              name,
+              style: TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.bold,
+                color: ThemeColors.ink900,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Room $_roomNo • Bed #$bed',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: ThemeColors.brand700,
+              ),
+            ),
+            if (institution != null && institution.trim().isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.school_rounded, size: 14, color: ThemeColors.brand700),
+                  const SizedBox(width: 5),
+                  Text(
+                    institution,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                      color: ThemeColors.ink700,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+            const SizedBox(height: 24),
+
+            if (phone != null && phone.isNotEmpty) ...[
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: isDark ? const Color(0xFF19221E) : ThemeColors.surface100,
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(Icons.phone_rounded,
+                            size: 18, color: ThemeColors.brand700),
+                        const SizedBox(width: 10),
+                        Text(
+                          phone,
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                            color: ThemeColors.ink900,
+                          ),
+                        ),
+                      ],
+                    ),
+                    BouncingButton(
+                      onTap: () {
+                        Clipboard.setData(ClipboardData(text: phone));
+                        HapticFeedback.selectionClick();
+                        Navigator.pop(ctx);
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 5),
+                        decoration: BoxDecoration(
+                          color: ThemeColors.brand700,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: const Text(
+                          'Copy',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ] else
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: isDark ? const Color(0xFF19221E) : ThemeColors.surface100,
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Text(
+                  'No direct phone number shared by this resident.',
+                  style: TextStyle(fontSize: 13, color: ThemeColors.ink500),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _showMyBedModal(Map<String, dynamic>? occupant) {
+    final name = occupant?['name']?.toString() ?? 'You';
+    final bed = _formatBedNo(_myBedNo ?? occupant?['bed_no'] ?? '1');
+    final institution = occupant?['institution']?.toString();
+    final isDark = ThemeColors.isDark;
+
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => Container(
+        padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
+        decoration: BoxDecoration(
+          color: ThemeColors.surface0,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+          border: Border.all(color: ThemeColors.borderCard),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 36,
+              height: 4,
+              decoration: BoxDecoration(
+                color: ThemeColors.ink500.withValues(alpha: 0.3),
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+            const SizedBox(height: 20),
+            CircleAvatar(
+              radius: 32,
+              backgroundColor: isDark ? const Color(0xFF1B2A22) : ThemeColors.mint100,
+              backgroundImage: occupant?['avatar_url'] != null
+                  ? NetworkImage(occupant!['avatar_url'])
+                  : null,
+              child: occupant?['avatar_url'] == null
+                  ? Text(
+                      name.substring(0, 1).toUpperCase(),
+                      style: TextStyle(
+                        fontSize: 22,
+                        fontWeight: FontWeight.bold,
+                        color: isDark ? const Color(0xFF81C784) : ThemeColors.brand700,
+                      ),
+                    )
+                  : null,
+            ),
+            const SizedBox(height: 12),
+            Text(
+              name,
+              style: TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.bold,
+                color: ThemeColors.ink900,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Your Allocation: Room $_roomNo • Bed #$bed',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: isDark ? const Color(0xFF81C784) : ThemeColors.brand700,
+              ),
+            ),
+            if (institution != null && institution.trim().isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.school_rounded, size: 14, color: ThemeColors.brand700),
+                  const SizedBox(width: 5),
+                  Text(
+                    institution,
+                    style: TextStyle(fontSize: 12, color: ThemeColors.ink700),
+                  ),
+                ],
+              ),
+            ],
+            const SizedBox(height: 20),
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: isDark ? const Color(0xFF19221E) : ThemeColors.surface100,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: isDark
+                      ? const Color(0xFF81C784).withValues(alpha: 0.3)
+                      : ThemeColors.brand700.withValues(alpha: 0.2),
+                ),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.vpn_key_rounded, size: 20, color: ThemeColors.brand700),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Wardrobe Locker Key #$bed',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.bold,
+                            color: ThemeColors.ink900,
+                          ),
+                        ),
+                        Text(
+                          'Floor: $_floorName • Room $_roomNo',
+                          style: TextStyle(fontSize: 11.5, color: ThemeColors.ink500),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF10B981).withValues(alpha: 0.15),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: const Text(
+                      'ACTIVE',
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.bold,
+                        color: Color(0xFF10B981),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+
+
+  // ==========================================
+  // UNASSIGNED STATE
+  // ==========================================
+
+  Widget _buildNotAssigned() {
+    final isDark = ThemeColors.isDark;
+
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(28.0),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Container(
+              width: 90,
+              height: 90,
+              decoration: BoxDecoration(
+                color: (isDark ? const Color(0xFF81C784) : ThemeColors.brand700)
+                    .withValues(alpha: 0.12),
+                shape: BoxShape.circle,
+              ),
+              child: Icon(
+                Icons.hotel_outlined,
+                size: 44,
+                color: isDark ? const Color(0xFF81C784) : ThemeColors.brand700,
+              ),
+            ),
+            const SizedBox(height: 22),
+            Text(
+              'Room Allocation in Progress',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: ThemeColors.ink900,
+                fontSize: 20,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Your room and bed assignment has not been finalized yet. The warden office is currently processing new admissions.',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: ThemeColors.ink500,
+                fontSize: 13.5,
+                height: 1.45,
+              ),
+            ),
+            const SizedBox(height: 24),
+            BouncingButton(
+              onTap: () {
+                setState(() => _isLoading = true);
+                _fetchRoomData();
+              },
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 20, vertical: 11),
+                decoration: BoxDecoration(
+                  color: ThemeColors.brand700,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: const [
+                    Icon(Icons.refresh_rounded, size: 16, color: Colors.white),
+                    SizedBox(width: 8),
+                    Text(
+                      'Check Status',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 13,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ==========================================
+  // SHARED HEADER HELPER
+  // ==========================================
+
+  Widget _buildSectionHeader({
+    required String title,
+    required String subtitle,
+    required IconData icon,
+  }) {
+    return Row(
+      children: [
+        Icon(icon, size: 16, color: ThemeColors.brand700),
+        const SizedBox(width: 8),
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              title,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.bold,
+                letterSpacing: 0.8,
+                color: ThemeColors.brand700,
+              ),
+            ),
+            Text(
+              subtitle,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
+                color: ThemeColors.ink500,
+              ),
+            ),
+          ],
+        ),
+      ],
     );
   }
 }

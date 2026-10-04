@@ -33,6 +33,9 @@ void main() async {
 
   await OneSignalManager().initialize('f38e6d7c-22d3-4f98-959a-e529419b6829');
 
+  updateTheme();
+  appThemeMode.addListener(updateTheme);
+
   runApp(const HostelAdminApp());
 }
 
@@ -70,8 +73,10 @@ class AppColors {
 }
 
 // Global Theme Variables (used across multiple files)
-final ValueNotifier<bool> isBlackAndWhiteTheme = ValueNotifier<bool>(true);
-final ValueNotifier<ThemeMode> appThemeMode = ValueNotifier<ThemeMode>(ThemeMode.dark);
+final ValueNotifier<bool> isBlackAndWhiteTheme = ValueNotifier<bool>(
+  WidgetsBinding.instance.platformDispatcher.platformBrightness == Brightness.dark,
+);
+final ValueNotifier<ThemeMode> appThemeMode = ValueNotifier<ThemeMode>(ThemeMode.system);
 
 void updateTheme() {
   if (appThemeMode.value == ThemeMode.system) {
@@ -82,8 +87,50 @@ void updateTheme() {
   }
 }
 
-class HostelAdminApp extends StatelessWidget {
+final GlobalKey<NavigatorState> appNavigatorKey = GlobalKey<NavigatorState>();
+
+class HostelAdminApp extends StatefulWidget {
   const HostelAdminApp({super.key});
+
+  @override
+  State<HostelAdminApp> createState() => _HostelAdminAppState();
+}
+
+class _HostelAdminAppState extends State<HostelAdminApp>
+    with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    isBlackAndWhiteTheme.addListener(_onThemeFlipped);
+  }
+
+  @override
+  void dispose() {
+    isBlackAndWhiteTheme.removeListener(_onThemeFlipped);
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangePlatformBrightness() {
+    if (appThemeMode.value == ThemeMode.system) updateTheme();
+  }
+
+  /// Many screens read the static [ThemeColors] getters and are inserted as
+  /// `const` children (e.g. inside IndexedStacks), so they would not rebuild
+  /// on a theme flip. Mark the whole tree dirty once (state is preserved).
+  void _onThemeFlipped() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      void rebuild(Element el) {
+        el.markNeedsBuild();
+        el.visitChildren(rebuild);
+      }
+
+      (context as Element).visitChildren(rebuild);
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -91,6 +138,7 @@ class HostelAdminApp extends StatelessWidget {
       valueListenable: appThemeMode,
       builder: (context, currentMode, child) {
         return MaterialApp(
+          navigatorKey: appNavigatorKey,
           title: 'Sabari\'s Nest',
           themeMode: currentMode,
           theme: ThemeData(
@@ -102,13 +150,13 @@ class HostelAdminApp extends StatelessWidget {
               surface: AppColors.surface0,
               primary: AppColors.brand700,
             ),
-            pageTransitionsTheme: PageTransitionsTheme(
+            pageTransitionsTheme: const PageTransitionsTheme(
               builders: <TargetPlatform, PageTransitionsBuilder>{
-                TargetPlatform.android: const ZoomPageTransitionsBuilder(),
+                TargetPlatform.android: ZoomPageTransitionsBuilder(),
                 TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
-                TargetPlatform.windows: const ZoomPageTransitionsBuilder(),
+                TargetPlatform.windows: ZoomPageTransitionsBuilder(),
                 TargetPlatform.macOS: CupertinoPageTransitionsBuilder(),
-                TargetPlatform.linux: const ZoomPageTransitionsBuilder(),
+                TargetPlatform.linux: ZoomPageTransitionsBuilder(),
               },
             ),
           ),
@@ -147,7 +195,7 @@ class AuthGate extends StatelessWidget {
           final isAdmin =
               role == 'admin' || role == 'warden' || role == 'staff';
 
-          // Set OneSignal external user ID
+          // Set OneSignal external user ID (deduped inside the manager)
           OneSignalManager().login(session.user.id);
 
           if (isAdmin) {
@@ -156,9 +204,9 @@ class AuthGate extends StatelessWidget {
             return const StudentDashboardScreen();
           }
         } else {
-          // Clear OneSignal external user ID on logout
+          // Clear OneSignal external user ID on logout (deduped)
           OneSignalManager().logout();
-          
+
           return const LoginScreen();
         }
       },
@@ -169,15 +217,7 @@ class AuthGate extends StatelessWidget {
 
 
 class ThemeColors {
-  static bool get isDark {
-    if (isBlackAndWhiteTheme.value) return true;
-    if (appThemeMode.value == ThemeMode.dark) return true;
-    if (appThemeMode.value == ThemeMode.system) {
-      final brightness = WidgetsBinding.instance.platformDispatcher.platformBrightness;
-      return brightness == Brightness.dark;
-    }
-    return false;
-  }
+  static bool get isDark => isBlackAndWhiteTheme.value;
 
   static Color get surface => isDark ? const Color(0xFF131514) : AppColors.surface;
   static Color get surface0 => isDark ? const Color(0xFF131514) : AppColors.surface0;

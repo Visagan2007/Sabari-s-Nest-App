@@ -28,14 +28,15 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
 
   Future<void> _fetchTickets() async {
     if (!mounted) return;
-    setState(() => _isLoading = true);
+    // Only show the full-screen spinner on the very first load; refreshes keep
+    // the current list on screen.
+    if (_tickets.isEmpty) setState(() => _isLoading = true);
     
     try {
       final res = await _supabase
           .from('tickets')
           .select('id, display_id, title, status, priority, created_at, categories(name), profiles:student_id(name, room_no)')
-          .neq('status', 'Resolved')
-          .neq('status', 'Closed')
+          .not('status', 'in', '(Resolved,Closed,resolved,closed)')
           .order('created_at', ascending: false);
 
       if (mounted) {
@@ -57,19 +58,25 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
   }
 
   void _calculateStats() {
-    _openCount = _tickets.where((t) => t['status'] == 'Open').length;
-    _inProgressCount = _tickets.where((t) => t['status'] == 'In Progress' || t['status'] == 'Assigned').length;
+    _openCount = _tickets.where((t) {
+      final s = (t['status'] ?? '').toString().toLowerCase();
+      return s == 'open';
+    }).length;
+    _inProgressCount = _tickets.where((t) {
+      final s = (t['status'] ?? '').toString().toLowerCase();
+      return s == 'in progress' || s == 'assigned';
+    }).length;
   }
 
   Color _getStatusColor(String status) {
-    switch (status) {
-      case 'Open': return ThemeColors.ink500;
-      case 'Assigned':
-      case 'In Progress': return ThemeColors.statusInfo;
-      case 'Resolved':
-      case 'Closed': return ThemeColors.brand700;
-      case 'Rejected': return ThemeColors.statusDanger;
-      case 'On Hold': return ThemeColors.statusWarning;
+    switch (status.trim().toLowerCase()) {
+      case 'open': return ThemeColors.ink500;
+      case 'assigned':
+      case 'in progress': return ThemeColors.statusInfo;
+      case 'resolved':
+      case 'closed': return ThemeColors.brand700;
+      case 'rejected': return ThemeColors.statusDanger;
+      case 'on hold': return ThemeColors.statusWarning;
       default: return ThemeColors.ink500;
     }
   }
@@ -143,9 +150,12 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
                         builder: (context) {
                           final filtered = _tickets.where((t) {
                             if (_statusFilter == 'All') return true;
-                            if (_statusFilter == 'Urgent') return t['priority'] == 'Urgent';
-                            if (_statusFilter == 'In Progress') return t['status'] == 'In Progress' || t['status'] == 'Assigned';
-                            return t['status'] == _statusFilter;
+                            final s = (t['status'] ?? '').toString().toLowerCase();
+                            final p = (t['priority'] ?? '').toString().toLowerCase();
+                            if (_statusFilter == 'Urgent') return p == 'urgent' || p == 'high';
+                            if (_statusFilter == 'In Progress') return s == 'in progress' || s == 'assigned';
+                            if (_statusFilter == 'Open') return s == 'open';
+                            return s == _statusFilter.toLowerCase();
                           }).toList();
                           return ListView.builder(
                             shrinkWrap: true,
@@ -203,13 +213,16 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
   }
 
   Widget _buildAdminTicketCard(Map<String, dynamic> ticket) {
-    final status = ticket['status'] as String;
-    final priority = ticket['priority'] as String;
-    final displayId = ticket['display_id'] ?? 'TKT-0000';
-    final studentName = (ticket['profiles'] != null && ticket['profiles'] is Map) ? ticket['profiles']['name'] : 'Student';
-    final studentRoom = (ticket['profiles'] != null && ticket['profiles'] is Map) ? ticket['profiles']['room_no'] : '?';
-    final catName = (ticket['categories'] != null && ticket['categories'] is Map) ? ticket['categories']['name'] : 'Ticket';
-    final timeAgo = _getTimeAgo(DateTime.parse(ticket['created_at']));
+    final status = ticket['status']?.toString() ?? 'Open';
+    final priority = ticket['priority']?.toString() ?? 'Medium';
+    final displayId = ticket['display_id']?.toString() ?? 'TKT-0000';
+    final profile = ticket['profiles'] is Map ? ticket['profiles'] as Map : null;
+    final category = ticket['categories'] is Map ? ticket['categories'] as Map : null;
+    final studentName = profile?['name']?.toString() ?? 'Student';
+    final studentRoom = profile?['room_no']?.toString() ?? '?';
+    final catName = category?['name']?.toString() ?? 'Ticket';
+    final createdAt = DateTime.tryParse(ticket['created_at']?.toString() ?? '');
+    final timeAgo = createdAt != null ? _getTimeAgo(createdAt) : '';
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 12.0),
@@ -218,7 +231,7 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
           Navigator.push(
             context,
             MaterialPageRoute(
-              builder: (context) => AdminTicketDetailScreen(ticketId: ticket['id']),
+              builder: (context) => AdminTicketDetailScreen(ticketId: ticket['id'].toString()),
             ),
           ).then((_) => _fetchTickets()); // Refresh on return
         },
@@ -259,17 +272,17 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
                 ],
               ),
               const SizedBox(height: 12),
-              Text(ticket['title'], style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: ThemeColors.ink900), maxLines: 1, overflow: TextOverflow.ellipsis),
+              Text(ticket['title']?.toString() ?? 'Untitled', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: ThemeColors.ink900), maxLines: 1, overflow: TextOverflow.ellipsis),
               const SizedBox(height: 8),
               Row(
                 children: [
                   Icon(Icons.person, size: 14, color: ThemeColors.ink500),
                   const SizedBox(width: 4),
-                  Text('$studentName (Room $studentRoom)', style: TextStyle(color: ThemeColors.ink500, fontSize: 12)),
+                  Flexible(child: Text('$studentName (Room $studentRoom)', style: TextStyle(color: ThemeColors.ink500, fontSize: 12), maxLines: 1, overflow: TextOverflow.ellipsis)),
                   const SizedBox(width: 12),
                   Icon(Icons.category, size: 14, color: ThemeColors.ink500),
                   const SizedBox(width: 4),
-                  Text(catName, style: TextStyle(color: ThemeColors.ink500, fontSize: 12)),
+                  Flexible(child: Text(catName, style: TextStyle(color: ThemeColors.ink500, fontSize: 12), maxLines: 1, overflow: TextOverflow.ellipsis)),
                 ],
               ),
             ],
@@ -281,7 +294,7 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
 
   String _getTimeAgo(DateTime date) {
     // H6 Fix: Use TimeService.now() for timezone consistency
-    final diff = TimeService.now().difference(date);
+    final diff = TimeService.nowUtc().difference(date);
     if (diff.inDays > 1) return '${diff.inDays}d';
     if (diff.inDays == 1) return '1d';
     if (diff.inHours > 0) return '${diff.inHours}h';

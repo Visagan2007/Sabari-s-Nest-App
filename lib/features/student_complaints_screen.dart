@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:intl/intl.dart';
 import '../main.dart'; // AppColors
@@ -79,7 +80,7 @@ class _StudentComplaintsScreenState extends State<StudentComplaintsScreen> {
                 left: 24,
                 right: 24,
                 top: 24,
-                bottom: MediaQuery.of(context).viewInsets.bottom + 24,
+                bottom: MediaQuery.viewInsetsOf(context).bottom + 24,
               ),
               child: SingleChildScrollView(
                 child: Column(
@@ -313,12 +314,7 @@ class _StudentComplaintsScreenState extends State<StudentComplaintsScreen> {
 
         await _fetchComplaints();
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: const Text('Complaint submitted successfully!'),
-              backgroundColor: ThemeColors.brand700,
-            ),
-          );
+          HapticFeedback.lightImpact();
         }
       } catch (e) {
         titleController.dispose();
@@ -462,8 +458,9 @@ class _StudentComplaintsScreenState extends State<StudentComplaintsScreen> {
     final title = complaint['title'] as String? ?? 'Untitled';
     final description = complaint['description'] as String? ?? '';
     final priority = complaint['priority'] as String? ?? 'medium';
-    final createdAt = complaint['created_at'] != null
-        ? DateFormat('dd MMM yyyy, hh:mm a').format(DateTime.parse(complaint['created_at']).toLocal())
+    final parsedDate = complaint['created_at'] != null ? DateTime.tryParse(complaint['created_at'].toString()) : null;
+    final createdAt = parsedDate != null
+        ? DateFormat('dd MMM yyyy, hh:mm a').format(parsedDate.toLocal())
         : 'Unknown';
 
     return Padding(
@@ -495,7 +492,7 @@ class _StudentComplaintsScreenState extends State<StudentComplaintsScreen> {
                         Text(category, style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: ThemeColors.ink500, letterSpacing: 0.5)),
                         const SizedBox(height: 2),
                         SizedBox(
-                          width: MediaQuery.of(context).size.width * 0.4,
+                          width: MediaQuery.sizeOf(context).width * 0.4,
                           child: Text(
                             title,
                             style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: ThemeColors.ink900),

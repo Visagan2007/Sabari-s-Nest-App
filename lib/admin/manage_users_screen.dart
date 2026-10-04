@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../main.dart'; // To access AppColors
+import '../shared/admin_actions_bus.dart';
 
 class ManageUsersScreen extends StatefulWidget {
   const ManageUsersScreen({super.key});
@@ -26,6 +27,7 @@ class _ManageUsersScreenState extends State<ManageUsersScreen> {
       // Assuming you have a 'profiles' table that stores user data.
       // If not, this might fail and need adjustment depending on your DB schema.
       final response = await _supabase.from('profiles').select('id, name, phone, guardian_phone, role, avatar_url').neq('role', 'admin').neq('role', 'warden');
+      if (!mounted) return;
       setState(() {
         _users = List<Map<String, dynamic>>.from(response);
       });
@@ -69,31 +71,11 @@ class _ManageUsersScreenState extends State<ManageUsersScreen> {
       // Call the RPC function we created in SQL
       await _supabase.rpc('delete_user_by_id', params: {'target_user_id': userId});
       
-      // Broadcast on the SAME channel name students subscribe to ('admin_actions')
-      // so their StudentDashboard realtime listener actually receives user_deleted.
-      final channel = _supabase.channel('admin_actions');
-      bool cleaned = false;
-      Future<void> cleanup() async {
-        if (cleaned) return;
-        cleaned = true;
-        try { await _supabase.removeChannel(channel); } catch (_) {}
-      }
-      Future.delayed(const Duration(seconds: 4), cleanup);
-      channel.subscribe((status, error) async {
-        if (error != null) { await cleanup(); return; }
-        if (status == RealtimeSubscribeStatus.subscribed) {
-          try {
-            await channel.sendBroadcastMessage(event: 'user_deleted', payload: {'user_id': userId});
-          } catch (_) {}
-          await cleanup();
-        } else if (status == RealtimeSubscribeStatus.channelError ||
-            status == RealtimeSubscribeStatus.timedOut ||
-            status == RealtimeSubscribeStatus.closed) {
-          await cleanup();
-        }
-      });
+      // Broadcast on the shared 'admin_actions' bus so student devices receive user_deleted
+      await AdminActionsBus.instance.broadcast('user_deleted', {'user_id': userId});
       
       // Remove from local list
+      if (!mounted) return;
       setState(() {
         _users.removeWhere((u) => u['id'] == userId);
       });
@@ -128,11 +110,11 @@ class _ManageUsersScreenState extends State<ManageUsersScreen> {
               itemCount: _users.length,
               itemBuilder: (context, index) {
                 final user = _users[index];
-                final name = user['name'] ?? 'Unknown User';
-                final phone = user['phone'] ?? 'No phone';
-                final guardianPhone = user['guardian_phone'] ?? 'No guardian phone';
-                final role = user['role'] ?? 'Resident';
-                final avatarUrl = user['avatar_url'] as String?;
+                final name = user['name']?.toString() ?? 'Unknown User';
+                final phone = user['phone']?.toString() ?? 'No phone';
+                final guardianPhone = user['guardian_phone']?.toString() ?? 'No guardian phone';
+                final role = user['role']?.toString() ?? 'Resident';
+                final avatarUrl = user['avatar_url']?.toString();
                 
                 return Container(
                   margin: const EdgeInsets.only(bottom: 12),
@@ -182,7 +164,7 @@ class _ManageUsersScreenState extends State<ManageUsersScreen> {
                     trailing: IconButton(
                       icon: Icon(Icons.delete_outline, color: ThemeColors.statusDanger),
                       tooltip: 'Delete Resident',
-                      onPressed: () => _deleteUser(user['id'], name),
+                      onPressed: () => _deleteUser(user['id'].toString(), name),
                     ),
                   ),
                 );

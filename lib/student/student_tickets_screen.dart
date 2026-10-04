@@ -1,7 +1,9 @@
 import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+
 import '../main.dart';
 import '../shared/bouncing_button.dart';
 import '../shared/time_service.dart';
@@ -14,8 +16,7 @@ class StudentTicketsScreen extends StatefulWidget {
   State<StudentTicketsScreen> createState() => _StudentTicketsScreenState();
 }
 
-class _StudentTicketsScreenState extends State<StudentTicketsScreen>
-    with SingleTickerProviderStateMixin {
+class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
   final _supabase = Supabase.instance.client;
 
   bool _isLoading = true;
@@ -60,6 +61,7 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
   // User Profile Data
   String? _userRoom;
   RealtimeChannel? _ticketsChannel;
+  RealtimeChannel? _profileChannel;
 
   // Raise Ticket Form Controllers
   final _titleController = TextEditingController();
@@ -70,6 +72,7 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
   String _selectedLocation = 'My Room';
   String _selectedPriority = 'Medium';
   int? _selectedPresetIndex;
+  final _presetInfoKey = GlobalKey();
 
   // Quick Issue Presets
   final List<_TicketPreset> _presets = const [
@@ -87,7 +90,8 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
       title: 'Tube Light / Bulb Fused',
       categoryKeyword: 'electrical',
       priority: 'Medium',
-      defaultDesc: 'Room light is flickering or completely dead and needs replacement.',
+      defaultDesc:
+          'Room light is flickering or completely dead and needs replacement.',
     ),
     _TicketPreset(
       label: 'Tap Leaking',
@@ -135,7 +139,8 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
       title: 'Study Chair / Desk Damaged',
       categoryKeyword: 'furnit',
       priority: 'Low',
-      defaultDesc: 'Study table or chair leg is wobbly/broken and needs maintenance.',
+      defaultDesc:
+          'Study table or chair leg is wobbly/broken and needs maintenance.',
     ),
   ];
 
@@ -158,6 +163,9 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
   void dispose() {
     if (_ticketsChannel != null) {
       _supabase.removeChannel(_ticketsChannel!);
+    }
+    if (_profileChannel != null) {
+      _supabase.removeChannel(_profileChannel!);
     }
     _activeSearchController.dispose();
     _titleController.dispose();
@@ -190,24 +198,34 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
 
   Future<void> _fetchCategories() async {
     try {
-      final res = await _supabase.from('categories').select('id, name').order('name');
+      final res = await _supabase
+          .from('categories')
+          .select('id, name')
+          .order('name');
       if (mounted && res.isNotEmpty) {
         setState(() {
           final dbCats = List<Map<String, dynamic>>.from(res);
           // If DB has categories, map their real DB IDs to our list
           final updatedList = <Map<String, dynamic>>[];
           for (final dbCat in dbCats) {
-            updatedList.add({
-              'id': dbCat['id'],
-              'name': dbCat['name'],
-            });
+            updatedList.add({'id': dbCat['id'], 'name': dbCat['name']});
           }
           // Ensure common categories exist
           for (final def in [
-            'Electrical', 'Plumbing', 'Internet/Wi-Fi',
-            'Housekeeping', 'Furniture', 'Mess/Food', 'Doors & Locks', 'Other'
+            'Electrical',
+            'Plumbing',
+            'Internet/Wi-Fi',
+            'Housekeeping',
+            'Furniture',
+            'Mess/Food',
+            'Doors & Locks',
+            'Other',
           ]) {
-            if (!updatedList.any((c) => (c['name'] ?? '').toString().toLowerCase().contains(def.toLowerCase()))) {
+            if (!updatedList.any(
+              (c) => (c['name'] ?? '').toString().toLowerCase().contains(
+                def.toLowerCase(),
+              ),
+            )) {
               updatedList.add({'id': def, 'name': def});
             }
           }
@@ -228,14 +246,19 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
 
   Future<void> _fetchTickets() async {
     if (!mounted) return;
-    setState(() => _isLoading = true);
     final user = _supabase.auth.currentUser;
-    if (user == null) return;
+    if (user == null) {
+      setState(() => _isLoading = false);
+      return;
+    }
+    setState(() => _isLoading = true);
 
     try {
       final res = await _supabase
           .from('tickets')
-          .select('id, display_id, title, description, location, status, priority, created_at, updated_at, categories(id, name)')
+          .select(
+            'id, display_id, title, description, location, status, priority, created_at, updated_at, categories(id, name)',
+          )
           .eq('student_id', user.id)
           .neq('status', 'Resolved')
           .neq('status', 'Closed')
@@ -243,8 +266,12 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
           .order('created_at', ascending: false);
 
       if (mounted) {
+        final activeList = List<Map<String, dynamic>>.from(res).where((t) {
+          final s = (t['status'] ?? '').toString().trim().toLowerCase();
+          return s != 'resolved' && s != 'closed' && s != 'rejected';
+        }).toList();
         setState(() {
-          _activeTickets = List<Map<String, dynamic>>.from(res);
+          _activeTickets = activeList;
         });
       }
     } catch (e) {
@@ -276,6 +303,23 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
           },
         )
         .subscribe();
+
+    _profileChannel = _supabase
+        .channel('student_tickets_profile_${user.id}')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'profiles',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'id',
+            value: user.id,
+          ),
+          callback: (payload) {
+            _fetchProfile();
+          },
+        )
+        .subscribe();
   }
 
   void _applyPreset(_TicketPreset preset, int index) {
@@ -298,6 +342,228 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
         }
       }
     });
+  }
+
+  void _showFancyPresetTooltip(BuildContext context) {
+    HapticFeedback.lightImpact();
+    final renderBox =
+        _presetInfoKey.currentContext?.findRenderObject() as RenderBox?;
+    final offset =
+        renderBox?.localToGlobal(Offset.zero) ?? const Offset(60, 250);
+    final size = renderBox?.size ?? const Size(20, 20);
+
+    final mediaQuery = MediaQuery.of(context);
+    final screenWidth = mediaQuery.size.width;
+    final screenHeight = mediaQuery.size.height;
+    final isDark = ThemeColors.isDark;
+
+    const double horizontalMargin = 20.0;
+    final double cardWidth = screenWidth - (horizontalMargin * 2);
+    final double iconCenterX = offset.dx + (size.width / 2);
+    final double relativeX =
+        (iconCenterX - horizontalMargin).clamp(16.0, cardWidth - 16.0);
+    final double alignX = ((relativeX / cardWidth) * 2.0) - 1.0;
+
+    // Check if tooltip should open above or below
+    const double estimatedTooltipHeight = 115.0;
+    final bool showAbove =
+        (offset.dy + size.height + 8 + estimatedTooltipHeight) >
+            (screenHeight - 80);
+    final double tooltipTop = showAbove
+        ? (offset.dy - estimatedTooltipHeight - 8)
+        : (offset.dy + size.height + 8);
+    final double alignY = showAbove ? 1.0 : -1.0;
+
+    final baseBgColor =
+        isDark ? const Color(0xFF1E2D25) : const Color(0xFF263D36);
+    final borderColor = (isDark
+            ? const Color(0xFF81C784)
+            : const Color(0xFF83BBAE))
+        .withValues(alpha: 0.4);
+
+    showGeneralDialog(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: 'Presets Info',
+      barrierColor: Colors.black.withValues(alpha: 0.25),
+      transitionDuration: const Duration(milliseconds: 280),
+      pageBuilder: (dialogContext, anim1, anim2) => const SizedBox.shrink(),
+      transitionBuilder: (dialogContext, anim, secondaryAnim, child) {
+        final curvedAnim = CurvedAnimation(
+          parent: anim,
+          curve: Curves.easeOutBack,
+          reverseCurve: Curves.easeInCubic,
+        );
+
+        return Stack(
+          children: [
+            // Tap outside to dismiss
+            Positioned.fill(
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => Navigator.of(dialogContext).pop(),
+              ),
+            ),
+
+            // Animated Tooltip Popup with spring scale from the (i) icon
+            Positioned(
+              top: tooltipTop,
+              left: horizontalMargin,
+              right: horizontalMargin,
+              child: ScaleTransition(
+                scale: curvedAnim,
+                alignment: Alignment(alignX, alignY),
+                child: FadeTransition(
+                  opacity: anim,
+                  child: Material(
+                    color: Colors.transparent,
+                    child: GestureDetector(
+                      onTap: () => Navigator.of(dialogContext).pop(),
+                      child: Stack(
+                        clipBehavior: Clip.none,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 12,
+                            ),
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.topLeft,
+                                end: Alignment.bottomRight,
+                                colors: isDark
+                                    ? const [
+                                        Color(0xFF1E2D25),
+                                        Color(0xFF121B16),
+                                      ]
+                                    : const [
+                                        Color(0xFF263D36),
+                                        Color(0xFF182A24),
+                                      ],
+                              ),
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(
+                                color: borderColor,
+                                width: 1.2,
+                              ),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: Colors.black.withValues(alpha: 0.35),
+                                  blurRadius: 18,
+                                  spreadRadius: 1,
+                                  offset: const Offset(0, 6),
+                                ),
+                                BoxShadow(
+                                  color: (isDark
+                                          ? const Color(0xFF81C784)
+                                          : ThemeColors.brand700)
+                                      .withValues(alpha: 0.18),
+                                  blurRadius: 12,
+                                  spreadRadius: 0,
+                                  offset: const Offset(0, 2),
+                                ),
+                              ],
+                            ),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 6,
+                                        vertical: 2,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xFF81C784)
+                                            .withValues(alpha: 0.2),
+                                        borderRadius: BorderRadius.circular(6),
+                                        border: Border.all(
+                                          color: const Color(0xFF81C784)
+                                              .withValues(alpha: 0.4),
+                                          width: 0.8,
+                                        ),
+                                      ),
+                                      child: const Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(
+                                            Icons.bolt_rounded,
+                                            size: 11,
+                                            color: Color(0xFF81C784),
+                                          ),
+                                          SizedBox(width: 2.5),
+                                          Text(
+                                            'AUTO-FILL',
+                                            style: TextStyle(
+                                              fontSize: 9,
+                                              fontWeight: FontWeight.bold,
+                                              letterSpacing: 0.6,
+                                              color: Color(0xFF81C784),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    const Expanded(
+                                      child: Text(
+                                        'Quick Presets',
+                                        style: TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                      ),
+                                    ),
+                                    Icon(
+                                      Icons.close_rounded,
+                                      size: 16,
+                                      color:
+                                          Colors.white.withValues(alpha: 0.6),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 6),
+                                const Text(
+                                  'Tap any preset card below to instantly set the category, urgency, and issue details.',
+                                  style: TextStyle(
+                                    color: Color(0xFFD4E3DC),
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.normal,
+                                    height: 1.35,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+
+                          // Triangle Caret pointing directly to (i) icon
+                          Positioned(
+                            top: showAbove ? null : -6.0,
+                            bottom: showAbove ? -6.0 : null,
+                            left: relativeX - 6.0,
+                            child: CustomPaint(
+                              size: const Size(12, 7),
+                              painter: _TooltipCaretPainter(
+                                color: baseBgColor,
+                                borderColor: borderColor,
+                                isPointingUp: !showAbove,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
   }
 
   Future<void> _submitTicket() async {
@@ -324,7 +590,9 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
 
     if (desc.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please add a short description of the issue.')),
+        const SnackBar(
+          content: Text('Please add a short description of the issue.'),
+        ),
       );
       return;
     }
@@ -347,12 +615,17 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
 
       // Only pass category_id if it's a valid DB UUID
       if (_selectedCategoryId != null &&
-          RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
-              .hasMatch(_selectedCategoryId!)) {
+          RegExp(
+            r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+          ).hasMatch(_selectedCategoryId!)) {
         ticketData['category_id'] = _selectedCategoryId;
       }
 
-      final inserted = await _supabase.from('tickets').insert(ticketData).select().maybeSingle();
+      final inserted = await _supabase
+          .from('tickets')
+          .insert(ticketData)
+          .select()
+          .maybeSingle();
 
       // Log activity if possible
       if (inserted != null && inserted['id'] != null) {
@@ -368,25 +641,6 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
 
       if (mounted) {
         HapticFeedback.heavyImpact();
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            backgroundColor: const Color(0xFF1B5E20),
-            behavior: SnackBarBehavior.floating,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-            content: Row(
-              children: const [
-                Icon(Icons.check_circle_rounded, color: Colors.white),
-                SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    'Ticket submitted successfully! Our maintenance team is on it.',
-                    style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        );
 
         // Reset form
         _titleController.clear();
@@ -405,9 +659,9 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to submit ticket: $e')),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('Failed to submit ticket: $e')));
       }
     } finally {
       if (mounted) {
@@ -424,7 +678,11 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
         title: Text(
           'Cancel Ticket?',
-          style: TextStyle(color: ThemeColors.ink900, fontWeight: FontWeight.bold, fontSize: 18),
+          style: TextStyle(
+            color: ThemeColors.ink900,
+            fontWeight: FontWeight.bold,
+            fontSize: 18,
+          ),
         ),
         content: Text(
           'Are you sure you want to cancel ticket "$title"? This action will close the request.',
@@ -433,7 +691,13 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
-            child: Text('Keep Ticket', style: TextStyle(color: ThemeColors.ink500, fontWeight: FontWeight.w600)),
+            child: Text(
+              'Keep Ticket',
+              style: TextStyle(
+                color: ThemeColors.ink500,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
           ),
           ElevatedButton(
             onPressed: () => Navigator.pop(ctx, true),
@@ -441,9 +705,14 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
               backgroundColor: ThemeColors.statusDanger,
               foregroundColor: Colors.white,
               elevation: 0,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
             ),
-            child: const Text('Yes, Cancel', style: TextStyle(fontWeight: FontWeight.bold)),
+            child: const Text(
+              'Yes, Cancel',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
           ),
         ],
       ),
@@ -451,7 +720,10 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
 
     if (confirm == true) {
       try {
-        await _supabase.from('tickets').update({'status': 'Closed'}).eq('id', ticketId);
+        await _supabase
+            .from('tickets')
+            .update({'status': 'Closed'})
+            .eq('id', ticketId);
         final user = _supabase.auth.currentUser;
         if (user != null) {
           try {
@@ -465,15 +737,12 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
         }
         _fetchTickets();
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Ticket cancelled successfully.')),
-          );
+          HapticFeedback.lightImpact();
         }
       } catch (e) {
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Error: $e')),
-          );
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text('Error: $e')));
         }
       }
     }
@@ -483,43 +752,91 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
 
   static IconData _getCategoryIcon(String? categoryName) {
     final name = (categoryName ?? '').toLowerCase();
-    if (name.contains('electr') || name.contains('power') || name.contains('light')) return Icons.bolt_rounded;
-    if (name.contains('plumb') || name.contains('water') || name.contains('tap')) return Icons.water_drop_rounded;
-    if (name.contains('wifi') || name.contains('internet') || name.contains('network')) return Icons.wifi_rounded;
-    if (name.contains('clean') || name.contains('house') || name.contains('sweep')) return Icons.cleaning_services_rounded;
-    if (name.contains('furnit') || name.contains('chair') || name.contains('desk') || name.contains('bed')) return Icons.chair_rounded;
-    if (name.contains('mess') || name.contains('food') || name.contains('dining')) return Icons.restaurant_rounded;
-    if (name.contains('secu') || name.contains('door') || name.contains('lock') || name.contains('gate')) return Icons.shield_rounded;
-    if (name.contains('room')) return Icons.swap_horiz_rounded;
+    if (name.contains('electr') ||
+        name.contains('power') ||
+        name.contains('light')) {
+      return Icons.bolt_rounded;
+    }
+    if (name.contains('plumb') ||
+        name.contains('water') ||
+        name.contains('tap')) {
+      return Icons.water_drop_rounded;
+    }
+    if (name.contains('wifi') ||
+        name.contains('internet') ||
+        name.contains('network')) {
+      return Icons.wifi_rounded;
+    }
+    if (name.contains('clean') ||
+        name.contains('house') ||
+        name.contains('sweep')) {
+      return Icons.cleaning_services_rounded;
+    }
+    if (name.contains('furnit') ||
+        name.contains('chair') ||
+        name.contains('desk') ||
+        name.contains('bed')) {
+      return Icons.chair_rounded;
+    }
+    if (name.contains('mess') ||
+        name.contains('food') ||
+        name.contains('dining')) {
+      return Icons.restaurant_rounded;
+    }
+    if (name.contains('secu') ||
+        name.contains('door') ||
+        name.contains('lock') ||
+        name.contains('gate')) {
+      return Icons.shield_rounded;
+    }
+    if (name.contains('room')) {
+      return Icons.swap_horiz_rounded;
+    }
     return Icons.handyman_rounded;
   }
 
   static Color _getCategoryColor(String? categoryName) {
     final name = (categoryName ?? '').toLowerCase();
-    if (name.contains('electr') || name.contains('power')) return const Color(0xFFF59E0B);
-    if (name.contains('plumb') || name.contains('water')) return const Color(0xFF0284C7);
-    if (name.contains('wifi') || name.contains('internet')) return const Color(0xFF8B5CF6);
-    if (name.contains('clean') || name.contains('house')) return const Color(0xFF10B981);
-    if (name.contains('furnit')) return const Color(0xFFD97706);
-    if (name.contains('mess') || name.contains('food')) return const Color(0xFFF97316);
-    if (name.contains('secu') || name.contains('door') || name.contains('lock')) return const Color(0xFF6366F1);
-    if (name.contains('room')) return const Color(0xFF06B6D4);
+    if (name.contains('electr') || name.contains('power')) {
+      return const Color(0xFFF59E0B);
+    }
+    if (name.contains('plumb') || name.contains('water')) {
+      return const Color(0xFF0284C7);
+    }
+    if (name.contains('wifi') || name.contains('internet')) {
+      return const Color(0xFF8B5CF6);
+    }
+    if (name.contains('clean') || name.contains('house')) {
+      return const Color(0xFF10B981);
+    }
+    if (name.contains('furnit')) {
+      return const Color(0xFFD97706);
+    }
+    if (name.contains('mess') || name.contains('food')) {
+      return const Color(0xFFF97316);
+    }
+    if (name.contains('secu') || name.contains('door') || name.contains('lock')) {
+      return const Color(0xFF6366F1);
+    }
+    if (name.contains('room')) {
+      return const Color(0xFF06B6D4);
+    }
     return const Color(0xFF4B5563);
   }
 
   static Color _getStatusColor(String status) {
-    switch (status) {
-      case 'Open':
+    switch (status.trim().toLowerCase()) {
+      case 'open':
         return const Color(0xFFF59E0B); // Amber
-      case 'Assigned':
-      case 'In Progress':
+      case 'assigned':
+      case 'in progress':
         return const Color(0xFF0284C7); // Cyan
-      case 'Resolved':
-      case 'Closed':
+      case 'resolved':
+      case 'closed':
         return const Color(0xFF10B981); // Emerald
-      case 'Rejected':
+      case 'rejected':
         return const Color(0xFFEF4444); // Crimson
-      case 'On Hold':
+      case 'on hold':
         return const Color(0xFFEA580C); // Orange
       default:
         return const Color(0xFF6B7280);
@@ -527,21 +844,21 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
   }
 
   static Color _getPriorityColor(String priority) {
-    switch (priority) {
-      case 'Urgent':
+    switch (priority.trim().toLowerCase()) {
+      case 'urgent':
         return const Color(0xFFEF4444);
-      case 'High':
+      case 'high':
         return const Color(0xFFF97316);
-      case 'Medium':
+      case 'medium':
         return const Color(0xFF3B82F6);
-      case 'Low':
+      case 'low':
       default:
         return const Color(0xFF10B981);
     }
   }
 
   String _getTimeAgo(DateTime date) {
-    final diff = TimeService.now().difference(date);
+    final diff = TimeService.nowUtc().difference(date);
     if (diff.inDays > 1) return '${diff.inDays}d ago';
     if (diff.inDays == 1) return 'Yesterday';
     if (diff.inHours > 0) return '${diff.inHours}h ago';
@@ -555,25 +872,41 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: ThemeColors.surface,
-      body: SafeArea(
-        child: Column(
-          children: [
-            _buildSegmentedControl(),
-            Expanded(
-              child: _isLoading && _activeTickets.isEmpty
-                  ? Center(child: CircularProgressIndicator(color: ThemeColors.brand700))
-                  : RefreshIndicator(
-                      onRefresh: _fetchTickets,
+      body: Column(
+        children: [
+          _buildSegmentedControl(),
+          Expanded(
+            child: _isLoading && _activeTickets.isEmpty
+                ? Center(
+                    child: CircularProgressIndicator(
                       color: ThemeColors.brand700,
-                      backgroundColor: ThemeColors.surface0,
-                      child: AnimatedSwitcher(
-                        duration: const Duration(milliseconds: 250),
+                    ),
+                  )
+                : RefreshIndicator(
+                    onRefresh: _fetchTickets,
+                    color: ThemeColors.brand700,
+                    backgroundColor: ThemeColors.surface0,
+                    child: KeyedSubtree(
+                      key: ValueKey(_selectedTab),
+                      child: TweenAnimationBuilder<double>(
+                        tween: Tween<double>(begin: 0.0, end: 1.0),
+                        duration: const Duration(milliseconds: 350),
+                        curve: Curves.easeOutCubic,
+                        builder: (context, progress, child) {
+                          return Transform.translate(
+                            offset: Offset(0, 18 * (1.0 - progress)),
+                            child: Opacity(
+                              opacity: progress.clamp(0.0, 1.0),
+                              child: child,
+                            ),
+                          );
+                        },
                         child: _buildCurrentTabView(),
                       ),
                     ),
-            ),
-          ],
-        ),
+                  ),
+          ),
+        ],
       ),
     );
   }
@@ -581,12 +914,13 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
   // --- Segmented Slider Bar ---
 
   Widget _buildSegmentedControl() {
-    final isDark = ThemeColors.isDark;
+    final activeCount = _activeTickets.length;
     const tabCount = 2;
+    final isDark = ThemeColors.isDark;
 
     return Container(
       color: ThemeColors.surface0,
-      padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 350),
         curve: Curves.easeInOut,
@@ -606,9 +940,9 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
             final tabWidth = constraints.maxWidth / tabCount;
             return Stack(
               children: [
-                // Sliding Active Indicator Pill
+                // Sliding Active Indicator Pill with Spring Momentum
                 AnimatedPositioned(
-                  duration: const Duration(milliseconds: 350),
+                  duration: const Duration(milliseconds: 380),
                   curve: Curves.easeOutBack,
                   left: (_selectedTab * tabWidth) + 3,
                   top: 3,
@@ -618,8 +952,15 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
                     duration: const Duration(milliseconds: 300),
                     curve: Curves.easeOut,
                     decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(9),
-                      color: isDark ? const Color(0xFF1E2D25) : Colors.white,
+                      borderRadius: BorderRadius.circular(10),
+                      gradient: isDark
+                          ? const LinearGradient(
+                              begin: Alignment.topLeft,
+                              end: Alignment.bottomRight,
+                              colors: [Color(0xFF26332C), Color(0xFF1A2420)],
+                            )
+                          : null,
+                      color: isDark ? null : Colors.white,
                       border: Border.all(
                         color: isDark
                             ? const Color(0xFF81C784).withValues(alpha: 0.4)
@@ -628,7 +969,9 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
                       ),
                       boxShadow: [
                         BoxShadow(
-                          color: Colors.black.withValues(alpha: isDark ? 0.35 : 0.08),
+                          color: Colors.black.withValues(
+                            alpha: isDark ? 0.45 : 0.08,
+                          ),
                           blurRadius: 8,
                           offset: const Offset(0, 2),
                         ),
@@ -637,7 +980,7 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
                   ),
                 ),
 
-                // Tab Buttons
+                // Interactive Tab Options
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
@@ -645,13 +988,15 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
                       index: 0,
                       title: 'Active Complaints',
                       icon: Icons.pending_actions_rounded,
-                      badgeCount: _activeTickets.isNotEmpty ? _activeTickets.length : null,
-                      showLiveDot: _activeTickets.isNotEmpty,
+                      iconTurns: 0.05,
+                      badgeCount: activeCount > 0 ? activeCount : null,
+                      showLiveDot: activeCount > 0,
                     ),
                     _buildSliderTab(
                       index: 1,
                       title: 'Raise Ticket',
                       icon: Icons.add_circle_outline_rounded,
+                      iconTurns: 0.25,
                     ),
                   ],
                 ),
@@ -667,6 +1012,7 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
     required int index,
     required String title,
     required IconData icon,
+    double iconTurns = 0.0,
     int? badgeCount,
     bool showLiveDot = false,
   }) {
@@ -689,68 +1035,138 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
           },
           child: AnimatedOpacity(
             duration: const Duration(milliseconds: 250),
-            opacity: isActive ? 1.0 : 0.65,
-            child: Center(
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(
-                    icon,
-                    size: 15,
-                    color: isActive
-                        ? (isDark ? const Color(0xFF81C784) : ThemeColors.brand700)
-                        : ThemeColors.ink500,
-                  ),
-                  const SizedBox(width: 5),
-                  Text(
-                    title,
-                    style: TextStyle(
-                      fontFamily: 'Inter',
-                      fontSize: 12,
-                      fontWeight: isActive ? FontWeight.bold : FontWeight.w500,
-                      color: isActive
-                          ? (isDark ? Colors.white : ThemeColors.ink900)
-                          : ThemeColors.ink500,
-                    ),
-                  ),
-                  if (badgeCount != null) ...[
-                    const SizedBox(width: 5),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 5.5, vertical: 1.5),
-                      constraints: const BoxConstraints(minWidth: 16, minHeight: 16),
-                      decoration: BoxDecoration(
-                        color: isActive
-                            ? (isDark ? const Color(0xFF81C784) : ThemeColors.brand700)
-                            : (isDark ? const Color(0xFF1E2D25) : ThemeColors.mint100),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Center(
-                        child: Text(
-                          '$badgeCount',
-                          style: TextStyle(
-                            fontSize: 9.5,
-                            fontWeight: FontWeight.bold,
+            opacity: isActive ? 1.0 : 0.6,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 5),
+              child: Center(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      // Animated Icon with Rotation & Spring Scale Pop
+                      AnimatedRotation(
+                        turns: isActive ? iconTurns : 0.0,
+                        duration: const Duration(milliseconds: 400),
+                        curve: Curves.easeOutBack,
+                        child: AnimatedScale(
+                          scale: isActive ? 1.08 : 0.95,
+                          duration: const Duration(milliseconds: 300),
+                          curve: Curves.easeOutBack,
+                          child: Icon(
+                            icon,
+                            size: 14,
                             color: isActive
-                                ? (isDark ? const Color(0xFF0F1A13) : Colors.white)
-                                : (isDark ? const Color(0xFF81C784) : ThemeColors.brand700),
-                            height: 1.1,
+                                ? (isDark
+                                    ? const Color(0xFF81C784)
+                                    : ThemeColors.brand700)
+                                : ThemeColors.ink500,
                           ),
                         ),
                       ),
-                    ),
-                  ] else if (showLiveDot) ...[
-                    const SizedBox(width: 4),
-                    Container(
-                      width: 5,
-                      height: 5,
-                      decoration: const BoxDecoration(
-                        color: Color(0xFFF59E0B),
-                        shape: BoxShape.circle,
+                      const SizedBox(width: 4),
+
+                      // Animated Label
+                      AnimatedDefaultTextStyle(
+                        duration: const Duration(milliseconds: 250),
+                        overflow: TextOverflow.ellipsis,
+                        maxLines: 1,
+                        style: TextStyle(
+                          fontFamily: 'Inter',
+                          fontSize: 11.5,
+                          fontWeight:
+                              isActive ? FontWeight.bold : FontWeight.w500,
+                          letterSpacing: -0.15,
+                          color: isActive
+                              ? (isDark ? Colors.white : ThemeColors.ink900)
+                              : ThemeColors.ink500,
+                        ),
+                        child: Text(title),
                       ),
-                    ),
-                  ],
-                ],
+
+                      // Live Dot or Badge Counter
+                      if (badgeCount != null) ...[
+                        const SizedBox(width: 4),
+                        AnimatedContainer(
+                          duration: const Duration(milliseconds: 250),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 5,
+                            vertical: 1,
+                          ),
+                          constraints: const BoxConstraints(
+                            minWidth: 16,
+                            minHeight: 16,
+                          ),
+                          decoration: BoxDecoration(
+                            color: isActive
+                                ? (isDark
+                                    ? const Color(0xFF81C784)
+                                    : ThemeColors.brand700)
+                                : (isDark
+                                    ? const Color(0xFF1E2D25)
+                                    : ThemeColors.mint100),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: (isActive
+                                      ? Colors.white
+                                      : ThemeColors.brand700)
+                                  .withValues(alpha: 0.25),
+                              width: 0.8,
+                            ),
+                            boxShadow: isActive
+                                ? [
+                                    BoxShadow(
+                                      color: (isDark
+                                              ? const Color(0xFF81C784)
+                                              : ThemeColors.brand700)
+                                          .withValues(alpha: 0.25),
+                                      blurRadius: 4,
+                                      offset: const Offset(0, 1),
+                                    ),
+                                  ]
+                                : null,
+                          ),
+                          child: Center(
+                            child: Text(
+                              '$badgeCount',
+                              style: TextStyle(
+                                fontSize: 9.5,
+                                fontWeight: FontWeight.bold,
+                                color: isActive
+                                    ? (isDark
+                                        ? const Color(0xFF0F1A13)
+                                        : Colors.white)
+                                    : (isDark
+                                        ? const Color(0xFF81C784)
+                                        : ThemeColors.brand700),
+                                height: 1.1,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ] else if (showLiveDot) ...[
+                        const SizedBox(width: 4),
+                        Container(
+                          width: 5.5,
+                          height: 5.5,
+                          decoration: BoxDecoration(
+                            color: ThemeColors.brand700,
+                            shape: BoxShape.circle,
+                            boxShadow: [
+                              BoxShadow(
+                                color: ThemeColors.brand700
+                                    .withValues(alpha: 0.6),
+                                blurRadius: 3,
+                                spreadRadius: 0.5,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
               ),
             ),
           ),
@@ -779,7 +1195,9 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
     // If student has zero active tickets, show clean empty state immediately
     if (_activeTickets.isEmpty) {
       return SingleChildScrollView(
-        physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
+        physics: const AlwaysScrollableScrollPhysics(
+          parent: BouncingScrollPhysics(),
+        ),
         padding: const EdgeInsets.fromLTRB(16, 20, 16, 100),
         child: _buildEmptyActiveState(isFiltered: false),
       );
@@ -794,13 +1212,20 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
       final disp = (t['display_id'] ?? '').toString().toLowerCase();
 
       // Status Filter
-      if (_activeFilter == 'Open' && status != 'Open') return false;
-      if (_activeFilter == 'In Progress' && status != 'In Progress' && status != 'Assigned') return false;
-      if (_activeFilter == 'Urgent' && priority != 'Urgent') return false;
+      final s = status.toLowerCase();
+      final p = priority.toLowerCase();
+      if (_activeFilter == 'Open' && s != 'open') return false;
+      if (_activeFilter == 'In Progress' &&
+          s != 'in progress' &&
+          s != 'assigned') {
+        return false;
+      }
+      if (_activeFilter == 'Urgent' && p != 'urgent') return false;
 
       // Search Query
       if (_activeSearchQuery.isNotEmpty) {
-        final matches = title.contains(_activeSearchQuery) ||
+        final matches =
+            title.contains(_activeSearchQuery) ||
             desc.contains(_activeSearchQuery) ||
             loc.contains(_activeSearchQuery) ||
             disp.contains(_activeSearchQuery);
@@ -809,12 +1234,21 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
       return true;
     }).toList();
 
-    final openCount = _activeTickets.where((t) => t['status'] == 'Open').length;
-    final inProgressCount = _activeTickets.where((t) => t['status'] == 'In Progress' || t['status'] == 'Assigned').length;
-    final urgentCount = _activeTickets.where((t) => t['priority'] == 'Urgent').length;
+    final openCount = _activeTickets
+        .where((t) => (t['status'] ?? '').toString().toLowerCase() == 'open')
+        .length;
+    final inProgressCount = _activeTickets.where((t) {
+      final s = (t['status'] ?? '').toString().toLowerCase();
+      return s == 'in progress' || s == 'assigned';
+    }).length;
+    final urgentCount = _activeTickets
+        .where((t) => (t['priority'] ?? '').toString().toLowerCase() == 'urgent')
+        .length;
 
     return SingleChildScrollView(
-      physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
+      physics: const AlwaysScrollableScrollPhysics(
+        parent: BouncingScrollPhysics(),
+      ),
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 100),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -836,7 +1270,8 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
               physics: const NeverScrollableScrollPhysics(),
               itemCount: filtered.length,
               separatorBuilder: (context, index) => const SizedBox(height: 14),
-              itemBuilder: (context, index) => _buildTicketCard(filtered[index], isActive: true),
+              itemBuilder: (context, index) =>
+                  _buildTicketCard(filtered[index], isActive: true),
             ),
         ],
       ),
@@ -853,17 +1288,37 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
       ),
       child: Row(
         children: [
-          _buildStatItem('Queued', '$open', const Color(0xFFF59E0B), Icons.hourglass_top_rounded),
+          _buildStatItem(
+            'Queued',
+            '$open',
+            const Color(0xFFF59E0B),
+            Icons.hourglass_top_rounded,
+          ),
           Container(width: 1, height: 32, color: ThemeColors.borderCard),
-          _buildStatItem('In Progress', '$inProgress', const Color(0xFF0284C7), Icons.construction_rounded),
+          _buildStatItem(
+            'In Progress',
+            '$inProgress',
+            const Color(0xFF0284C7),
+            Icons.construction_rounded,
+          ),
           Container(width: 1, height: 32, color: ThemeColors.borderCard),
-          _buildStatItem('Urgent', '$urgent', const Color(0xFFEF4444), Icons.priority_high_rounded),
+          _buildStatItem(
+            'Urgent',
+            '$urgent',
+            const Color(0xFFEF4444),
+            Icons.priority_high_rounded,
+          ),
         ],
       ),
     );
   }
 
-  Widget _buildStatItem(String label, String value, Color color, IconData icon) {
+  Widget _buildStatItem(
+    String label,
+    String value,
+    Color color,
+    IconData icon,
+  ) {
     return Expanded(
       child: Row(
         mainAxisAlignment: MainAxisAlignment.center,
@@ -924,11 +1379,19 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
             decoration: InputDecoration(
               hintText: 'Search complaints by title, ID, or room...',
               hintStyle: TextStyle(fontSize: 12.5, color: ThemeColors.ink300),
-              prefixIcon: Icon(Icons.search_rounded, size: 18, color: ThemeColors.ink500),
+              prefixIcon: Icon(
+                Icons.search_rounded,
+                size: 18,
+                color: ThemeColors.ink500,
+              ),
               suffixIcon: _activeSearchQuery.isNotEmpty
                   ? GestureDetector(
                       onTap: () => _activeSearchController.clear(),
-                      child: Icon(Icons.close_rounded, size: 16, color: ThemeColors.ink500),
+                      child: Icon(
+                        Icons.close_rounded,
+                        size: 16,
+                        color: ThemeColors.ink500,
+                      ),
                     )
                   : null,
               border: InputBorder.none,
@@ -944,22 +1407,43 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
           physics: const BouncingScrollPhysics(),
           child: Row(
             children: [
-              _buildFilterChip('All', 'All (${_activeTickets.length})', _activeFilter == 'All', () {
-                setState(() => _activeFilter = 'All');
-              }),
+              _buildFilterChip(
+                'All',
+                'All (${_activeTickets.length})',
+                _activeFilter == 'All',
+                () {
+                  setState(() => _activeFilter = 'All');
+                },
+              ),
               const SizedBox(width: 8),
-              _buildFilterChip('Open', 'Queued ($open)', _activeFilter == 'Open', () {
-                setState(() => _activeFilter = 'Open');
-              }),
+              _buildFilterChip(
+                'Open',
+                'Queued ($open)',
+                _activeFilter == 'Open',
+                () {
+                  setState(() => _activeFilter = 'Open');
+                },
+              ),
               const SizedBox(width: 8),
-              _buildFilterChip('In Progress', 'In Progress ($inProgress)', _activeFilter == 'In Progress', () {
-                setState(() => _activeFilter = 'In Progress');
-              }),
+              _buildFilterChip(
+                'In Progress',
+                'In Progress ($inProgress)',
+                _activeFilter == 'In Progress',
+                () {
+                  setState(() => _activeFilter = 'In Progress');
+                },
+              ),
               if (urgent > 0) ...[
                 const SizedBox(width: 8),
-                _buildFilterChip('Urgent', 'Urgent ($urgent)', _activeFilter == 'Urgent', () {
-                  setState(() => _activeFilter = 'Urgent');
-                }, isDanger: true),
+                _buildFilterChip(
+                  'Urgent',
+                  'Urgent ($urgent)',
+                  _activeFilter == 'Urgent',
+                  () {
+                    setState(() => _activeFilter = 'Urgent');
+                  },
+                  isDanger: true,
+                ),
               ],
             ],
           ),
@@ -968,7 +1452,13 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
     );
   }
 
-  Widget _buildFilterChip(String key, String label, bool isSelected, VoidCallback onTap, {bool isDanger = false}) {
+  Widget _buildFilterChip(
+    String key,
+    String label,
+    bool isSelected,
+    VoidCallback onTap, {
+    bool isDanger = false,
+  }) {
     final isDark = ThemeColors.isDark;
     final activeColor = isDanger
         ? ThemeColors.statusDanger
@@ -1021,7 +1511,8 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
           Container(
             padding: const EdgeInsets.all(18),
             decoration: BoxDecoration(
-              color: (isFiltered ? ThemeColors.ink300 : const Color(0xFF10B981)).withValues(alpha: 0.12),
+              color: (isFiltered ? ThemeColors.ink300 : const Color(0xFF10B981))
+                  .withValues(alpha: 0.12),
               shape: BoxShape.circle,
             ),
             child: Icon(
@@ -1032,7 +1523,9 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
           ),
           const SizedBox(height: 16),
           Text(
-            isFiltered ? 'No complaints match your filters' : 'All clear! No active complaints',
+            isFiltered
+                ? 'No complaints match your filters'
+                : 'All clear! No active complaints',
             style: TextStyle(
               fontSize: 16,
               fontWeight: FontWeight.bold,
@@ -1067,7 +1560,10 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
                 setState(() => _selectedTab = 1);
               },
               child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 11),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 20,
+                  vertical: 11,
+                ),
                 decoration: BoxDecoration(
                   gradient: LinearGradient(
                     colors: [ThemeColors.brand700, const Color(0xFF2E7D32)],
@@ -1084,11 +1580,19 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: const [
-                    Icon(Icons.add_circle_outline_rounded, size: 18, color: Colors.white),
+                    Icon(
+                      Icons.add_circle_outline_rounded,
+                      size: 18,
+                      color: Colors.white,
+                    ),
                     SizedBox(width: 8),
                     Text(
                       'Raise a Maintenance Ticket',
-                      style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 13,
+                      ),
                     ),
                   ],
                 ),
@@ -1103,15 +1607,26 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
   // TICKET CARD COMPONENT (Digital Pass Look)
   // ==========================================
 
-  Widget _buildTicketCard(Map<String, dynamic> ticket, {required bool isActive}) {
+  Widget _buildTicketCard(
+    Map<String, dynamic> ticket, {
+    required bool isActive,
+  }) {
     final isDark = ThemeColors.isDark;
     final status = (ticket['status'] ?? 'Open').toString();
     final priority = (ticket['priority'] ?? 'Medium').toString();
+    final s = status.trim().toLowerCase();
+    final p = priority.trim().toLowerCase();
     final title = ticket['title'] ?? 'Maintenance Request';
     final desc = ticket['description'] ?? '';
     final loc = ticket['location'] ?? 'Hostel';
-    final displayId = ticket['display_id'] ?? 'TKT-0000';
-    final createdAt = DateTime.tryParse(ticket['created_at'] ?? '') ?? TimeService.now();
+    final rawDisplayId = ticket['display_id']?.toString().trim();
+    final displayId = (rawDisplayId != null && rawDisplayId.isNotEmpty)
+        ? rawDisplayId
+        : (ticket['id'] != null
+            ? 'TKT-${ticket['id'].toString().substring(0, 6).toUpperCase()}'
+            : 'TKT-0000');
+    final createdAt =
+        DateTime.tryParse(ticket['created_at']?.toString() ?? '') ?? TimeService.nowUtc();
     final timeAgo = _getTimeAgo(createdAt);
 
     final catData = ticket['categories'];
@@ -1127,7 +1642,8 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
         Navigator.push(
           context,
           MaterialPageRoute(
-            builder: (context) => StudentTicketDetailScreen(ticketId: ticket['id']),
+            builder: (context) =>
+                StudentTicketDetailScreen(ticketId: ticket['id']),
           ),
         ).then((_) => _fetchTickets());
       },
@@ -1136,10 +1652,10 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
           color: ThemeColors.cardColor,
           borderRadius: BorderRadius.circular(16),
           border: Border.all(
-            color: priority == 'Urgent'
+            color: p == 'urgent'
                 ? ThemeColors.statusDanger.withValues(alpha: 0.4)
                 : ThemeColors.borderCard,
-            width: priority == 'Urgent' ? 1.4 : 1.0,
+            width: p == 'urgent' ? 1.4 : 1.0,
           ),
           boxShadow: [
             BoxShadow(
@@ -1196,21 +1712,35 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
                       const SizedBox(height: 2),
                       Row(
                         children: [
-                          Icon(Icons.schedule_rounded, size: 11, color: ThemeColors.ink300),
+                          Icon(
+                            Icons.schedule_rounded,
+                            size: 11,
+                            color: ThemeColors.ink300,
+                          ),
                           const SizedBox(width: 4),
                           Text(
                             timeAgo,
-                            style: TextStyle(fontSize: 11, color: ThemeColors.ink300),
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: ThemeColors.ink300,
+                            ),
                           ),
                           const SizedBox(width: 8),
-                          Icon(Icons.location_on_outlined, size: 11, color: ThemeColors.ink300),
+                          Icon(
+                            Icons.location_on_outlined,
+                            size: 11,
+                            color: ThemeColors.ink300,
+                          ),
                           const SizedBox(width: 2),
                           Expanded(
                             child: Text(
                               loc,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: TextStyle(fontSize: 11, color: ThemeColors.ink500),
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: ThemeColors.ink500,
+                              ),
                             ),
                           ),
                         ],
@@ -1221,16 +1751,22 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
 
                 // Priority Badge
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 3.5,
+                  ),
                   decoration: BoxDecoration(
                     color: priorityColor.withValues(alpha: 0.12),
                     borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: priorityColor.withValues(alpha: 0.25), width: 0.8),
+                    border: Border.all(
+                      color: priorityColor.withValues(alpha: 0.25),
+                      width: 0.8,
+                    ),
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      if (priority == 'Urgent')
+                      if (p == 'urgent')
                         Container(
                           width: 5,
                           height: 5,
@@ -1295,7 +1831,10 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 9,
+                    vertical: 4,
+                  ),
                   decoration: BoxDecoration(
                     color: statusColor.withValues(alpha: 0.12),
                     borderRadius: BorderRadius.circular(8),
@@ -1304,11 +1843,11 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Icon(
-                        status == 'Resolved' || status == 'Closed'
+                        s == 'resolved' || s == 'closed'
                             ? Icons.check_circle_rounded
-                            : (status == 'In Progress' || status == 'Assigned'
-                                ? Icons.construction_rounded
-                                : Icons.hourglass_empty_rounded),
+                            : (s == 'in progress' || s == 'assigned'
+                                  ? Icons.construction_rounded
+                                  : Icons.hourglass_empty_rounded),
                         size: 13,
                         color: statusColor,
                       ),
@@ -1328,11 +1867,14 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    if (status == 'Open') ...[
+                    if (s == 'open') ...[
                       GestureDetector(
                         onTap: () => _cancelTicket(ticket['id'], title),
                         child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
                           child: Text(
                             'Cancel',
                             style: TextStyle(
@@ -1353,13 +1895,17 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
                           style: TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w600,
-                            color: isDark ? const Color(0xFF81C784) : ThemeColors.brand700,
+                            color: isDark
+                                ? const Color(0xFF81C784)
+                                : ThemeColors.brand700,
                           ),
                         ),
                         Icon(
                           Icons.arrow_forward_ios_rounded,
                           size: 10,
-                          color: isDark ? const Color(0xFF81C784) : ThemeColors.brand700,
+                          color: isDark
+                              ? const Color(0xFF81C784)
+                              : ThemeColors.brand700,
                         ),
                       ],
                     ),
@@ -1375,12 +1921,14 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
 
   // Visual 3-Stage Progress Pipeline
   Widget _buildProgressPipeline(String status) {
-    int currentStep = 1; // 1 = Submitted, 2 = Assigned/In Progress, 3 = Resolved
-    if (status == 'In Progress' || status == 'Assigned') currentStep = 2;
-    if (status == 'Resolved' || status == 'Closed') currentStep = 3;
+    final s = status.trim().toLowerCase();
+    int currentStep =
+        1; // 1 = Submitted, 2 = Assigned/In Progress, 3 = Resolved
+    if (s == 'in progress' || s == 'assigned') currentStep = 2;
+    if (s == 'resolved' || s == 'closed') currentStep = 3;
 
     final isDark = ThemeColors.isDark;
-    final activeColor = status == 'Resolved' || status == 'Closed'
+    final activeColor = (s == 'resolved' || s == 'closed')
         ? const Color(0xFF10B981)
         : (isDark ? const Color(0xFF81C784) : ThemeColors.brand700);
 
@@ -1389,7 +1937,9 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
       decoration: BoxDecoration(
         color: ThemeColors.surface0,
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: ThemeColors.borderCard.withValues(alpha: 0.5)),
+        border: Border.all(
+          color: ThemeColors.borderCard.withValues(alpha: 0.5),
+        ),
       ),
       child: Row(
         children: [
@@ -1413,7 +1963,12 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
     );
   }
 
-  Widget _buildPipelineStep(int step, String label, bool isDone, Color activeColor) {
+  Widget _buildPipelineStep(
+    int step,
+    String label,
+    bool isDone,
+    Color activeColor,
+  ) {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -1453,7 +2008,9 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
     final isDark = ThemeColors.isDark;
 
     return SingleChildScrollView(
-      physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
+      physics: const AlwaysScrollableScrollPhysics(
+        parent: BouncingScrollPhysics(),
+      ),
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 100),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1461,53 +2018,59 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
           // Category Picker
           Text(
             'Category *',
-            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: ThemeColors.ink900),
+            style: TextStyle(
+              fontWeight: FontWeight.bold,
+              fontSize: 13,
+              color: ThemeColors.ink900,
+            ),
           ),
           const SizedBox(height: 8),
           _buildCategoryGrid(),
           const SizedBox(height: 20),
 
-          // Banner Guidance
-          Container(
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              color: (isDark ? const Color(0xFF81C784) : ThemeColors.brand700).withValues(alpha: 0.1),
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(
-                color: (isDark ? const Color(0xFF81C784) : ThemeColors.brand700).withValues(alpha: 0.2),
-              ),
-            ),
-            child: Row(
-              children: [
-                Icon(
-                  Icons.electric_bolt_rounded,
-                  color: isDark ? const Color(0xFF81C784) : ThemeColors.brand700,
-                  size: 22,
+          // Quick Issue Presets Title & Info Tooltip
+          Row(
+            children: [
+              Text(
+                'Quick Issue Presets',
+                style: TextStyle(
+                  fontWeight: FontWeight.bold,
+                  fontSize: 13,
+                  color: ThemeColors.ink900,
                 ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        '1-Tap Quick Issue Presets',
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.bold,
-                          color: ThemeColors.ink900,
-                        ),
-                      ),
-                      Text(
-                        'Tap any common hostel issue below to auto-fill category and priority.',
-                        style: TextStyle(fontSize: 11.5, color: ThemeColors.ink500),
-                      ),
-                    ],
+              ),
+              const SizedBox(width: 6),
+              BouncingButton(
+                onTap: () => _showFancyPresetTooltip(context),
+                child: Container(
+                  key: _presetInfoKey,
+                  padding: const EdgeInsets.all(3.5),
+                  decoration: BoxDecoration(
+                    color: (isDark
+                            ? const Color(0xFF81C784)
+                            : ThemeColors.brand700)
+                        .withValues(alpha: 0.14),
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: (isDark
+                              ? const Color(0xFF81C784)
+                              : ThemeColors.brand700)
+                          .withValues(alpha: 0.35),
+                      width: 1,
+                    ),
+                  ),
+                  child: Icon(
+                    Icons.info_rounded,
+                    size: 13,
+                    color: isDark
+                        ? const Color(0xFF81C784)
+                        : ThemeColors.brand700,
                   ),
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 8),
 
           // Presets Carousel
           SingleChildScrollView(
@@ -1522,15 +2085,22 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
                   child: BouncingButton(
                     onTap: () => _applyPreset(preset, i),
                     child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 8,
+                      ),
                       decoration: BoxDecoration(
                         color: isSelected
-                            ? (isDark ? const Color(0xFF1E2D25) : ThemeColors.mint100)
+                            ? (isDark
+                                  ? const Color(0xFF1E2D25)
+                                  : ThemeColors.mint100)
                             : ThemeColors.surface0,
                         borderRadius: BorderRadius.circular(12),
                         border: Border.all(
                           color: isSelected
-                              ? (isDark ? const Color(0xFF81C784) : ThemeColors.brand700)
+                              ? (isDark
+                                    ? const Color(0xFF81C784)
+                                    : ThemeColors.brand700)
                               : ThemeColors.borderCard,
                           width: 1.2,
                         ),
@@ -1538,7 +2108,10 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Text(preset.emoji, style: const TextStyle(fontSize: 14)),
+                          Text(
+                            preset.emoji,
+                            style: const TextStyle(fontSize: 14),
+                          ),
                           const SizedBox(width: 6),
                           Text(
                             preset.label,
@@ -1546,7 +2119,9 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
                               fontSize: 11.5,
                               fontWeight: FontWeight.w600,
                               color: isSelected
-                                  ? (isDark ? const Color(0xFF81C784) : ThemeColors.brand700)
+                                  ? (isDark
+                                        ? const Color(0xFF81C784)
+                                        : ThemeColors.brand700)
                                   : ThemeColors.ink700,
                             ),
                           ),
@@ -1563,7 +2138,11 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
           // Location Selector
           Text(
             'Location *',
-            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: ThemeColors.ink900),
+            style: TextStyle(
+              fontWeight: FontWeight.bold,
+              fontSize: 13,
+              color: ThemeColors.ink900,
+            ),
           ),
           const SizedBox(height: 8),
           _buildLocationSelector(),
@@ -1572,7 +2151,11 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
           // Priority Selector
           Text(
             'Priority Level *',
-            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: ThemeColors.ink900),
+            style: TextStyle(
+              fontWeight: FontWeight.bold,
+              fontSize: 13,
+              color: ThemeColors.ink900,
+            ),
           ),
           const SizedBox(height: 8),
           _buildPrioritySelector(),
@@ -1581,7 +2164,11 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
           // Title
           Text(
             'Complaint Title *',
-            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: ThemeColors.ink900),
+            style: TextStyle(
+              fontWeight: FontWeight.bold,
+              fontSize: 13,
+              color: ThemeColors.ink900,
+            ),
           ),
           const SizedBox(height: 8),
           TextField(
@@ -1592,12 +2179,26 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
               hintStyle: TextStyle(color: ThemeColors.ink300, fontSize: 13),
               filled: true,
               fillColor: ThemeColors.surface0,
-              contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: ThemeColors.borderCard)),
-              enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: ThemeColors.borderCard)),
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 16,
+                vertical: 12,
+              ),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: ThemeColors.borderCard),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: ThemeColors.borderCard),
+              ),
               focusedBorder: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(12),
-                borderSide: BorderSide(color: isDark ? const Color(0xFF81C784) : ThemeColors.brand700, width: 1.5),
+                borderSide: BorderSide(
+                  color: isDark
+                      ? const Color(0xFF81C784)
+                      : ThemeColors.brand700,
+                  width: 1.5,
+                ),
               ),
             ),
           ),
@@ -1606,7 +2207,11 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
           // Description
           Text(
             'Detailed Description *',
-            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: ThemeColors.ink900),
+            style: TextStyle(
+              fontWeight: FontWeight.bold,
+              fontSize: 13,
+              color: ThemeColors.ink900,
+            ),
           ),
           const SizedBox(height: 8),
           TextField(
@@ -1619,11 +2224,22 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
               filled: true,
               fillColor: ThemeColors.surface0,
               contentPadding: const EdgeInsets.all(16),
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: ThemeColors.borderCard)),
-              enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: ThemeColors.borderCard)),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: ThemeColors.borderCard),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: ThemeColors.borderCard),
+              ),
               focusedBorder: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(12),
-                borderSide: BorderSide(color: isDark ? const Color(0xFF81C784) : ThemeColors.brand700, width: 1.5),
+                borderSide: BorderSide(
+                  color: isDark
+                      ? const Color(0xFF81C784)
+                      : ThemeColors.brand700,
+                  width: 1.5,
+                ),
               ),
             ),
           ),
@@ -1656,16 +2272,27 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
                       ? const SizedBox(
                           width: 22,
                           height: 22,
-                          child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2.5),
+                          child: CircularProgressIndicator(
+                            color: Colors.white,
+                            strokeWidth: 2.5,
+                          ),
                         )
                       : Row(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: const [
-                            Icon(Icons.send_rounded, color: Colors.white, size: 18),
+                            Icon(
+                              Icons.send_rounded,
+                              color: Colors.white,
+                              size: 18,
+                            ),
                             SizedBox(width: 8),
                             Text(
                               'Submit Complaint Ticket',
-                              style: TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.bold),
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 15,
+                                fontWeight: FontWeight.bold,
+                              ),
                             ),
                           ],
                         ),
@@ -1684,7 +2311,8 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
       runSpacing: 8,
       children: _effectiveCategories.map((cat) {
         final catName = cat['name'] as String;
-        final isSelected = _selectedCategoryName.toLowerCase() == catName.toLowerCase();
+        final isSelected =
+            _selectedCategoryName.toLowerCase() == catName.toLowerCase();
         final icon = _getCategoryIcon(catName);
         final color = _getCategoryColor(catName);
 
@@ -1713,7 +2341,11 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(icon, size: 15, color: isSelected ? color : ThemeColors.ink500),
+                Icon(
+                  icon,
+                  size: 15,
+                  color: isSelected ? color : ThemeColors.ink500,
+                ),
                 const SizedBox(width: 5),
                 Text(
                   catName,
@@ -1756,15 +2388,23 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
               },
               child: AnimatedContainer(
                 duration: const Duration(milliseconds: 200),
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 7,
+                ),
                 decoration: BoxDecoration(
                   color: isSelected
-                      ? (ThemeColors.isDark ? const Color(0xFF81C784) : ThemeColors.brand700).withValues(alpha: 0.15)
+                      ? (ThemeColors.isDark
+                                ? const Color(0xFF81C784)
+                                : ThemeColors.brand700)
+                            .withValues(alpha: 0.15)
                       : ThemeColors.surface0,
                   borderRadius: BorderRadius.circular(20),
                   border: Border.all(
                     color: isSelected
-                        ? (ThemeColors.isDark ? const Color(0xFF81C784) : ThemeColors.brand700)
+                        ? (ThemeColors.isDark
+                              ? const Color(0xFF81C784)
+                              : ThemeColors.brand700)
                         : ThemeColors.borderCard,
                     width: 1.2,
                   ),
@@ -1773,10 +2413,14 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Icon(
-                      loc == roomLabel ? Icons.hotel_rounded : Icons.location_on_outlined,
+                      loc == roomLabel
+                          ? Icons.hotel_rounded
+                          : Icons.location_on_outlined,
                       size: 14,
                       color: isSelected
-                          ? (ThemeColors.isDark ? const Color(0xFF81C784) : ThemeColors.brand700)
+                          ? (ThemeColors.isDark
+                                ? const Color(0xFF81C784)
+                                : ThemeColors.brand700)
                           : ThemeColors.ink500,
                     ),
                     const SizedBox(width: 5),
@@ -1786,7 +2430,9 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
                         fontSize: 12,
                         fontWeight: FontWeight.w600,
                         color: isSelected
-                            ? (ThemeColors.isDark ? const Color(0xFF81C784) : ThemeColors.brand700)
+                            ? (ThemeColors.isDark
+                                  ? const Color(0xFF81C784)
+                                  : ThemeColors.brand700)
                             : ThemeColors.ink700,
                       ),
                     ),
@@ -1806,9 +2452,18 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
               hintStyle: TextStyle(color: ThemeColors.ink300, fontSize: 12.5),
               filled: true,
               fillColor: ThemeColors.surface0,
-              contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide(color: ThemeColors.borderCard)),
-              enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide(color: ThemeColors.borderCard)),
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 14,
+                vertical: 10,
+              ),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(10),
+                borderSide: BorderSide(color: ThemeColors.borderCard),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(10),
+                borderSide: BorderSide(color: ThemeColors.borderCard),
+              ),
             ),
           ),
         ],
@@ -1839,7 +2494,9 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
                     duration: const Duration(milliseconds: 200),
                     padding: const EdgeInsets.symmetric(vertical: 9),
                     decoration: BoxDecoration(
-                      color: isSelected ? color.withValues(alpha: 0.15) : ThemeColors.surface0,
+                      color: isSelected
+                          ? color.withValues(alpha: 0.15)
+                          : ThemeColors.surface0,
                       borderRadius: BorderRadius.circular(10),
                       border: Border.all(
                         color: isSelected ? color : ThemeColors.borderCard,
@@ -1851,7 +2508,9 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
                         p,
                         style: TextStyle(
                           fontSize: 12,
-                          fontWeight: isSelected ? FontWeight.bold : FontWeight.w600,
+                          fontWeight: isSelected
+                              ? FontWeight.bold
+                              : FontWeight.w600,
                           color: isSelected ? color : ThemeColors.ink700,
                         ),
                       ),
@@ -1869,16 +2528,26 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen>
             decoration: BoxDecoration(
               color: ThemeColors.statusDanger.withValues(alpha: 0.1),
               borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: ThemeColors.statusDanger.withValues(alpha: 0.3)),
+              border: Border.all(
+                color: ThemeColors.statusDanger.withValues(alpha: 0.3),
+              ),
             ),
             child: Row(
               children: [
-                Icon(Icons.warning_amber_rounded, size: 18, color: ThemeColors.statusDanger),
+                Icon(
+                  Icons.warning_amber_rounded,
+                  size: 18,
+                  color: ThemeColors.statusDanger,
+                ),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
                     'Urgent alerts are dispatched immediately to maintenance leads. Please use only for safety hazards, sparking, or water flooding.',
-                    style: TextStyle(fontSize: 11, color: ThemeColors.statusDanger, height: 1.3),
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: ThemeColors.statusDanger,
+                      height: 1.3,
+                    ),
                   ),
                 ),
               ],
@@ -1907,4 +2576,66 @@ class _TicketPreset {
     required this.priority,
     required this.defaultDesc,
   });
+}
+
+// Custom Painter for Animated Tooltip Speech Bubble Caret
+class _TooltipCaretPainter extends CustomPainter {
+  final Color color;
+  final Color borderColor;
+  final bool isPointingUp;
+
+  const _TooltipCaretPainter({
+    required this.color,
+    required this.borderColor,
+    required this.isPointingUp,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.fill;
+
+    final borderPaint = Paint()
+      ..color = borderColor
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.2
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+
+    final path = Path();
+    if (isPointingUp) {
+      path.moveTo(0, size.height);
+      path.lineTo(size.width / 2, 0);
+      path.lineTo(size.width, size.height);
+      path.close();
+
+      canvas.drawPath(path, paint);
+
+      final borderPath = Path()
+        ..moveTo(0, size.height)
+        ..lineTo(size.width / 2, 0)
+        ..lineTo(size.width, size.height);
+      canvas.drawPath(borderPath, borderPaint);
+    } else {
+      path.moveTo(0, 0);
+      path.lineTo(size.width / 2, size.height);
+      path.lineTo(size.width, 0);
+      path.close();
+
+      canvas.drawPath(path, paint);
+
+      final borderPath = Path()
+        ..moveTo(0, 0)
+        ..lineTo(size.width / 2, size.height)
+        ..lineTo(size.width, 0);
+      canvas.drawPath(borderPath, borderPaint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _TooltipCaretPainter oldDelegate) =>
+      oldDelegate.color != color ||
+      oldDelegate.borderColor != borderColor ||
+      oldDelegate.isPointingUp != isPointingUp;
 }

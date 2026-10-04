@@ -25,6 +25,7 @@ class _MessManagementScreenState extends State<MessManagementScreen> {
   
   List<Map<String, dynamic>> _optInUsers = [];
   RealtimeChannel? _realtimeChannel;
+  Timer? _refreshDebounce;
 
   @override
   void initState() {
@@ -39,9 +40,11 @@ class _MessManagementScreenState extends State<MessManagementScreen> {
           schema: 'public',
           table: 'mess_opt_ins',
           callback: (payload) {
-            if (mounted) {
-              _fetchData(false); // Silently refresh when a change happens
-            }
+            // Coalesce bursts of opt-in changes into a single silent refresh.
+            _refreshDebounce?.cancel();
+            _refreshDebounce = Timer(const Duration(milliseconds: 500), () {
+              if (mounted) _fetchData(false);
+            });
           },
         )
         .subscribe();
@@ -49,6 +52,7 @@ class _MessManagementScreenState extends State<MessManagementScreen> {
 
   @override
   void dispose() {
+    _refreshDebounce?.cancel();
     // Bug 2 Fix: Use removeChannel instead of unsubscribe to fully
     // deregister from the Supabase client's channel registry
     if (_realtimeChannel != null) {
@@ -58,7 +62,7 @@ class _MessManagementScreenState extends State<MessManagementScreen> {
   }
 
   Future<void> _fetchData([bool showLoading = true]) async {
-    if (showLoading) {
+    if (showLoading && mounted) {
       setState(() => _isLoading = true);
     }
     try {
@@ -82,7 +86,7 @@ class _MessManagementScreenState extends State<MessManagementScreen> {
       _totalResidents = residents.length;
       
       final Map<String, dynamic> residentsById = {
-        for (var p in residents) p['id'] as String: p
+        for (var p in residents) p['id'].toString(): p
       };
 
       int bf = 0;
@@ -98,14 +102,14 @@ class _MessManagementScreenState extends State<MessManagementScreen> {
         if (opt['meal_type'] == 'lunch') ln++;
         if (opt['meal_type'] == 'dinner') dn++;
         
-        final rId = opt['resident_id'] as String;
-        final meal = opt['meal_type'] as String;
+        final rId = opt['resident_id']?.toString() ?? '';
+        final meal = opt['meal_type']?.toString() ?? '';
         
         if (!userMeals.containsKey(rId)) {
           userMeals[rId] = [];
           final userProfile = residentsById[rId] ?? {'name': 'Unknown Resident'};
-          userNames[rId] = userProfile['name'];
-          userAvatars[rId] = userProfile['avatar_url'] as String?;
+          userNames[rId] = userProfile['name']?.toString() ?? 'Unknown Resident';
+          userAvatars[rId] = userProfile['avatar_url']?.toString();
         }
         // Add meal and sort logically if needed, but for now just add
         userMeals[rId]!.add(meal.toUpperCase());
@@ -132,6 +136,7 @@ class _MessManagementScreenState extends State<MessManagementScreen> {
         });
       }
 
+      if (!mounted) return;
       setState(() {
         _breakfastOptIns = bf;
         _lunchOptIns = ln;
@@ -176,6 +181,7 @@ class _MessManagementScreenState extends State<MessManagementScreen> {
       },
     );
     if (picked != null && picked != _selectedDate) {
+      if (!mounted) return;
       setState(() {
         _selectedDate = picked;
       });
