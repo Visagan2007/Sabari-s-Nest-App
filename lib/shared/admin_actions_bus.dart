@@ -15,8 +15,7 @@ class AdminAction {
   String? get targetUserId => data['user_id']?.toString();
 
   /// True when the action is addressed to [userId] or to everyone.
-  bool targets(String userId) =>
-      targetUserId == userId || targetUserId == '*';
+  bool targets(String userId) => targetUserId == userId || targetUserId == '*';
 }
 
 /// Process-wide owner of the single `admin_actions` realtime channel.
@@ -45,6 +44,8 @@ class AdminActionsBus {
 
   RealtimeChannel? _channel;
   Completer<void>? _subscribeCompleter;
+  int _senders = 0;
+  Future<void>? _leaving;
 
   /// Every admin action, regardless of event name.
   Stream<AdminAction> get stream => _controller.stream;
@@ -53,34 +54,42 @@ class AdminActionsBus {
   Stream<AdminAction> on(String event) =>
       stream.where((action) => action.event == event);
 
-  void _join() {
-    if (_channel != null) return;
-    _subscribeCompleter = Completer<void>();
+  Future<void> _join() async {
+    await _leaving;
+    if (_channel != null || (!_controller.hasListener && _senders == 0)) return;
+    final completion = Completer<void>();
+    _subscribeCompleter = completion;
     _channel = Supabase.instance.client
         .channel(_topic)
         .onBroadcast(event: '*', callback: _onBroadcast);
 
     _channel!.subscribe((status, error) {
       if (status == RealtimeSubscribeStatus.subscribed) {
-        if (_subscribeCompleter != null && !_subscribeCompleter!.isCompleted) {
-          _subscribeCompleter!.complete();
+        if (!completion.isCompleted) {
+          completion.complete();
         }
       } else if (status == RealtimeSubscribeStatus.channelError ||
           status == RealtimeSubscribeStatus.timedOut ||
           status == RealtimeSubscribeStatus.closed) {
-        if (_subscribeCompleter != null && !_subscribeCompleter!.isCompleted) {
-          _subscribeCompleter!.complete();
+        if (!completion.isCompleted) {
+          completion.complete();
         }
       }
     });
   }
 
   void _leave() {
+    if (_controller.hasListener || _senders > 0) return;
     final channel = _channel;
     _channel = null;
     _subscribeCompleter = null;
     if (channel != null) {
-      Supabase.instance.client.removeChannel(channel);
+      _leaving = Supabase.instance.client
+          .removeChannel(channel)
+          .then<void>((_) {})
+          .catchError((Object error) {
+            debugPrint('[AdminActionsBus] leave failed: $error');
+          });
     }
   }
 
@@ -90,20 +99,26 @@ class AdminActionsBus {
     String event, [
     Map<String, dynamic> payload = const {},
   ]) async {
-    _join();
-    final completer = _subscribeCompleter;
-    if (completer != null && !completer.isCompleted) {
-      try {
-        await completer.future.timeout(const Duration(seconds: 4));
-      } catch (_) {}
-    }
-    final channel = _channel;
-    if (channel != null) {
-      try {
-        await channel.sendBroadcastMessage(event: event, payload: payload);
-      } catch (e) {
-        debugPrint('[AdminActionsBus] broadcast failed: $e');
+    _senders++;
+    try {
+      await _join();
+      final completer = _subscribeCompleter;
+      if (completer != null && !completer.isCompleted) {
+        try {
+          await completer.future.timeout(const Duration(seconds: 4));
+        } catch (_) {}
       }
+      final channel = _channel;
+      if (channel != null) {
+        try {
+          await channel.sendBroadcastMessage(event: event, payload: payload);
+        } catch (e) {
+          debugPrint('[AdminActionsBus] broadcast failed: $e');
+        }
+      }
+    } finally {
+      _senders--;
+      _leave();
     }
   }
 

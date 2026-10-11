@@ -26,6 +26,7 @@ class _MessManagementScreenState extends State<MessManagementScreen> {
   List<Map<String, dynamic>> _optInUsers = [];
   RealtimeChannel? _realtimeChannel;
   Timer? _refreshDebounce;
+  int _fetchVersion = 0;
 
   @override
   void initState() {
@@ -47,6 +48,17 @@ class _MessManagementScreenState extends State<MessManagementScreen> {
             });
           },
         )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'profiles',
+          callback: (payload) {
+            _refreshDebounce?.cancel();
+            _refreshDebounce = Timer(const Duration(milliseconds: 500), () {
+              if (mounted) _fetchData(false);
+            });
+          },
+        )
         .subscribe();
   }
 
@@ -62,6 +74,8 @@ class _MessManagementScreenState extends State<MessManagementScreen> {
   }
 
   Future<void> _fetchData([bool showLoading = true]) async {
+    if (!mounted) return;
+    final version = ++_fetchVersion;
     if (showLoading && mounted) {
       setState(() => _isLoading = true);
     }
@@ -83,7 +97,8 @@ class _MessManagementScreenState extends State<MessManagementScreen> {
       final residents = results[0] as List;
       final optInsRes = results[1] as List;
 
-      _totalResidents = residents.length;
+      if (!mounted || version != _fetchVersion) return;
+      final totalResidents = residents.length;
       
       final Map<String, dynamic> residentsById = {
         for (var p in residents) p['id'].toString(): p
@@ -138,17 +153,18 @@ class _MessManagementScreenState extends State<MessManagementScreen> {
 
       if (!mounted) return;
       setState(() {
+        _totalResidents = totalResidents;
         _breakfastOptIns = bf;
         _lunchOptIns = ln;
         _dinnerOptIns = dn;
         _optInUsers = optInList;
       });
     } catch (e) {
-      if (mounted) {
+      if (mounted && version == _fetchVersion) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e')));
       }
     } finally {
-      if (mounted) {
+      if (mounted && version == _fetchVersion) {
         setState(() => _isLoading = false);
       }
     }

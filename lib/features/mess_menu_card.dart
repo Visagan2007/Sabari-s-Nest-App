@@ -149,7 +149,7 @@ class _MessMealPlanScreenState extends State<MessMealPlanScreen> {
           'resident_id': userId,
           'opt_in_date': dateStr,
           'meal_type': mealType,
-        });
+        }, onConflict: 'resident_id,opt_in_date,meal_type', ignoreDuplicates: true);
       }
     } catch (e) {
       // Revert UI on failure

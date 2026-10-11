@@ -44,15 +44,17 @@ abstract final class ReceiptPdfService {
           child: pw.Row(
             mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
             children: [
-              pw.Text(label, style: pw.TextStyle(color: muted, fontSize: 10.5)),
-              pw.Text(
+              pw.Expanded(child: pw.Text(label, style: pw.TextStyle(color: muted, fontSize: 10.5))),
+              pw.SizedBox(width: 12),
+              pw.Expanded(child: pw.Text(
                 value,
+                textAlign: pw.TextAlign.right,
                 style: pw.TextStyle(
                   fontSize: strong ? 13 : 10.5,
                   fontWeight: strong ? pw.FontWeight.bold : pw.FontWeight.normal,
                   color: strong ? brand : PdfColors.black,
                 ),
-              ),
+              )),
             ],
           ),
         );
@@ -175,7 +177,11 @@ abstract final class ReceiptPdfService {
     return doc.save();
   }
 
-  static Future<pw.ThemeData?> _loadTheme() async {
+  static Future<pw.ThemeData?>? _themeFuture;
+
+  static Future<pw.ThemeData?> _loadTheme() => _themeFuture ??= _fetchTheme();
+
+  static Future<pw.ThemeData?> _fetchTheme() async {
     try {
       final fonts = await Future.wait([
         PdfGoogleFonts.notoSansRegular(),

@@ -216,9 +216,9 @@ class _SignupScreenState extends State<SignupScreen> {
                           
                           setState(() => isLoading = true);
                           try {
-                            await _supabase.auth.signUp(
+                            final response = await _supabase.auth.signUp(
                               email: _emailController.text.trim(),
-                              password: _passwordController.text.trim(),
+                              password: _passwordController.text,
                               data: {
                                 'name': _nameController.text.trim(),
                                 'phone': _phoneController.text.trim(),
@@ -229,6 +229,11 @@ class _SignupScreenState extends State<SignupScreen> {
                               },
                             );
                             
+                            if (!mounted || !context.mounted) return;
+                            if (response.session != null) {
+                              Navigator.of(context).popUntil((route) => route.isFirst);
+                              return;
+                            }
                             if (context.mounted) {
                               showDialog(
                                 context: context,

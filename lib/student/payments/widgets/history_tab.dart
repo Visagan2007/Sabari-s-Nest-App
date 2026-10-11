@@ -66,7 +66,8 @@ class _HistoryTabState extends State<HistoryTab> {
         SliverPadding(
           padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
           sliver: SliverToBoxAdapter(
-            child: Row(
+            child: Wrap(
+              runSpacing: 8,
               children: [
                 for (final f in HistoryFilter.values)
                   Padding(

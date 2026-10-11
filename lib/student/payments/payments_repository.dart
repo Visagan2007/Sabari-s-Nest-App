@@ -18,7 +18,7 @@ class PaymentsRepository {
 
   /// Remembered for the app session so we don't probe a missing RPC on every
   /// refresh.
-  static bool _rpcMissing = false;
+  bool _rpcMissing = false;
 
   Future<PaymentsSnapshot> fetch(String userId) async {
     if (!_rpcMissing) {

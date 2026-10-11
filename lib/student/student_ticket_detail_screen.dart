@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../main.dart';
+import '../shared/refresh_coordinator.dart';
 
 class StudentTicketDetailScreen extends StatefulWidget {
   final String ticketId;
@@ -14,6 +15,7 @@ class StudentTicketDetailScreen extends StatefulWidget {
 class _StudentTicketDetailScreenState extends State<StudentTicketDetailScreen> {
   final _supabase = Supabase.instance.client;
   bool _isLoading = true;
+  late final _refresh = RefreshCoordinator(_loadTicketDetails);
   Map<String, dynamic>? _ticket;
   RealtimeChannel? _ticketChannel;
 
@@ -37,7 +39,7 @@ class _StudentTicketDetailScreenState extends State<StudentTicketDetailScreen> {
             value: widget.ticketId,
           ),
           callback: (payload) {
-            _fetchTicketDetails();
+            _refresh.schedule();
           },
         )
         .subscribe();
@@ -45,13 +47,16 @@ class _StudentTicketDetailScreenState extends State<StudentTicketDetailScreen> {
 
   @override
   void dispose() {
+    _refresh.dispose();
     if (_ticketChannel != null) {
       _supabase.removeChannel(_ticketChannel!);
     }
     super.dispose();
   }
 
-  Future<void> _fetchTicketDetails() async {
+  Future<void> _fetchTicketDetails() => _refresh.refresh();
+
+  Future<void> _loadTicketDetails() async {
     if (!mounted) return;
     if (_ticket == null) {
       setState(() => _isLoading = true);
@@ -82,7 +87,7 @@ class _StudentTicketDetailScreenState extends State<StudentTicketDetailScreen> {
     try {
       final s = newStatus.trim().toLowerCase();
       if (s == 'resolved' || s == 'closed') {
-        await _supabase.from('tickets').update({'status': newStatus}).eq('id', widget.ticketId);
+        await _supabase.from('tickets').update({'status': newStatus}).eq('id', widget.ticketId).select('id').single();
         final user = _supabase.auth.currentUser;
         if (user != null) {
           try {
@@ -100,7 +105,7 @@ class _StudentTicketDetailScreenState extends State<StudentTicketDetailScreen> {
         return;
       }
 
-      await _supabase.from('tickets').update({'status': newStatus}).eq('id', widget.ticketId);
+      await _supabase.from('tickets').update({'status': newStatus}).eq('id', widget.ticketId).select('id').single();
       
       final user = _supabase.auth.currentUser;
       if (user != null) {

@@ -38,7 +38,7 @@ class PaymentsController extends ChangeNotifier {
   Timer? _debounceTimer;
   Future<void>? _inFlight;
   bool _refetchQueued = false;
-  bool _resyncOnJoin = false;
+  bool _resyncOnJoin = true;
   bool _disposed = false;
 
   /// Last successfully loaded data (kept on screen if a later refresh fails).
@@ -48,6 +48,7 @@ class PaymentsController extends ChangeNotifier {
   Object? get error => _error;
 
   void start() {
+    if (_disposed || _userId != null) return;
     final user = _client.auth.currentUser;
     if (user == null) {
       _error = StateError('You are signed out. Please log in again.');
@@ -118,6 +119,7 @@ class PaymentsController extends ChangeNotifier {
   /// in-flight request plus at most one follow-up.
   Future<void> refresh() {
     if (_disposed || _userId == null) return Future.value();
+    _debounceTimer?.cancel();
     final inFlight = _inFlight;
     if (inFlight != null) {
       _refetchQueued = true;
@@ -130,10 +132,16 @@ class PaymentsController extends ChangeNotifier {
     try {
       do {
         _refetchQueued = false;
-        final snapshot = await _repository.fetch(uid);
-        if (_disposed) return;
-        _data = snapshot;
-        _error = null;
+        try {
+          final snapshot = await _repository.fetch(uid);
+          if (_disposed) return;
+          _data = snapshot;
+          _error = null;
+        } catch (error, stack) {
+          debugPrint('[payments] fetch failed: $error\n$stack');
+          if (_disposed) return;
+          _error = error;
+        }
         notifyListeners();
       } while (_refetchQueued && !_disposed);
     } catch (e, st) {

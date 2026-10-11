@@ -64,5 +64,8 @@ key.properties
 
 # Migration scripts and sensitive dumps
 *.sql
+!supabase/migrations/20261007111143_audit_hardening.sql
+!supabase/tests/audit_fixture.sql
+!supabase/tests/audit_regression.sql
 migrate_storage.js
 scratch/

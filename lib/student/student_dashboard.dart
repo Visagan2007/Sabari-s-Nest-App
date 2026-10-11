@@ -2,6 +2,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'dart:ui';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../shared/lazy_indexed_stack.dart';
+import '../shared/account_role.dart';
 import '../main.dart'; // To access AppColors
 import 'student_profile_screen.dart';
 import 'student_payments_screen.dart';
@@ -13,7 +15,9 @@ import '../shared/bouncing_button.dart';
 import 'student_home_screen.dart';
 
 class StudentDashboardScreen extends StatefulWidget {
-  const StudentDashboardScreen({super.key});
+  const StudentDashboardScreen({super.key, this.initialProfile});
+
+  final AccountProfile? initialProfile;
 
   @override
   State<StudentDashboardScreen> createState() => _StudentDashboardScreenState();
@@ -28,7 +32,12 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
   @override
   void initState() {
     super.initState();
-    _fetchProfile();
+    final profile = widget.initialProfile;
+    if (profile != null && profile.userId == _supabase.auth.currentUser?.id) {
+      _avatarUrl = profile.avatarUrl;
+    } else {
+      _fetchProfile();
+    }
     _setupAdminChannel();
   }
 
@@ -38,9 +47,17 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
       _adminSub = AdminActionsBus.instance
           .on('user_deleted')
           .where((action) => action.targets(user.id))
-          .listen((_) {
-            if (mounted) {
-              _supabase.auth.signOut();
+          .listen((_) async {
+            try {
+              // Broadcasts are refresh hints; verify deletion with the server.
+              final profile = await _supabase.from('profiles').select('id')
+                  .eq('id', user.id).maybeSingle();
+              if (mounted && profile == null &&
+                  _supabase.auth.currentUser?.id == user.id) {
+                await _supabase.auth.signOut();
+              }
+            } catch (error) {
+              debugPrint('Could not verify account deletion: $error');
             }
           });
     }
@@ -50,6 +67,13 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
   void dispose() {
     _adminSub?.cancel();
     super.dispose();
+  }
+
+  void _returnHome() {
+    if (!mounted || _currentIndex == 0) return;
+    setState(() {
+      _currentIndex = 0;
+    });
   }
 
   Future<void> _fetchProfile() async {
@@ -105,7 +129,12 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
     return ValueListenableBuilder<bool>(
       valueListenable: isBlackAndWhiteTheme,
       builder: (context, isBw, _) {
-        return Scaffold(
+        return PopScope(
+          canPop: _currentIndex == 0,
+          onPopInvokedWithResult: (bool didPop, dynamic result) {
+            if (!didPop) _returnHome();
+          },
+          child: Scaffold(
           extendBody: true,
       backgroundColor: ThemeColors.surface,
       appBar: AppBar(
@@ -134,6 +163,8 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
                   context,
                   MaterialPageRoute(builder: (context) => const StudentProfileScreen()),
                 ).then((_) {
+                  if (!mounted) return;
+                  _returnHome();
                   // Refresh in case they updated their avatar
                   _fetchProfile();
                 });
@@ -149,10 +180,11 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
         ],
       ),
       // IndexedStack preserves the state of all child screens
-      body: IndexedStack(
+      body: LazyIndexedStack(
         index: _currentIndex,
         children: [
           StudentHomeScreen(
+            initialProfile: widget.initialProfile,
             onNavigateTab: (index) {
               setState(() {
                 _currentIndex = index;
@@ -162,7 +194,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
           ),
           const StudentRoomScreen(),
           const StudentPaymentsScreen(),
-          const StudentTicketsScreen(),
+          StudentTicketsScreen(onReturnHome: _returnHome),
           const StudentOutpassScreen(),
         ],
       ),
@@ -193,7 +225,8 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
           ),
         ),
       ),
-    );
+    ),
+  );
       }
     );
 }

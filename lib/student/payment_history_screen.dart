@@ -30,6 +30,7 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
   }
 
   Future<void> _fetchInvoices() async {
+    if (!mounted) return;
     setState(() => _isLoading = true);
     final user = _supabase.auth.currentUser;
     if (user != null) {
@@ -51,7 +52,7 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
           final invoicesList = rawInvoices.map((inv) => {...inv, 'type': 'rent'}).toList();
 
           if (profile != null && profile['security_deposit'] != null) {
-            final depositAmt = (profile['security_deposit'] as num?)?.toInt() ?? 10000;
+            final depositAmt = (profile['security_deposit'] as num?) ?? 0;
             final isPaid = profile['deposit_paid'] == true;
             invoicesList.add({
               'id': 'DEP-${user.id.substring(0, math.min(8, user.id.length))}',
@@ -142,8 +143,9 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
                       itemCount: filteredInvoices.length,
                       itemBuilder: (context, index) {
                         final inv = filteredInvoices[index];
-                        final bool isPaid = inv['status'] == 'paid';
-                        final num dueAmt = (inv['amount_due'] as num?) ?? 0;
+                        final invoice = RentInvoice.fromJson(inv);
+                        final bool isPaid = invoice.isPaid;
+                        final num dueAmt = invoice.displayAmount;
                         final month = inv['month_year'] ?? 'Unknown';
                         final bool isDeposit = inv['type'] == 'deposit';
                         
@@ -182,7 +184,7 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
                                     children: [
                                       Text(isDeposit ? "Security Deposit" : "$month Rent", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: ThemeColors.ink900)),
                                       const SizedBox(height: 4),
-                                      Text(isPaid ? "Paid via UPI" : (isDeposit ? "Refundable Deposit" : "Due: $dueDateStr"), style: TextStyle(color: ThemeColors.ink500, fontSize: 12)),
+                                      Text(isPaid ? "Paid" : (isDeposit ? "Refundable Deposit" : "Due: $dueDateStr"), style: TextStyle(color: ThemeColors.ink500, fontSize: 12)),
                                     ],
                                   ),
                                 ),

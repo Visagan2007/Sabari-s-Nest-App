@@ -24,7 +24,7 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
   bool _isUploadingAvatar = false;
   Map<String, dynamic>? _profile;
 
-  int? _monthlyTariff;
+  num? _monthlyTariff;
 
   @override
   void initState() {
@@ -37,7 +37,7 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
     if (user != null) {
       try {
         final results = await Future.wait<dynamic>([
-          _supabase.from('profiles').select('name, phone, institution, avatar_url, room_no, bed_no, created_at, deposit_paid, security_deposit').eq('id', user.id).maybeSingle(),
+          _supabase.from('profiles').select('name, phone, institution, avatar_url, room_no, bed_no, created_at, deposit_paid, security_deposit, role').eq('id', user.id).maybeSingle(),
           _supabase.from('rent_ledger').select('amount_due').eq('resident_id', user.id).order('created_at', ascending: false).limit(1).maybeSingle(),
         ]);
         final res = results[0] as Map<String, dynamic>?;
@@ -45,7 +45,7 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
         if (mounted) {
           setState(() {
             if (res != null) _profile = res;
-            if (rentRes != null) _monthlyTariff = (rentRes['amount_due'] as num?)?.toInt();
+            if (rentRes != null) _monthlyTariff = (rentRes['amount_due'] as num?);
           });
         }
       } catch (e) {
@@ -69,6 +69,22 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
   }
 
   Future<void> _pickAndUploadAvatar() async {
+    if (_isUploadingAvatar) return;
+    setState(() => _isUploadingAvatar = true);
+    try {
+      await _chooseAndUploadAvatar();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not open this photo. Please try again.')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isUploadingAvatar = false);
+    }
+  }
+
+  Future<void> _chooseAndUploadAvatar() async {
     final user = _supabase.auth.currentUser;
     if (user == null) return;
 
@@ -112,10 +128,22 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
           ElevatedButton(
             style: ElevatedButton.styleFrom(backgroundColor: ThemeColors.brand700, foregroundColor: Colors.white),
             onPressed: () async {
-              final bitmap = await controller.croppedBitmap();
-              final data = await bitmap.toByteData(format: ui.ImageByteFormat.png);
-              if (!ctx.mounted) return;
-              Navigator.pop(ctx, data!.buffer.asUint8List());
+              try {
+                final bitmap = await controller.croppedBitmap();
+                try {
+                  final data = await bitmap.toByteData(format: ui.ImageByteFormat.png);
+                  if (!ctx.mounted || data == null) return;
+                  Navigator.pop(ctx, data.buffer.asUint8List());
+                } finally {
+                  bitmap.dispose();
+                }
+              } catch (error) {
+                if (ctx.mounted) {
+                  ScaffoldMessenger.of(ctx).showSnackBar(
+                    const SnackBar(content: Text('Could not crop this image. Please choose another photo.')),
+                  );
+                }
+              }
             },
             child: Text('Crop & Upload'),
           ),
@@ -126,7 +154,7 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
     // C4 Fix: Dispose CropController to release internal AnimationController/Ticker
     controller.dispose();
 
-    if (croppedBytes == null) return;
+    if (!mounted || croppedBytes == null) return;
 
     setState(() => _isUploadingAvatar = true);
     try {
@@ -144,7 +172,7 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
       final avatarUrl = '${_supabase.storage.from('avatars').getPublicUrl(filePath)}?t=${DateTime.now().millisecondsSinceEpoch}';
 
       // Update profile
-      await _supabase.from('profiles').update({'avatar_url': avatarUrl}).eq('id', user.id);
+      await _supabase.from('profiles').update({'avatar_url': avatarUrl}).eq('id', user.id).select('id').single();
 
       // Reload profile
       await _fetchProfile();
@@ -237,12 +265,13 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
   }
 
   Future<void> _removeAvatar() async {
+    if (_isUploadingAvatar) return;
     final user = _supabase.auth.currentUser;
     if (user == null) return;
     
     setState(() => _isUploadingAvatar = true);
     try {
-      await _supabase.from('profiles').update({'avatar_url': null}).eq('id', user.id);
+      await _supabase.from('profiles').update({'avatar_url': null}).eq('id', user.id).select('id').single();
       await _fetchProfile();
       if (mounted) HapticFeedback.lightImpact();
     } catch (e) {
@@ -269,7 +298,7 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
     final phone = _profile?['phone']?.toString() ?? '+91 XXXXXXXXXX';
     final institution = _profile?['institution']?.toString() ?? 'Not Provided';
     final email = user?.email ?? '';
-    final role = user?.userMetadata?['role']?.toString().toLowerCase() ?? 'student';
+    final role = _profile?['role']?.toString().toLowerCase() ?? 'student';
     final isAdmin = role == 'admin' || role == 'warden' || role == 'staff';
 
     return AnimatedContainer(
@@ -658,7 +687,6 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                     currentMode: currentMode,
                     onModeChanged: (mode) {
                       appThemeMode.value = mode;
-                      updateTheme();
                     },
                   );
                 },

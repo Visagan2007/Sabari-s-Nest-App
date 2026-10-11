@@ -1,245 +1,1078 @@
--- Add avatar_url column to profiles
-ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS avatar_url text;
+-- ============================================================================
+-- SABARI'S NEST — COMPLETE COMBINED SCHEMA BACKUP
+-- ============================================================================
+-- Combines and reconciles all migrations:
+--   - 20241026000000_add_unique_constraints.sql
+--   - 20241026000001_security_fixes.sql
+--   - 20241026000002_final_security_fixes.sql
+--   - outpasses_and_complaints.sql
+--   - 20261003_optimizations.sql
+--   - 20261003104501_fix_linter_warnings_final.sql
+--   - 20261003110500_fix_search_path.sql
+--   - 20261003120000_student_payments_rpc_and_itemisation.sql
+--   - 20261007111143_audit_hardening.sql
+--   - 20261007120000_enable_realtime.sql
+--
+-- Includes base tables, relations, indexes, security-hardened RPCs, triggers,
+-- IST-aware views, consolidated RLS policies, seed configuration, and Realtime publication.
+-- ============================================================================
 
--- Create avatars bucket
-INSERT INTO storage.buckets (id, name, public) VALUES ('avatars', 'avatars', true)
-ON CONFLICT (id) DO NOTHING;
+BEGIN;
 
--- Storage RLS Policies
--- Allow anyone to read avatars
-CREATE POLICY "Avatar images are publicly accessible."
-  ON storage.objects FOR SELECT
-  USING ( bucket_id = 'avatars' );
+-- ============================================================================
+-- 1. EXTENSIONS & SCHEMAS
+-- ============================================================================
 
--- Allow authenticated users to upload avatars
-CREATE POLICY "Anyone can upload an avatar."
-  ON storage.objects FOR INSERT
-  WITH CHECK ( bucket_id = 'avatars' AND auth.role() = 'authenticated' );
+CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 
--- Allow users to update their own avatars
-CREATE POLICY "Anyone can update their own avatar."
-  ON storage.objects FOR UPDATE
-  USING ( bucket_id = 'avatars' AND auth.role() = 'authenticated' );
--- Add room_no and bed_no columns to profiles
-ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS room_no text;
-ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS bed_no text;
--- Check RLS on profiles and allow admins to update
-CREATE POLICY "Admins can update all profiles."
-  ON public.profiles FOR UPDATE
-  USING (
-    (SELECT role FROM public.profiles WHERE id = auth.uid()) = 'admin'
-  );
--- Create a function to generate monthly rent invoices for all assigned students
-CREATE OR REPLACE FUNCTION generate_monthly_rent()
-RETURNS void AS $$
-DECLARE
-    next_month_text text;
-    due_date_val date;
-BEGIN
-    -- Generates something like 'October 2026' for the current month
-    next_month_text := to_char(CURRENT_DATE, 'FMMonth YYYY');
-    
-    -- The due date is the 5th of the month
-    due_date_val := (date_trunc('month', CURRENT_DATE) + interval '4 days')::date;
+CREATE SCHEMA IF NOT EXISTS extensions;
+DO $$ BEGIN
+  CREATE EXTENSION IF NOT EXISTS pg_net WITH SCHEMA extensions;
+EXCEPTION WHEN OTHERS THEN
+  RAISE NOTICE 'pg_net extension not supported in this environment, skipping.';
+END $$;
 
-    INSERT INTO public.rent_ledger (resident_id, month_year, amount_due, amount_paid, due_date, status)
-    SELECT id, next_month_text, 8500, 0, due_date_val, 'pending'
-    FROM public.profiles
-    WHERE role = 'student' AND room_no IS NOT NULL;
-END;
-$$ LANGUAGE plpgsql;
+DO $$ BEGIN
+  CREATE EXTENSION IF NOT EXISTS pg_cron;
+EXCEPTION WHEN OTHERS THEN
+  RAISE NOTICE 'pg_cron extension not supported in this environment, skipping.';
+END $$;
 
--- If your Supabase instance has pg_cron enabled, you can schedule it like this:
--- CREATE EXTENSION IF NOT EXISTS pg_cron;
--- SELECT cron.schedule('generate-monthly-rent', '0 0 1 * *', $$
---     SELECT generate_monthly_rent();
--- $$);
--- Execute this in the Supabase SQL Editor to allow admins to delete users
+CREATE SCHEMA IF NOT EXISTS private;
+REVOKE ALL ON SCHEMA private FROM PUBLIC, anon;
+GRANT USAGE ON SCHEMA private TO authenticated;
 
-CREATE OR REPLACE FUNCTION delete_user_by_id(target_user_id uuid)
-RETURNS void
-LANGUAGE plpgsql
-SECURITY DEFINER
-AS $$
-BEGIN
-  -- Verify the calling user is an admin, warden, or staff
-  IF NOT EXISTS (
-    SELECT 1 FROM auth.users 
-    WHERE id = auth.uid() 
-    AND (
-      raw_user_meta_data->>'role' = 'admin' OR 
-      raw_user_meta_data->>'role' = 'warden' OR 
-      raw_user_meta_data->>'role' = 'staff'
-    )
-  ) THEN
-    RAISE EXCEPTION 'Unauthorized: Only admins can delete users';
-  END IF;
+-- ============================================================================
+-- 2. SEQUENCES
+-- ============================================================================
 
-  -- Prevent deleting yourself just in case
-  IF auth.uid() = target_user_id THEN
-    RAISE EXCEPTION 'You cannot delete your own account';
-  END IF;
+CREATE SEQUENCE IF NOT EXISTS public.ticket_display_sequence;
+GRANT USAGE ON SEQUENCE public.ticket_display_sequence TO authenticated, service_role;
 
-  -- Delete the user from auth.users
-  -- (This will cascade and automatically delete their public.profiles row if the foreign key has ON DELETE CASCADE)
-  DELETE FROM auth.users WHERE id = target_user_id;
-END;
-$$;
--- Fix: Function Search Path Mutable for delete_user_by_id
-ALTER FUNCTION public.delete_user_by_id(uuid) SET search_path = public;
+-- ============================================================================
+-- 3. BASE TABLES
+-- ============================================================================
 
--- Fix: Function Search Path Mutable for handle_new_user
-ALTER FUNCTION public.handle_new_user() SET search_path = public;
-
--- Fix: Function Search Path Mutable for generate_monthly_rent
-ALTER FUNCTION public.generate_monthly_rent() SET search_path = public;
-
--- Fix: Public Can Execute SECURITY DEFINER Function
--- Revoke execute from public (which includes anon and authenticated)
-REVOKE EXECUTE ON FUNCTION public.delete_user_by_id(uuid) FROM public;
-REVOKE EXECUTE ON FUNCTION public.delete_user_by_id(uuid) FROM anon;
-REVOKE EXECUTE ON FUNCTION public.delete_user_by_id(uuid) FROM authenticated;
-
-REVOKE EXECUTE ON FUNCTION public.handle_new_user() FROM public;
-REVOKE EXECUTE ON FUNCTION public.handle_new_user() FROM anon;
-REVOKE EXECUTE ON FUNCTION public.handle_new_user() FROM authenticated;
-
--- For delete_user_by_id, if Admins need to call it from the app, you MUST explicitly grant execute to authenticated role,
--- BUT inside the function you must check if the caller is an Admin. Since the function is already written,
--- we'll just grant execute to authenticated and ensure your function does auth.uid() checks.
-GRANT EXECUTE ON FUNCTION public.delete_user_by_id(uuid) TO authenticated;
-
--- Fix: Public Bucket Allows Listing
--- For the avatars bucket, the current policy likely looks like: 
--- "Avatar images are publicly accessible" FOR SELECT USING (bucket_id = 'avatars');
--- To prevent LISTING all files but still allow SELECTing a specific file if the name is known,
--- you can restrict it, but Supabase standard practice for public buckets often triggers this warning.
--- A common fix is to just let it be, or restrict the select policy using (name = ...).
--- Drop the old insecure policy that uses user_metadata
-DROP POLICY IF EXISTS "Admins can read all opt-ins" ON public.mess_opt_ins;
-
--- Create the new secure policy using the profiles table
-CREATE POLICY "Admins can read all opt-ins"
-    ON public.mess_opt_ins
-    FOR SELECT
-    USING (
-        (SELECT role FROM public.profiles WHERE id = auth.uid()) = 'admin'
-    );
--- Drop the broken policy
-DROP POLICY IF EXISTS "Admins can read all opt-outs" ON public.mess_opt_outs;
-
--- Create the fixed policy using auth.jwt() instead of querying auth.users
-CREATE POLICY "Admins can read all opt-outs" 
-ON public.mess_opt_outs FOR SELECT 
-TO authenticated 
-USING (
-  (auth.jwt() -> 'user_metadata' ->> 'role') IN ('admin', 'warden', 'staff')
-);
--- Create the rent_ledger table
-CREATE TABLE public.rent_ledger (
-    id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
-    resident_id UUID REFERENCES public.profiles(id) ON DELETE CASCADE,
-    month_year TEXT NOT NULL, -- e.g., 'November 2026'
-    amount_due NUMERIC NOT NULL,
-    amount_paid NUMERIC DEFAULT 0,
-    due_date DATE NOT NULL,
-    status TEXT DEFAULT 'pending', -- 'pending', 'partial', 'paid'
-    created_at TIMESTAMPTZ DEFAULT timezone('utc', now())
+-- 3.1 Profiles
+CREATE TABLE IF NOT EXISTS public.profiles (
+  id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+  name TEXT,
+  phone TEXT,
+  role TEXT NOT NULL DEFAULT 'student',
+  institution TEXT,
+  guardian_name TEXT,
+  guardian_phone TEXT,
+  avatar_url TEXT,
+  room_no TEXT,
+  bed_no TEXT,
+  deposit_paid BOOLEAN DEFAULT false,
+  security_deposit INTEGER DEFAULT 10000,
+  created_at TIMESTAMPTZ DEFAULT now() NOT NULL
 );
 
--- Enable RLS
-ALTER TABLE public.rent_ledger ENABLE ROW LEVEL SECURITY;
-
--- Policies
--- Residents can read their own rent ledger
-CREATE POLICY "Residents can view their own rent ledger."
-    ON public.rent_ledger FOR SELECT
-    USING (resident_id = auth.uid());
-
--- Admins can do everything
-CREATE POLICY "Admins have full access to rent_ledger."
-    ON public.rent_ledger FOR ALL
-    USING (
-        (SELECT role FROM public.profiles WHERE id = auth.uid()) = 'admin'
-    );
--- Sabari's Nest - Room & Bed Configuration Seed Script
--- Execute this in the Supabase SQL Editor
-
--- 1. Create tables
+-- 3.2 Rooms & Beds
 CREATE TABLE IF NOT EXISTS public.rooms (
   id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
   floor_number INTEGER NOT NULL,
   room_number TEXT NOT NULL UNIQUE,
-  created_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL
+  created_at TIMESTAMPTZ DEFAULT now() NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS public.beds (
   id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
   room_id UUID REFERENCES public.rooms(id) ON DELETE CASCADE,
-  bed_identifier TEXT NOT NULL, -- e.g., '1', '2', 'A', 'B'
+  bed_identifier TEXT NOT NULL,
   is_occupied BOOLEAN DEFAULT false,
   resident_id UUID REFERENCES auth.users(id) ON DELETE SET NULL,
-  created_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL,
-  UNIQUE(room_id, bed_identifier)
+  created_at TIMESTAMPTZ DEFAULT now() NOT NULL,
+  CONSTRAINT beds_room_id_bed_identifier_key UNIQUE (room_id, bed_identifier)
 );
 
--- Enable Row Level Security
+-- 3.3 Ticket Categories
+CREATE TABLE IF NOT EXISTS public.categories (
+  id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE,
+  default_sla_hours INTEGER DEFAULT 48,
+  created_at TIMESTAMPTZ DEFAULT now() NOT NULL
+);
+
+-- 3.4 Rent Ledger
+CREATE TABLE IF NOT EXISTS public.rent_ledger (
+  id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
+  resident_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
+  month_year TEXT NOT NULL,
+  amount_due NUMERIC NOT NULL,
+  amount_paid NUMERIC DEFAULT 0,
+  room_rent NUMERIC,
+  mess_charges NUMERIC,
+  due_date DATE NOT NULL,
+  status TEXT DEFAULT 'pending',
+  payment_method TEXT,
+  upi_reference TEXT,
+  created_at TIMESTAMPTZ DEFAULT now() NOT NULL
+);
+
+-- 3.5 Outpasses
+CREATE TABLE IF NOT EXISTS public.outpasses (
+  id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
+  student_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
+  leave_type TEXT NOT NULL DEFAULT 'Day Out',
+  destination TEXT NOT NULL,
+  purpose TEXT,
+  departure_time TIMESTAMPTZ NOT NULL,
+  return_time TIMESTAMPTZ NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  qr_code_data TEXT,
+  approved_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ DEFAULT now() NOT NULL,
+  updated_at TIMESTAMPTZ DEFAULT now() NOT NULL
+);
+
+-- 3.6 Complaints (Maintenance & General Issues)
+CREATE TABLE IF NOT EXISTS public.complaints (
+  id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
+  student_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
+  category TEXT NOT NULL DEFAULT 'Other',
+  title TEXT NOT NULL,
+  description TEXT,
+  priority TEXT NOT NULL DEFAULT 'medium',
+  status TEXT NOT NULL DEFAULT 'open',
+  assigned_to UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+  resolution_notes TEXT,
+  created_at TIMESTAMPTZ DEFAULT now() NOT NULL,
+  updated_at TIMESTAMPTZ DEFAULT now() NOT NULL
+);
+
+-- 3.7 Tickets (Help Desk & Support)
+CREATE TABLE IF NOT EXISTS public.tickets (
+  id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
+  display_id TEXT DEFAULT ('TKT-' || nextval('public.ticket_display_sequence')::text) UNIQUE,
+  student_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
+  category_id UUID REFERENCES public.categories(id) ON DELETE SET NULL,
+  title TEXT NOT NULL,
+  description TEXT,
+  location TEXT,
+  priority TEXT NOT NULL DEFAULT 'Medium'
+    CHECK (priority IN ('Low', 'Medium', 'High', 'Urgent')),
+  status TEXT NOT NULL DEFAULT 'Open'
+    CHECK (status IN ('Open', 'Assigned', 'In Progress', 'Resolved', 'Closed', 'On Hold', 'Rejected')),
+  assigned_to UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+  resolved_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ DEFAULT now() NOT NULL,
+  updated_at TIMESTAMPTZ DEFAULT now() NOT NULL
+);
+
+-- Align sequence default with existing tickets if any
+SELECT setval(
+  'public.ticket_display_sequence',
+  greatest(1000, COALESCE((SELECT max(substring(display_id FROM '^TKT-([0-9]+)$')::bigint) FROM public.tickets), 0) + 1),
+  false
+);
+
+-- 3.8 Ticket Comments & Activity
+CREATE TABLE IF NOT EXISTS public.ticket_comments (
+  id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
+  ticket_id UUID NOT NULL REFERENCES public.tickets(id) ON DELETE CASCADE,
+  user_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
+  message TEXT NOT NULL,
+  is_internal BOOLEAN DEFAULT false,
+  created_at TIMESTAMPTZ DEFAULT now() NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS public.ticket_activity (
+  id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
+  ticket_id UUID NOT NULL REFERENCES public.tickets(id) ON DELETE CASCADE,
+  actor_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
+  action TEXT NOT NULL,
+  old_value TEXT,
+  new_value TEXT,
+  created_at TIMESTAMPTZ DEFAULT now() NOT NULL
+);
+
+-- 3.9 Mess Opt-Ins
+CREATE TABLE IF NOT EXISTS public.mess_opt_ins (
+  id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
+  resident_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
+  opt_in_date DATE NOT NULL,
+  meal_type TEXT NOT NULL CHECK (meal_type IN ('breakfast', 'lunch', 'dinner')),
+  created_at TIMESTAMPTZ DEFAULT now() NOT NULL,
+  CONSTRAINT mess_opt_ins_resident_date_meal_key UNIQUE (resident_id, opt_in_date, meal_type)
+);
+
+-- 3.10 In-App Notifications
+CREATE TABLE IF NOT EXISTS public.notifications (
+  id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
+  user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE,
+  title TEXT,
+  message TEXT,
+  is_read BOOLEAN DEFAULT false,
+  created_at TIMESTAMPTZ DEFAULT now() NOT NULL
+);
+
+-- 3.11 Storage Buckets
+INSERT INTO storage.buckets (id, name, public)
+VALUES ('avatars', 'avatars', true)
+ON CONFLICT (id) DO NOTHING;
+
+-- ============================================================================
+-- 4. SEED DATA (INITIAL CATEGORIES & ROOM SETUP)
+-- ============================================================================
+
+INSERT INTO public.categories (name, default_sla_hours) VALUES
+  ('Plumbing', 24),
+  ('Electrical', 24),
+  ('Wi-Fi', 12),
+  ('Cleaning', 24),
+  ('Food', 12),
+  ('Other', 48)
+ON CONFLICT (name) DO NOTHING;
+
+-- Rooms (1st Floor)
+INSERT INTO public.rooms (floor_number, room_number) VALUES
+  (1, 'F1'),
+  (1, 'F2'),
+  (1, 'F3'),
+  (1, 'F4'),
+  (1, 'F5')
+ON CONFLICT (room_number) DO NOTHING;
+
+-- Beds (1st Floor)
+INSERT INTO public.beds (room_id, bed_identifier)
+SELECT id, bed_id::TEXT FROM public.rooms CROSS JOIN generate_series(1, 4) AS bed_id WHERE room_number = 'F1'
+ON CONFLICT (room_id, bed_identifier) DO NOTHING;
+
+INSERT INTO public.beds (room_id, bed_identifier)
+SELECT id, bed_id::TEXT FROM public.rooms CROSS JOIN generate_series(1, 4) AS bed_id WHERE room_number = 'F2'
+ON CONFLICT (room_id, bed_identifier) DO NOTHING;
+
+INSERT INTO public.beds (room_id, bed_identifier)
+SELECT id, bed_id::TEXT FROM public.rooms CROSS JOIN generate_series(1, 6) AS bed_id WHERE room_number = 'F3'
+ON CONFLICT (room_id, bed_identifier) DO NOTHING;
+
+INSERT INTO public.beds (room_id, bed_identifier)
+SELECT id, bed_id::TEXT FROM public.rooms CROSS JOIN generate_series(1, 5) AS bed_id WHERE room_number = 'F4'
+ON CONFLICT (room_id, bed_identifier) DO NOTHING;
+
+INSERT INTO public.beds (room_id, bed_identifier)
+SELECT id, bed_id::TEXT FROM public.rooms CROSS JOIN generate_series(1, 8) AS bed_id WHERE room_number = 'F5'
+ON CONFLICT (room_id, bed_identifier) DO NOTHING;
+
+-- Rooms (2nd Floor)
+INSERT INTO public.rooms (floor_number, room_number) VALUES
+  (2, 'S1'),
+  (2, 'S2'),
+  (2, 'S3')
+ON CONFLICT (room_number) DO NOTHING;
+
+-- Beds (2nd Floor)
+INSERT INTO public.beds (room_id, bed_identifier)
+SELECT id, bed_id::TEXT FROM public.rooms CROSS JOIN generate_series(1, 5) AS bed_id WHERE room_number = 'S1'
+ON CONFLICT (room_id, bed_identifier) DO NOTHING;
+
+INSERT INTO public.beds (room_id, bed_identifier)
+SELECT id, bed_id::TEXT FROM public.rooms CROSS JOIN generate_series(1, 6) AS bed_id WHERE room_number = 'S2'
+ON CONFLICT (room_id, bed_identifier) DO NOTHING;
+
+INSERT INTO public.beds (room_id, bed_identifier)
+SELECT id, bed_id::TEXT FROM public.rooms CROSS JOIN generate_series(1, 6) AS bed_id WHERE room_number = 'S3'
+ON CONFLICT (room_id, bed_identifier) DO NOTHING;
+
+-- ============================================================================
+-- 5. CONSTRAINTS & PERFORMANCE INDEXES
+-- ============================================================================
+
+-- Canonical Bed Uniqueness (maps 'A'->'1', 'B'->'2', preventing concurrent letter/number collision)
+CREATE UNIQUE INDEX IF NOT EXISTS profiles_canonical_room_bed_unique
+ON public.profiles (
+  lower(trim(room_no)),
+  (CASE WHEN trim(bed_no) ~ '^[A-Za-z]$'
+    THEN (ascii(upper(trim(bed_no))) - 64)::text
+    ELSE trim(bed_no) END)
+);
+
+CREATE INDEX IF NOT EXISTS idx_profiles_room_no
+  ON public.profiles (room_no) WHERE room_no IS NOT NULL;
+
+-- Rent Ledger Constraints & Indexes
+ALTER TABLE public.rent_ledger DROP CONSTRAINT IF EXISTS audit_rent_nonnegative;
+ALTER TABLE public.rent_ledger ADD CONSTRAINT audit_rent_nonnegative
+CHECK (
+  amount_due IS NOT NULL AND amount_due >= 0 AND COALESCE(amount_paid, 0) >= 0
+  AND amount_due::text NOT IN ('NaN', 'Infinity', '-Infinity')
+  AND COALESCE(amount_paid, 0)::text NOT IN ('NaN', 'Infinity', '-Infinity')
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS rent_ledger_resident_month_unique
+  ON public.rent_ledger (resident_id, month_year);
+
+CREATE INDEX IF NOT EXISTS idx_rent_ledger_resident_status
+  ON public.rent_ledger (resident_id, status);
+
+CREATE INDEX IF NOT EXISTS idx_rent_ledger_resident_month
+  ON public.rent_ledger (resident_id, month_year DESC);
+
+CREATE INDEX IF NOT EXISTS rent_ledger_month_idx
+  ON public.rent_ledger (month_year);
+
+-- Outpasses Indexes
+CREATE UNIQUE INDEX IF NOT EXISTS outpasses_one_active_per_resident
+  ON public.outpasses (student_id)
+  WHERE lower(status) IN ('pending', 'approved');
+
+CREATE INDEX IF NOT EXISTS idx_outpasses_student_id
+  ON public.outpasses (student_id);
+
+CREATE INDEX IF NOT EXISTS idx_outpasses_student_status
+  ON public.outpasses (student_id, status);
+
+CREATE INDEX IF NOT EXISTS outpasses_student_created_idx
+  ON public.outpasses (student_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_outpasses_return_time_approved
+  ON public.outpasses (return_time)
+  WHERE status = 'approved';
+
+-- Tickets & Activity Indexes
+CREATE INDEX IF NOT EXISTS idx_tickets_student_status
+  ON public.tickets (student_id, status);
+
+CREATE INDEX IF NOT EXISTS tickets_student_created_idx
+  ON public.tickets (student_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS ticket_comments_ticket_created_idx
+  ON public.ticket_comments (ticket_id, created_at);
+
+CREATE INDEX IF NOT EXISTS ticket_activity_ticket_created_idx
+  ON public.ticket_activity (ticket_id, created_at);
+
+-- Complaints Indexes
+CREATE INDEX IF NOT EXISTS idx_complaints_student_id
+  ON public.complaints (student_id);
+
+CREATE INDEX IF NOT EXISTS idx_complaints_status
+  ON public.complaints (status);
+
+-- Mess Opt-Ins Indexes
+CREATE INDEX IF NOT EXISTS mess_opt_ins_date_idx
+  ON public.mess_opt_ins (opt_in_date);
+
+CREATE INDEX IF NOT EXISTS idx_mess_opt_ins_date_meal
+  ON public.mess_opt_ins (opt_in_date, meal_type);
+
+-- ============================================================================
+-- 6. FUNCTIONS & TRIGGERS
+-- ============================================================================
+
+-- 6.1 Staff Privilege Verification
+CREATE OR REPLACE FUNCTION private.is_staff()
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ''
+AS $$
+  SELECT EXISTS (
+    SELECT 1 FROM public.profiles
+    WHERE id = (SELECT auth.uid()) AND role IN ('admin', 'warden', 'staff')
+  );
+$$;
+REVOKE ALL ON FUNCTION private.is_staff() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION private.is_staff() TO authenticated;
+
+CREATE OR REPLACE FUNCTION public.is_staff()
+RETURNS boolean LANGUAGE sql STABLE SECURITY INVOKER SET search_path = ''
+AS $$ SELECT private.is_staff(); $$;
+REVOKE ALL ON FUNCTION public.is_staff() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.is_staff() TO authenticated;
+COMMENT ON FUNCTION public.is_staff() IS '@supabase-linter-ignore authenticated_security_definer_function_executable';
+
+-- 6.2 New User Signup Handler (Protects against privilege escalation from metadata)
+CREATE OR REPLACE FUNCTION public.handle_new_user()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
+AS $$
+BEGIN
+  INSERT INTO public.profiles (id, name, phone, role, institution, guardian_name, guardian_phone)
+  VALUES (
+    NEW.id,
+    NEW.raw_user_meta_data->>'name',
+    NEW.raw_user_meta_data->>'phone',
+    CASE WHEN NEW.raw_user_meta_data->>'role' = 'professional' THEN 'professional' ELSE 'student' END,
+    NEW.raw_user_meta_data->>'institution',
+    NEW.raw_user_meta_data->>'guardian_name',
+    NEW.raw_user_meta_data->>'guardian_phone'
+  );
+  RETURN NEW;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.handle_new_user() FROM PUBLIC, anon, authenticated;
+
+DROP TRIGGER IF EXISTS on_auth_user_created ON auth.users;
+CREATE TRIGGER on_auth_user_created
+AFTER INSERT ON auth.users
+FOR EACH ROW EXECUTE FUNCTION public.handle_new_user();
+
+-- 6.3 Profile Modification Guard
+CREATE OR REPLACE FUNCTION private.guard_profile_update()
+RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path = ''
+AS $$
+BEGIN
+  IF CURRENT_USER NOT IN ('authenticated', 'anon') THEN RETURN NEW; END IF;
+  IF NEW.id IS DISTINCT FROM OLD.id THEN
+    RAISE EXCEPTION 'Profile identity cannot be changed' USING ERRCODE = '42501';
+  END IF;
+
+  IF private.is_staff() THEN
+    IF NEW.role IS DISTINCT FROM OLD.role AND NOT EXISTS (
+      SELECT 1 FROM public.profiles WHERE id = auth.uid() AND role = 'admin'
+    ) THEN
+      RAISE EXCEPTION 'Only an admin can change roles' USING ERRCODE = '42501';
+    END IF;
+  ELSIF (to_jsonb(NEW) - ARRAY['name','phone','institution','guardian_name','guardian_phone','avatar_url'])
+      IS DISTINCT FROM
+      (to_jsonb(OLD) - ARRAY['name','phone','institution','guardian_name','guardian_phone','avatar_url']) THEN
+    RAISE EXCEPTION 'Room, role and finance fields require staff privileges' USING ERRCODE = '42501';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+REVOKE ALL ON FUNCTION private.guard_profile_update() FROM PUBLIC, anon, authenticated;
+
+DROP TRIGGER IF EXISTS audit_profile_guard ON public.profiles;
+CREATE TRIGGER audit_profile_guard
+BEFORE UPDATE ON public.profiles
+FOR EACH ROW EXECUTE FUNCTION private.guard_profile_update();
+
+-- 6.4 Roommates Lookup (Returns only contact information needed for room screen)
+CREATE OR REPLACE FUNCTION public.get_my_roommates()
+RETURNS TABLE (id uuid, name text, phone text, institution text, room_no text, bed_no text, avatar_url text)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ''
+AS $$
+  SELECT p.id, p.name, p.phone, p.institution, p.room_no, p.bed_no, p.avatar_url
+  FROM public.profiles p
+  JOIN public.profiles me ON me.id = (SELECT auth.uid())
+  WHERE me.room_no IS NOT NULL AND me.room_no <> ''
+    AND p.room_no = me.room_no
+    AND p.role IN ('student', 'professional')
+  ORDER BY p.bed_no;
+$$;
+REVOKE ALL ON FUNCTION public.get_my_roommates() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.get_my_roommates() TO authenticated;
+
+-- 6.5 User Deletion RPC (Admin/Warden only; cannot delete caller or other staff)
+CREATE OR REPLACE FUNCTION public.delete_user_by_id(target_user_id uuid)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
+AS $$
+BEGIN
+  IF auth.uid() IS NULL OR NOT private.is_staff() THEN
+    RAISE EXCEPTION 'Only staff can delete accounts' USING ERRCODE = '42501';
+  END IF;
+
+  IF target_user_id = auth.uid() OR NOT EXISTS (
+    SELECT 1 FROM public.profiles
+    WHERE id = target_user_id AND role IN ('student', 'professional')
+  ) THEN
+    RAISE EXCEPTION 'Only a different resident account may be deleted' USING ERRCODE = '42501';
+  END IF;
+
+  DELETE FROM auth.users WHERE id = target_user_id;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.delete_user_by_id(uuid) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.delete_user_by_id(uuid) TO authenticated;
+COMMENT ON FUNCTION public.delete_user_by_id(uuid) IS '@supabase-linter-ignore authenticated_security_definer_function_executable';
+
+-- 6.6 Rent Settlement RPC
+CREATE OR REPLACE FUNCTION public.mark_rent_paid(invoice_id uuid)
+RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path = ''
+AS $$
+BEGIN
+  IF NOT private.is_staff() THEN
+    RAISE EXCEPTION 'Only staff can record payments' USING ERRCODE = '42501';
+  END IF;
+
+  UPDATE public.rent_ledger
+  SET status = 'paid',
+      amount_paid = greatest(amount_due, COALESCE(amount_paid, 0))
+  WHERE id = invoice_id;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Invoice not found' USING ERRCODE = 'P0002';
+  END IF;
+END $$;
+REVOKE ALL ON FUNCTION public.mark_rent_paid(uuid) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.mark_rent_paid(uuid) TO authenticated;
+
+-- 6.7 Update Resident Finances RPC (Atomic rent and deposit updates)
+CREATE OR REPLACE FUNCTION public.update_resident_finances(
+  target_resident_id uuid,
+  target_invoice_id uuid,
+  rent_amount numeric,
+  deposit_amount integer,
+  deposit_is_paid boolean
+)
+RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path = ''
+AS $$
+BEGIN
+  IF NOT private.is_staff() THEN
+    RAISE EXCEPTION 'Only staff can edit finances' USING ERRCODE = '42501';
+  END IF;
+
+  IF rent_amount IS NULL OR rent_amount < 0 OR rent_amount::text IN ('NaN', 'Infinity', '-Infinity') OR
+      deposit_amount IS NULL OR deposit_amount < 0 OR deposit_is_paid IS NULL THEN
+    RAISE EXCEPTION 'Invalid amount supplied' USING ERRCODE = '22023';
+  END IF;
+
+  PERFORM 1 FROM public.profiles
+  WHERE id = target_resident_id AND role IN ('student', 'professional')
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Resident not found' USING ERRCODE = 'P0002';
+  END IF;
+
+  UPDATE public.rent_ledger
+  SET amount_paid = CASE WHEN lower(trim(COALESCE(status, ''))) = 'paid'
+        THEN greatest(COALESCE(amount_paid, 0), amount_due)
+        ELSE COALESCE(amount_paid, 0) END,
+      status = CASE WHEN (CASE WHEN lower(trim(COALESCE(status, ''))) = 'paid'
+        THEN greatest(COALESCE(amount_paid, 0), amount_due)
+        ELSE COALESCE(amount_paid, 0) END) >= rent_amount THEN 'paid' ELSE 'pending' END,
+      amount_due = rent_amount
+  WHERE id = target_invoice_id AND resident_id = target_resident_id;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Resident invoice not found' USING ERRCODE = 'P0002';
+  END IF;
+
+  UPDATE public.profiles
+  SET security_deposit = deposit_amount,
+      deposit_paid = deposit_is_paid
+  WHERE id = target_resident_id;
+END $$;
+REVOKE ALL ON FUNCTION public.update_resident_finances(uuid, uuid, numeric, integer, boolean) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.update_resident_finances(uuid, uuid, numeric, integer, boolean) TO authenticated;
+
+-- 6.8 Consolidated Payment Summary RPC (Resident View)
+CREATE OR REPLACE FUNCTION public.get_my_payment_summary()
+RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = ''
+AS $$
+DECLARE
+  result jsonb;
+BEGIN
+  IF auth.uid() IS NULL THEN
+    RAISE EXCEPTION 'Not authenticated' USING ERRCODE = '42501';
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM public.profiles WHERE id = auth.uid()) THEN
+    RAISE EXCEPTION 'Resident profile not found' USING ERRCODE = '42501';
+  END IF;
+
+  WITH invoices AS (
+    SELECT * FROM public.rent_ledger WHERE resident_id = auth.uid()
+  )
+  SELECT jsonb_build_object(
+    'profile', (
+      SELECT jsonb_build_object(
+        'name', p.name,
+        'room_no', p.room_no,
+        'bed_no', p.bed_no,
+        'deposit_paid', COALESCE(p.deposit_paid, false),
+        'security_deposit', p.security_deposit
+      )
+      FROM public.profiles p WHERE p.id = auth.uid()
+    ),
+    'invoices', COALESCE(jsonb_agg(to_jsonb(i) ORDER BY i.created_at DESC, i.id DESC), '[]'::jsonb),
+    'total_due', COALESCE(sum(
+      CASE WHEN lower(trim(COALESCE(i.status, ''))) = 'paid' THEN 0
+      ELSE greatest(COALESCE(i.amount_due, 0) - COALESCE(i.amount_paid, 0), 0) END
+    ), 0),
+    'total_paid', COALESCE(sum(
+      CASE WHEN lower(trim(COALESCE(i.status, ''))) = 'paid'
+      THEN greatest(COALESCE(i.amount_paid, 0), COALESCE(i.amount_due, 0))
+      ELSE greatest(COALESCE(i.amount_paid, 0), 0) END
+    ), 0)
+  ) INTO result FROM invoices i;
+
+  RETURN result;
+END $$;
+REVOKE ALL ON FUNCTION public.get_my_payment_summary() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.get_my_payment_summary() TO authenticated;
+COMMENT ON FUNCTION public.get_my_payment_summary() IS '@supabase-linter-ignore authenticated_security_definer_function_executable';
+
+-- 6.9 Monthly Rent Generation (Set-based, Idempotent)
+CREATE OR REPLACE FUNCTION public.generate_monthly_rent_invoices()
+RETURNS integer LANGUAGE plpgsql SECURITY INVOKER SET search_path = ''
+AS $$
+DECLARE
+  inserted_count integer;
+BEGIN
+  IF NOT private.is_staff() THEN
+    RAISE EXCEPTION 'Only staff can generate invoices' USING ERRCODE = '42501';
+  END IF;
+
+  INSERT INTO public.rent_ledger (resident_id, month_year, amount_due, amount_paid, due_date, status)
+  SELECT
+    p.id,
+    to_char(now() AT TIME ZONE 'Asia/Kolkata', 'FMMonth YYYY'),
+    COALESCE(last_invoice.amount_due, 8500),
+    0,
+    (date_trunc('month', now() AT TIME ZONE 'Asia/Kolkata') + interval '7 days')::date,
+    'pending'
+  FROM public.profiles p
+  LEFT JOIN LATERAL (
+    SELECT r.amount_due FROM public.rent_ledger r
+    WHERE r.resident_id = p.id
+    ORDER BY r.created_at DESC, r.id DESC
+    LIMIT 1
+  ) last_invoice ON true
+  WHERE p.role IN ('student', 'professional')
+    AND p.room_no IS NOT NULL
+    AND p.room_no <> ''
+  ON CONFLICT (resident_id, month_year) DO NOTHING;
+
+  GET DIAGNOSTICS inserted_count = ROW_COUNT;
+  RETURN inserted_count;
+END $$;
+REVOKE ALL ON FUNCTION public.generate_monthly_rent_invoices() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.generate_monthly_rent_invoices() TO authenticated, service_role;
+COMMENT ON FUNCTION public.generate_monthly_rent_invoices() IS '@supabase-linter-ignore authenticated_security_definer_function_executable';
+
+-- Compatibility alias for legacy callers
+CREATE OR REPLACE FUNCTION public.generate_monthly_rent()
+RETURNS void LANGUAGE sql SECURITY INVOKER SET search_path = ''
+AS $$ SELECT public.generate_monthly_rent_invoices(); $$;
+
+-- 6.10 Meal Timing Helper (IST Cutoff Verification)
+CREATE OR REPLACE FUNCTION private.can_edit_meal(meal_date date, meal text)
+RETURNS boolean LANGUAGE sql STABLE SECURITY INVOKER SET search_path = ''
+AS $$
+  SELECT meal_date = (now() AT TIME ZONE 'Asia/Kolkata')::date + 1 OR
+    (meal_date = (now() AT TIME ZONE 'Asia/Kolkata')::date AND meal = 'dinner'
+      AND (now() AT TIME ZONE 'Asia/Kolkata')::time < time '16:00');
+$$;
+REVOKE ALL ON FUNCTION private.can_edit_meal(date, text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION private.can_edit_meal(date, text) TO authenticated;
+
+-- 6.11 Ticket Status & Timestamp Triggers
+CREATE OR REPLACE FUNCTION private.guard_resident_ticket_update()
+RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path = ''
+AS $$
+BEGIN
+  IF CURRENT_USER IN ('authenticated', 'anon') AND NOT private.is_staff() AND
+    (NEW.status <> 'Closed' OR (to_jsonb(NEW) - ARRAY['status', 'updated_at']) IS DISTINCT FROM
+      (to_jsonb(OLD) - ARRAY['status', 'updated_at'])) THEN
+    RAISE EXCEPTION 'Residents may only close their own tickets' USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION private.guard_resident_ticket_update() FROM PUBLIC, anon, authenticated;
+
+DROP TRIGGER IF EXISTS audit_ticket_guard ON public.tickets;
+CREATE TRIGGER audit_ticket_guard
+BEFORE UPDATE ON public.tickets
+FOR EACH ROW EXECUTE FUNCTION private.guard_resident_ticket_update();
+
+CREATE OR REPLACE FUNCTION private.touch_ticket()
+RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path = ''
+AS $$
+BEGIN
+  NEW.updated_at := now();
+  IF NEW.status = 'Resolved' AND OLD.status IS DISTINCT FROM 'Resolved' THEN
+    NEW.resolved_at := now();
+  ELSIF NEW.status IN ('Open', 'Assigned', 'In Progress') THEN
+    NEW.resolved_at := NULL;
+  END IF;
+  RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION private.touch_ticket() FROM PUBLIC, anon, authenticated;
+
+DROP TRIGGER IF EXISTS audit_ticket_touch ON public.tickets;
+CREATE TRIGGER audit_ticket_touch
+BEFORE UPDATE ON public.tickets
+FOR EACH ROW EXECUTE FUNCTION private.touch_ticket();
+
+-- 6.12 Outpass Expiry & Preparation Triggers
+CREATE OR REPLACE FUNCTION private.guard_outpass_update()
+RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path = ''
+AS $$
+BEGIN
+  IF CURRENT_USER IN ('authenticated', 'anon') AND NOT private.is_staff() AND
+    (lower(OLD.status) <> 'pending' OR lower(NEW.status) <> 'rejected' OR
+      (to_jsonb(NEW) - ARRAY['status', 'updated_at']) IS DISTINCT FROM (to_jsonb(OLD) - ARRAY['status', 'updated_at'])) THEN
+    RAISE EXCEPTION 'Residents may only withdraw pending requests' USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION private.guard_outpass_update() FROM PUBLIC, anon, authenticated;
+
+DROP TRIGGER IF EXISTS audit_outpass_guard ON public.outpasses;
+CREATE TRIGGER audit_outpass_guard
+BEFORE UPDATE ON public.outpasses
+FOR EACH ROW EXECUTE FUNCTION private.guard_outpass_update();
+
+CREATE OR REPLACE FUNCTION public.expire_outpass_if_due(p_outpass_id uuid)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
+AS $$
+BEGIN
+  UPDATE public.outpasses
+  SET status = CASE WHEN lower(status) = 'approved' THEN 'completed' ELSE 'expired' END,
+      updated_at = now()
+  WHERE id = p_outpass_id
+    AND lower(status) IN ('approved', 'pending')
+    AND return_time <= now();
+END;
+$$;
+REVOKE ALL ON FUNCTION public.expire_outpass_if_due(uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.expire_outpass_if_due(uuid) TO service_role;
+
+CREATE OR REPLACE FUNCTION public.expire_all_due_outpasses()
+RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
+AS $$
+DECLARE
+  changed integer;
+BEGIN
+  UPDATE public.outpasses
+  SET status = CASE WHEN lower(status) = 'approved' THEN 'completed' ELSE 'expired' END,
+      updated_at = now()
+  WHERE lower(status) IN ('approved', 'pending')
+    AND return_time <= now();
+  GET DIAGNOSTICS changed = ROW_COUNT;
+  RETURN changed;
+END $$;
+REVOKE ALL ON FUNCTION public.expire_all_due_outpasses() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.expire_all_due_outpasses() TO service_role;
+
+CREATE OR REPLACE FUNCTION public.trg_outpass_auto_expire()
+RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path = ''
+AS $$
+BEGIN
+  IF lower(NEW.status) IN ('approved', 'pending') AND NEW.return_time <= now() THEN
+    NEW.status := CASE WHEN lower(NEW.status) = 'approved' THEN 'completed' ELSE 'expired' END;
+    NEW.updated_at := now();
+  END IF;
+  RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION public.trg_outpass_auto_expire() FROM PUBLIC, anon, authenticated;
+
+DROP TRIGGER IF EXISTS trg_outpass_auto_expire ON public.outpasses;
+CREATE TRIGGER trg_outpass_auto_expire
+BEFORE INSERT OR UPDATE ON public.outpasses
+FOR EACH ROW EXECUTE FUNCTION public.trg_outpass_auto_expire();
+
+CREATE OR REPLACE FUNCTION private.prepare_outpass_insert()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
+AS $$
+BEGIN
+  IF auth.uid() IS NOT NULL AND NEW.student_id <> auth.uid() AND NOT private.is_staff() THEN
+    RAISE EXCEPTION 'Cannot request another resident outpass' USING ERRCODE = '42501';
+  END IF;
+
+  PERFORM 1 FROM public.profiles WHERE id = NEW.student_id FOR UPDATE;
+
+  UPDATE public.outpasses
+  SET status = CASE WHEN lower(status) = 'approved' THEN 'completed' ELSE 'expired' END,
+      updated_at = now()
+  WHERE student_id = NEW.student_id
+    AND lower(status) IN ('pending', 'approved')
+    AND return_time <= now();
+
+  RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION private.prepare_outpass_insert() FROM PUBLIC, anon, authenticated;
+
+DROP TRIGGER IF EXISTS audit_outpass_prepare ON public.outpasses;
+CREATE TRIGGER audit_outpass_prepare
+BEFORE INSERT ON public.outpasses
+FOR EACH ROW EXECUTE FUNCTION private.prepare_outpass_insert();
+
+CREATE OR REPLACE FUNCTION public.count_pending_outpasses()
+RETURNS integer LANGUAGE sql SECURITY DEFINER SET search_path = ''
+AS $$
+  SELECT COUNT(*)::integer FROM public.outpasses WHERE status = 'pending';
+$$;
+REVOKE ALL ON FUNCTION public.count_pending_outpasses() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.count_pending_outpasses() TO service_role;
+
+-- ============================================================================
+-- 7. VIEWS (SECURITY INVOKER & IST AWARE)
+-- ============================================================================
+
+CREATE OR REPLACE VIEW public.current_month_rent_summary WITH (security_invoker = true) AS
+SELECT
+  to_char(now() AT TIME ZONE 'Asia/Kolkata', 'FMMonth YYYY') AS month_year,
+  COALESCE(sum(CASE WHEN lower(trim(COALESCE(status, ''))) = 'paid'
+    THEN greatest(COALESCE(amount_due, 0), COALESCE(amount_paid, 0))
+    ELSE greatest(COALESCE(amount_paid, 0), 0) END), 0) AS collected_amount,
+  COALESCE(sum(CASE WHEN lower(trim(COALESCE(status, ''))) = 'paid' THEN 0
+    ELSE greatest(COALESCE(amount_due, 0) - COALESCE(amount_paid, 0), 0) END), 0) AS pending_amount,
+  count(*) FILTER (WHERE lower(trim(COALESCE(status, ''))) = 'paid' OR COALESCE(amount_paid, 0) >= COALESCE(amount_due, 0)) AS paid_count,
+  count(*) FILTER (WHERE lower(trim(COALESCE(status, ''))) <> 'paid' AND COALESCE(amount_paid, 0) < COALESCE(amount_due, 0)) AS pending_count
+FROM public.rent_ledger
+WHERE month_year = to_char(now() AT TIME ZONE 'Asia/Kolkata', 'FMMonth YYYY');
+
+CREATE OR REPLACE VIEW public.today_diner_summary WITH (security_invoker = true) AS
+WITH total_res AS (
+  SELECT count(*) AS total FROM public.profiles WHERE role IN ('student', 'professional')
+),
+opt_ins AS (
+  SELECT
+    count(*) FILTER (WHERE meal_type = 'breakfast') AS breakfast,
+    count(*) FILTER (WHERE meal_type = 'lunch') AS lunch,
+    count(*) FILTER (WHERE meal_type = 'dinner') AS dinner,
+    count(DISTINCT resident_id) AS diners
+  FROM public.mess_opt_ins
+  WHERE opt_in_date = (now() AT TIME ZONE 'Asia/Kolkata')::date
+)
+SELECT
+  total_res.total AS total_residents,
+  opt_ins.breakfast,
+  opt_ins.lunch,
+  opt_ins.dinner,
+  greatest(total_res.total - opt_ins.diners, 0) AS opted_out
+FROM total_res, opt_ins;
+
+CREATE OR REPLACE VIEW public.occupancy_summary WITH (security_invoker = true) AS
+SELECT count(*) AS occupied_beds
+FROM public.profiles
+WHERE role IN ('student', 'professional')
+  AND room_no IS NOT NULL AND room_no <> '';
+
+CREATE OR REPLACE VIEW public.admin_active_outpasses WITH (security_invoker = true) AS
+SELECT id, student_id, leave_type, destination, purpose, departure_time, return_time, status, qr_code_data, approved_by, created_at, updated_at
+FROM public.outpasses
+WHERE lower(status) IN ('pending', 'approved') AND return_time > now();
+
+-- ============================================================================
+-- 8. ROW LEVEL SECURITY (RLS) & AUDITED ACCESS POLICIES
+-- ============================================================================
+
+ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.rooms ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.beds ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.categories ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.rent_ledger ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.outpasses ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.complaints ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.tickets ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.ticket_comments ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.ticket_activity ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.mess_opt_ins ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.notifications ENABLE ROW LEVEL SECURITY;
+ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;
 
--- Create policies to allow authenticated users to read room and bed data
+-- Clean drop of previous/legacy policies on all application tables
+DO $$ DECLARE pol record; BEGIN
+  FOR pol IN SELECT tablename, policyname FROM pg_policies
+    WHERE schemaname = 'public' AND tablename IN (
+      'profiles', 'rooms', 'beds', 'categories', 'rent_ledger', 'outpasses',
+      'complaints', 'tickets', 'ticket_comments', 'ticket_activity',
+      'mess_opt_ins', 'notifications'
+    )
+  LOOP
+    EXECUTE format('DROP POLICY %I ON public.%I', pol.policyname, pol.tablename);
+  END LOOP;
+END $$;
+
+-- 8.1 Profiles
+CREATE POLICY profiles_read ON public.profiles FOR SELECT TO authenticated
+  USING (id = (SELECT auth.uid()) OR (SELECT private.is_staff()));
+
+CREATE POLICY profiles_update ON public.profiles FOR UPDATE TO authenticated
+  USING (id = (SELECT auth.uid()) OR (SELECT private.is_staff()))
+  WITH CHECK (id = (SELECT auth.uid()) OR (SELECT private.is_staff()));
+
+-- 8.2 Rooms & Beds
 CREATE POLICY "Enable read access for all authenticated users" ON public.rooms FOR SELECT TO authenticated USING (true);
 CREATE POLICY "Enable read access for all authenticated users" ON public.beds FOR SELECT TO authenticated USING (true);
+CREATE POLICY "Categories are readable by everyone" ON public.categories FOR SELECT TO authenticated USING (true);
 
--- 2. Clear existing data (optional, remove if you want to keep existing rooms)
--- TRUNCATE public.beds CASCADE;
--- TRUNCATE public.rooms CASCADE;
+-- 8.3 Rent Ledger
+CREATE POLICY rent_read ON public.rent_ledger FOR SELECT TO authenticated
+  USING (resident_id = (SELECT auth.uid()) OR (SELECT private.is_staff()));
 
--- 3. Insert 1st Floor Rooms
-INSERT INTO public.rooms (floor_number, room_number) VALUES 
-(1, 'F1'),
-(1, 'F2'),
-(1, 'F3'),
-(1, 'F4'),
-(1, 'F5');
+CREATE POLICY rent_staff_write ON public.rent_ledger FOR ALL TO authenticated
+  USING ((SELECT private.is_staff())) WITH CHECK ((SELECT private.is_staff()));
 
--- Insert beds for 1st Floor
--- F1: 4 beds
-INSERT INTO public.beds (room_id, bed_identifier)
-SELECT id, bed_id::TEXT FROM public.rooms CROSS JOIN generate_series(1, 4) AS bed_id WHERE room_number = 'F1';
+-- 8.4 Outpasses
+CREATE POLICY outpasses_read ON public.outpasses FOR SELECT TO authenticated
+  USING (student_id = (SELECT auth.uid()) OR (SELECT private.is_staff()));
 
--- F2: 4 beds
-INSERT INTO public.beds (room_id, bed_identifier)
-SELECT id, bed_id::TEXT FROM public.rooms CROSS JOIN generate_series(1, 4) AS bed_id WHERE room_number = 'F2';
+CREATE POLICY outpasses_insert ON public.outpasses FOR INSERT TO authenticated
+  WITH CHECK (
+    student_id = (SELECT auth.uid()) AND lower(status) = 'pending' AND approved_by IS NULL
+    AND return_time > departure_time AND return_time > now() AND departure_time >= now() - interval '1 minute'
+  );
 
--- F3: 6 beds
-INSERT INTO public.beds (room_id, bed_identifier)
-SELECT id, bed_id::TEXT FROM public.rooms CROSS JOIN generate_series(1, 6) AS bed_id WHERE room_number = 'F3';
+CREATE POLICY outpasses_withdraw ON public.outpasses FOR UPDATE TO authenticated
+  USING (student_id = (SELECT auth.uid()) AND lower(status) = 'pending')
+  WITH CHECK (student_id = (SELECT auth.uid()) AND lower(status) = 'rejected');
 
--- F4: 5 beds
-INSERT INTO public.beds (room_id, bed_identifier)
-SELECT id, bed_id::TEXT FROM public.rooms CROSS JOIN generate_series(1, 5) AS bed_id WHERE room_number = 'F4';
+CREATE POLICY outpasses_staff ON public.outpasses FOR ALL TO authenticated
+  USING ((SELECT private.is_staff())) WITH CHECK ((SELECT private.is_staff()));
 
--- F5: 8 beds
-INSERT INTO public.beds (room_id, bed_identifier)
-SELECT id, bed_id::TEXT FROM public.rooms CROSS JOIN generate_series(1, 8) AS bed_id WHERE room_number = 'F5';
+-- 8.5 Complaints
+CREATE POLICY complaints_read ON public.complaints FOR SELECT TO authenticated
+  USING (student_id = (SELECT auth.uid()) OR (SELECT private.is_staff()));
 
+CREATE POLICY complaints_insert ON public.complaints FOR INSERT TO authenticated
+  WITH CHECK (student_id = (SELECT auth.uid()) AND lower(status) = 'open' AND assigned_to IS NULL AND resolution_notes IS NULL);
 
--- 4. Insert 2nd Floor Rooms
-INSERT INTO public.rooms (floor_number, room_number) VALUES 
-(2, 'S1'),
-(2, 'S2'),
-(2, 'S3');
+CREATE POLICY complaints_staff_update ON public.complaints FOR UPDATE TO authenticated
+  USING ((SELECT private.is_staff())) WITH CHECK ((SELECT private.is_staff()));
 
--- Insert beds for 2nd Floor
--- S1: 5 beds
-INSERT INTO public.beds (room_id, bed_identifier)
-SELECT id, bed_id::TEXT FROM public.rooms CROSS JOIN generate_series(1, 5) AS bed_id WHERE room_number = 'S1';
+CREATE POLICY complaints_staff_delete ON public.complaints FOR DELETE TO authenticated
+  USING ((SELECT private.is_staff()));
 
--- S2: 6 beds
-INSERT INTO public.beds (room_id, bed_identifier)
-SELECT id, bed_id::TEXT FROM public.rooms CROSS JOIN generate_series(1, 6) AS bed_id WHERE room_number = 'S2';
+-- 8.6 Tickets
+CREATE POLICY tickets_read ON public.tickets FOR SELECT TO authenticated
+  USING (student_id = (SELECT auth.uid()) OR (SELECT private.is_staff()));
 
--- S3: 6 beds
-INSERT INTO public.beds (room_id, bed_identifier)
-SELECT id, bed_id::TEXT FROM public.rooms CROSS JOIN generate_series(1, 6) AS bed_id WHERE room_number = 'S3';
+CREATE POLICY tickets_insert ON public.tickets FOR INSERT TO authenticated
+  WITH CHECK (student_id = (SELECT auth.uid()) AND status = 'Open' AND assigned_to IS NULL AND resolved_at IS NULL);
+
+CREATE POLICY tickets_update ON public.tickets FOR UPDATE TO authenticated
+  USING (student_id = (SELECT auth.uid()) OR (SELECT private.is_staff()))
+  WITH CHECK (student_id = (SELECT auth.uid()) OR (SELECT private.is_staff()));
+
+-- 8.7 Ticket Comments
+CREATE POLICY comments_read ON public.ticket_comments FOR SELECT TO authenticated
+  USING ((SELECT private.is_staff()) OR (NOT is_internal AND EXISTS (
+    SELECT 1 FROM public.tickets t WHERE t.id = ticket_id AND t.student_id = (SELECT auth.uid())
+  )));
+
+CREATE POLICY comments_insert ON public.ticket_comments FOR INSERT TO authenticated
+  WITH CHECK (user_id = (SELECT auth.uid()) AND ((SELECT private.is_staff()) OR (NOT is_internal AND EXISTS (
+    SELECT 1 FROM public.tickets t WHERE t.id = ticket_id AND t.student_id = (SELECT auth.uid())
+  ))));
+
+-- 8.8 Ticket Activity
+CREATE POLICY activity_read ON public.ticket_activity FOR SELECT TO authenticated
+  USING ((SELECT private.is_staff()) OR EXISTS (
+    SELECT 1 FROM public.tickets t WHERE t.id = ticket_id AND t.student_id = (SELECT auth.uid())
+  ));
+
+CREATE POLICY activity_insert ON public.ticket_activity FOR INSERT TO authenticated
+  WITH CHECK (actor_id = (SELECT auth.uid()) AND ((SELECT private.is_staff()) OR EXISTS (
+    SELECT 1 FROM public.tickets t WHERE t.id = ticket_id AND t.student_id = (SELECT auth.uid())
+      AND new_value = t.status AND ((action = 'ticket_created' AND t.status = 'Open')
+        OR (action = 'status_changed' AND t.status = 'Closed'))
+  )));
+
+-- 8.9 Mess Opt-Ins
+CREATE POLICY mess_read ON public.mess_opt_ins FOR SELECT TO authenticated
+  USING (resident_id = (SELECT auth.uid()) OR (SELECT private.is_staff()));
+
+CREATE POLICY mess_insert ON public.mess_opt_ins FOR INSERT TO authenticated
+  WITH CHECK (resident_id = (SELECT auth.uid()) AND private.can_edit_meal(opt_in_date, meal_type));
+
+CREATE POLICY mess_delete ON public.mess_opt_ins FOR DELETE TO authenticated
+  USING (resident_id = (SELECT auth.uid()) AND private.can_edit_meal(opt_in_date, meal_type));
+
+-- 8.10 In-App Notifications
+CREATE POLICY notifications_select ON public.notifications FOR SELECT TO authenticated
+  USING (user_id = (SELECT auth.uid()));
+
+CREATE POLICY notifications_insert ON public.notifications FOR INSERT TO authenticated
+  WITH CHECK (user_id = (SELECT auth.uid()));
+
+CREATE POLICY notifications_update ON public.notifications FOR UPDATE TO authenticated
+  USING (user_id = (SELECT auth.uid())) WITH CHECK (user_id = (SELECT auth.uid()));
+
+-- 8.11 Storage Objects (Strict Avatar Scoping)
+DO $$ DECLARE pol record; BEGIN
+  FOR pol IN SELECT policyname FROM pg_policies
+    WHERE schemaname = 'storage' AND tablename = 'objects' AND policyname LIKE 'avatars_%'
+  LOOP
+    EXECUTE format('DROP POLICY %I ON storage.objects', pol.policyname);
+  END LOOP;
+END $$;
+
+CREATE POLICY avatars_read_own ON storage.objects FOR SELECT TO authenticated
+  USING (bucket_id = 'avatars' AND name = (SELECT auth.uid())::text || '_avatar.png');
+
+CREATE POLICY avatars_insert_own ON storage.objects FOR INSERT TO authenticated
+  WITH CHECK (bucket_id = 'avatars' AND name = (SELECT auth.uid())::text || '_avatar.png');
+
+CREATE POLICY avatars_update_own ON storage.objects FOR UPDATE TO authenticated
+  USING (bucket_id = 'avatars' AND name = (SELECT auth.uid())::text || '_avatar.png')
+  WITH CHECK (bucket_id = 'avatars' AND name = (SELECT auth.uid())::text || '_avatar.png');
+
+CREATE POLICY avatars_delete_own ON storage.objects FOR DELETE TO authenticated
+  USING (bucket_id = 'avatars' AND name = (SELECT auth.uid())::text || '_avatar.png');
+
+-- ============================================================================
+-- 9. PERMISSIONS & ROLES
+-- ============================================================================
+
+GRANT SELECT ON public.current_month_rent_summary,
+                public.today_diner_summary,
+                public.occupancy_summary,
+                public.admin_active_outpasses TO authenticated;
+
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON
+  public.current_month_rent_summary,
+  public.today_diner_summary,
+  public.occupancy_summary,
+  public.admin_active_outpasses FROM authenticated, anon;
+
+-- Ensure service_role has access to all tables
+GRANT ALL ON ALL TABLES IN SCHEMA public TO service_role;
+
+-- ============================================================================
+-- 10. REALTIME CONFIGURATION (PUBLICATION & REPLICA IDENTITY)
+-- ============================================================================
+
+DO $$
+DECLARE
+  tbl text;
+  tables_to_add text[] := ARRAY[
+    'profiles',
+    'outpasses',
+    'tickets',
+    'ticket_activity',
+    'ticket_comments',
+    'complaints',
+    'rent_ledger',
+    'mess_opt_ins'
+  ];
+BEGIN
+  -- 1. Ensure supabase_realtime publication exists
+  IF NOT EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN
+    CREATE PUBLICATION supabase_realtime;
+  END IF;
+
+  -- 2. Configure REPLICA IDENTITY FULL and add each active table
+  FOREACH tbl IN ARRAY tables_to_add LOOP
+    IF EXISTS (
+      SELECT 1 FROM information_schema.tables 
+      WHERE table_schema = 'public' AND table_name = tbl
+    ) THEN
+      EXECUTE format('ALTER TABLE public.%I REPLICA IDENTITY FULL', tbl);
+
+      IF NOT EXISTS (
+        SELECT 1 FROM pg_publication_tables 
+        WHERE pubname = 'supabase_realtime' 
+          AND schemaname = 'public' 
+          AND tablename = tbl
+      ) THEN
+        EXECUTE format('ALTER PUBLICATION supabase_realtime ADD TABLE public.%I', tbl);
+      END IF;
+    END IF;
+  END LOOP;
+END $$;
+
+-- ============================================================================
+-- 11. SCHEDULED MAINTENANCE (PG_CRON)
+-- ============================================================================
+
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_cron') THEN
+    PERFORM cron.unschedule('expire-due-outpasses');
+    PERFORM cron.schedule(
+      'expire-due-outpasses',
+      '*/15 * * * *',
+      'SELECT public.expire_all_due_outpasses();'
+    );
+  END IF;
+EXCEPTION WHEN OTHERS THEN
+  RAISE NOTICE 'Skipping cron schedule setup: %', SQLERRM;
+END $$;
+
+COMMIT;

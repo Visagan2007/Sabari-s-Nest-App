@@ -1,9 +1,12 @@
 import 'dart:math' as math;
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../main.dart';
 import '../shared/bouncing_button.dart';
+import '../shared/refresh_coordinator.dart';
+import '../shared/admin_actions_bus.dart';
 
 class StudentRoomScreen extends StatefulWidget {
   const StudentRoomScreen({super.key});
@@ -16,6 +19,7 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
   final _supabase = Supabase.instance.client;
 
   bool _isLoading = true;
+  late final _refresh = RefreshCoordinator(_loadRoomData);
   String? _roomNo;
   String? _myBedNo;
   int? _dbFloorNumber;
@@ -24,6 +28,7 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
 
   RealtimeChannel? _profileChannel;
   RealtimeChannel? _roomOccupantsChannel;
+  StreamSubscription<AdminAction>? _adminSub;
 
   // Known template capacities for Sabari's Nest rooms
   static const Map<String, int> _knownCapacities = {
@@ -42,10 +47,13 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
     super.initState();
     _fetchRoomData();
     _setupProfileRealtime();
+    _adminSub = AdminActionsBus.instance.on('room_updated').listen((_) => _refresh.schedule());
   }
 
   @override
   void dispose() {
+    _refresh.dispose();
+    _adminSub?.cancel();
     if (_profileChannel != null) {
       _supabase.removeChannel(_profileChannel!);
       _profileChannel = null;
@@ -77,7 +85,7 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
             value: user.id,
           ),
           callback: (payload) {
-            _fetchRoomData();
+            _refresh.schedule();
           },
         )
         .subscribe();
@@ -98,13 +106,16 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
             value: roomNo,
           ),
           callback: (payload) {
-            _fetchRoomData();
+            _refresh.schedule();
           },
         )
         .subscribe();
   }
 
-  Future<void> _fetchRoomData() async {
+  Future<void> _fetchRoomData() => _refresh.refresh();
+
+  Future<void> _loadRoomData() async {
+    if (!mounted) return;
     final user = _supabase.auth.currentUser;
     if (user == null) {
       if (mounted) setState(() => _isLoading = false);
@@ -142,11 +153,7 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
       _myBedNo = newBedNo;
 
       // 2. Concurrently fetch occupants and room/beds definitions
-      final occupantsFuture = _supabase
-          .from('profiles')
-          .select('id, name, phone, institution, room_no, bed_no, avatar_url')
-          .eq('room_no', _roomNo!)
-          .order('bed_no');
+      final occupantsFuture = _fetchRoommates(_roomNo!);
       final roomAndBedsFuture = _fetchRoomAndBedsSafe(_roomNo!);
 
       final results = await Future.wait<dynamic>([
@@ -172,6 +179,19 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
     } catch (e) {
       debugPrint('Error fetching room data: $e');
       if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  Future<List<Map<String, dynamic>>> _fetchRoommates(String roomNo) async {
+    try {
+      final rows = await _supabase.rpc('get_my_roommates');
+      return List<Map<String, dynamic>>.from(rows as List);
+    } on PostgrestException catch (error) {
+      // Compatibility while the accompanying migration awaits deployment.
+      if (error.code != 'PGRST202' && error.code != '42883') rethrow;
+      return await _supabase.from('profiles')
+          .select('id, name, phone, institution, room_no, bed_no, avatar_url')
+          .eq('room_no', roomNo).order('bed_no');
     }
   }
 
@@ -1345,7 +1365,7 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
             BouncingButton(
               onTap: () {
                 setState(() => _isLoading = true);
-                _fetchRoomData();
+                _refresh.schedule();
               },
               child: Container(
                 padding:

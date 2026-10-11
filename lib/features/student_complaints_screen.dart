@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:intl/intl.dart';
+import '../shared/account_role.dart';
+import '../shared/time_service.dart';
 import '../main.dart'; // AppColors
 import '../shared/frosted_glass_card.dart';
 import '../shared/bouncing_button.dart';
@@ -29,11 +31,15 @@ class _StudentComplaintsScreenState extends State<StudentComplaintsScreen> {
     if (!mounted) return;
     setState(() => _isLoading = true);
     final user = _supabase.auth.currentUser;
-    if (user == null) return;
+    if (user == null) {
+      setState(() => _isLoading = false);
+      return;
+    }
 
     try {
-      final role = user.userMetadata?['role']?.toString().toLowerCase() ?? 'student';
-      _isAdmin = role == 'admin' || role == 'warden' || role == 'staff';
+      final role = await loadAccountRole(_supabase, user.id);
+      if (!mounted) return;
+      _isAdmin = isStaffRole(role);
 
       var query = _supabase.from('complaints').select('id, student_id, category, title, description, priority, status, created_at');
       
@@ -290,45 +296,30 @@ class _StudentComplaintsScreenState extends State<StudentComplaintsScreen> {
       },
     );
 
-    if (submitted == true) {
-      final user = _supabase.auth.currentUser;
-      if (user == null) {
-        titleController.dispose();
-        descController.dispose();
-        return;
+    final title = titleController.text.trim();
+    final description = descController.text.trim();
+    titleController.dispose();
+    descController.dispose();
+    if (submitted != true || !mounted) return;
+    final user = _supabase.auth.currentUser;
+    if (user == null) return;
+    try {
+      await _supabase.from('complaints').insert({
+        'student_id': user.id,
+        'category': selectedCategory,
+        'title': title,
+        'description': description,
+        'priority': selectedPriority,
+        'status': 'open',
+      });
+      await _fetchComplaints();
+      if (mounted) HapticFeedback.lightImpact();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error submitting complaint: $error')),
+        );
       }
-
-      try {
-        await _supabase.from('complaints').insert({
-          'student_id': user.id,
-          'category': selectedCategory,
-          'title': titleController.text.trim(),
-          'description': descController.text.trim(),
-          'priority': selectedPriority,
-          'status': 'open',
-        });
-
-        // Dispose controllers before any navigation/state changes
-        titleController.dispose();
-        descController.dispose();
-
-        await _fetchComplaints();
-        if (mounted) {
-          HapticFeedback.lightImpact();
-        }
-      } catch (e) {
-        titleController.dispose();
-        descController.dispose();
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Error submitting complaint: $e')),
-          );
-        }
-      }
-    } else {
-      // Dialog was dismissed without submitting — still need to dispose
-      titleController.dispose();
-      descController.dispose();
     }
   }
 
@@ -458,9 +449,9 @@ class _StudentComplaintsScreenState extends State<StudentComplaintsScreen> {
     final title = complaint['title'] as String? ?? 'Untitled';
     final description = complaint['description'] as String? ?? '';
     final priority = complaint['priority'] as String? ?? 'medium';
-    final parsedDate = complaint['created_at'] != null ? DateTime.tryParse(complaint['created_at'].toString()) : null;
+    final parsedDate = complaint['created_at'] != null ? TimeService.parseIst(complaint['created_at']) : null;
     final createdAt = parsedDate != null
-        ? DateFormat('dd MMM yyyy, hh:mm a').format(parsedDate.toLocal())
+        ? DateFormat('dd MMM yyyy, hh:mm a').format(parsedDate)
         : 'Unknown';
 
     return Padding(

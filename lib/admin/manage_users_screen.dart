@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../main.dart'; // To access AppColors
 import '../shared/admin_actions_bus.dart';
+import '../shared/refresh_coordinator.dart';
 
 class ManageUsersScreen extends StatefulWidget {
   const ManageUsersScreen({super.key});
@@ -14,19 +16,56 @@ class _ManageUsersScreenState extends State<ManageUsersScreen> {
   final _supabase = Supabase.instance.client;
   List<Map<String, dynamic>> _users = [];
   bool _isLoading = true;
+  late final _refresh = RefreshCoordinator(_loadUsers);
+  RealtimeChannel? _realtimeChannel;
+  StreamSubscription<AdminAction>? _adminSub;
 
   @override
   void initState() {
     super.initState();
     _fetchUsers();
+    _setupRealtime();
   }
 
-  Future<void> _fetchUsers() async {
-    setState(() => _isLoading = true);
+  void _setupRealtime() {
+    _adminSub = AdminActionsBus.instance.on('user_deleted').listen((_) {
+      _refresh.schedule();
+    });
+
+    _realtimeChannel = _supabase
+        .channel('admin_manage_users_realtime')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'profiles',
+          callback: (_) {
+            _refresh.schedule();
+          },
+        )
+        .subscribe((status, _) {
+          if (status == RealtimeSubscribeStatus.subscribed) {
+            _refresh.schedule();
+          }
+        });
+  }
+
+  @override
+  void dispose() {
+    _refresh.dispose();
+    _adminSub?.cancel();
+    if (_realtimeChannel != null) {
+      _supabase.removeChannel(_realtimeChannel!);
+    }
+    super.dispose();
+  }
+
+  Future<void> _fetchUsers() => _refresh.refresh();
+
+  Future<void> _loadUsers() async {
+    if (!mounted) return;
+    if (_users.isEmpty) setState(() => _isLoading = true);
     try {
-      // Assuming you have a 'profiles' table that stores user data.
-      // If not, this might fail and need adjustment depending on your DB schema.
-      final response = await _supabase.from('profiles').select('id, name, phone, guardian_phone, role, avatar_url').neq('role', 'admin').neq('role', 'warden');
+      final response = await _supabase.from('profiles').select('id, name, phone, guardian_phone, role, avatar_url').inFilter('role', ['student', 'professional']);
       if (!mounted) return;
       setState(() {
         _users = List<Map<String, dynamic>>.from(response);
@@ -65,7 +104,7 @@ class _ManageUsersScreenState extends State<ManageUsersScreen> {
       ),
     );
 
-    if (confirm != true) return;
+    if (confirm != true || !mounted) return;
 
     try {
       // Call the RPC function we created in SQL

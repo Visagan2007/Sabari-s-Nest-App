@@ -5,12 +5,15 @@ import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../main.dart';
+import '../shared/refresh_coordinator.dart';
 import '../shared/bouncing_button.dart';
 import '../shared/time_service.dart';
 import 'student_ticket_detail_screen.dart';
 
 class StudentTicketsScreen extends StatefulWidget {
-  const StudentTicketsScreen({super.key});
+  const StudentTicketsScreen({super.key, this.onReturnHome});
+
+  final VoidCallback? onReturnHome;
 
   @override
   State<StudentTicketsScreen> createState() => _StudentTicketsScreenState();
@@ -20,6 +23,7 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
   final _supabase = Supabase.instance.client;
 
   bool _isLoading = true;
+  late final _refresh = RefreshCoordinator(_loadTickets);
   bool _isSubmitting = false;
 
   // Segmented Slider: 0 = Active Complaints, 1 = Raise Ticket
@@ -161,6 +165,7 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
 
   @override
   void dispose() {
+    _refresh.dispose();
     if (_ticketsChannel != null) {
       _supabase.removeChannel(_ticketsChannel!);
     }
@@ -244,7 +249,9 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
     }
   }
 
-  Future<void> _fetchTickets() async {
+  Future<void> _fetchTickets() => _refresh.refresh();
+
+  Future<void> _loadTickets() async {
     if (!mounted) return;
     final user = _supabase.auth.currentUser;
     if (user == null) {
@@ -299,7 +306,7 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
             value: user.id,
           ),
           callback: (payload) {
-            _fetchTickets();
+            _refresh.schedule();
           },
         )
         .subscribe();
@@ -624,11 +631,11 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
       final inserted = await _supabase
           .from('tickets')
           .insert(ticketData)
-          .select()
-          .maybeSingle();
+          .select('id')
+          .single();
 
       // Log activity if possible
-      if (inserted != null && inserted['id'] != null) {
+      if (inserted['id'] != null) {
         try {
           await _supabase.from('ticket_activity').insert({
             'ticket_id': inserted['id'],
@@ -653,6 +660,7 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
         _selectedLocation = _userRoom != null ? 'Room $_userRoom' : 'My Room';
 
         await _fetchTickets();
+        if (!mounted) return;
         setState(() {
           _selectedTab = 0; // Switch to Active tab to view new ticket
         });
@@ -723,7 +731,9 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
         await _supabase
             .from('tickets')
             .update({'status': 'Closed'})
-            .eq('id', ticketId);
+            .eq('id', ticketId)
+            .select('id')
+            .single();
         final user = _supabase.auth.currentUser;
         if (user != null) {
           try {
@@ -1645,7 +1655,11 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
             builder: (context) =>
                 StudentTicketDetailScreen(ticketId: ticket['id']),
           ),
-        ).then((_) => _fetchTickets());
+        ).then((_) {
+          if (!mounted) return;
+          widget.onReturnHome?.call();
+          _fetchTickets();
+        });
       },
       child: Container(
         decoration: BoxDecoration(

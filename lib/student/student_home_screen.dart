@@ -7,19 +7,24 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../main.dart';
 import '../shared/admin_actions_bus.dart';
+import '../shared/account_role.dart';
 import '../shared/bouncing_button.dart';
 import '../shared/frosted_glass_card.dart';
 import '../shared/time_service.dart';
 import '../features/mess_menu_card.dart';
+import 'payments/payments_models.dart';
+import '../shared/refresh_coordinator.dart';
 
 class StudentHomeScreen extends StatefulWidget {
   final Function(int targetTab) onNavigateTab;
   final VoidCallback? onProfileRefresh;
+  final AccountProfile? initialProfile;
 
   const StudentHomeScreen({
     super.key,
     required this.onNavigateTab,
     this.onProfileRefresh,
+    this.initialProfile,
   });
 
   @override
@@ -30,13 +35,15 @@ typedef StudentHomeTab = StudentHomeScreen;
 
 class _StudentHomeScreenState extends State<StudentHomeScreen> {
   final _supabase = Supabase.instance.client;
+  AccountProfile? _initialProfile;
 
   String _firstName = 'Student';
   String? _roomNo;
   String? _bedNo;
 
   // Rent state
-  int? _amountDue;
+  num? _amountDue;
+  late final _refresh = RefreshCoordinator(_loadHomeData);
   String? _rentMonth;
   String? _dueDateStr;
   String? _rentStatus;
@@ -47,6 +54,8 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
   bool _dinnerAttending = false;
 
   bool _isLoading = true;
+  bool _hasHomeData = false;
+  bool _initialLoadFailed = false;
 
   StreamSubscription<AdminAction>? _adminSub;
   RealtimeChannel? _messChannel;
@@ -54,12 +63,17 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
   @override
   void initState() {
     super.initState();
+    final profile = widget.initialProfile;
+    if (profile != null && profile.userId == _supabase.auth.currentUser?.id) {
+      _initialProfile = profile;
+    }
     _fetchHomeData();
     _setupRealtime();
   }
 
   @override
   void dispose() {
+    _refresh.dispose();
     _adminSub?.cancel();
     if (_messChannel != null) _supabase.removeChannel(_messChannel!);
     super.dispose();
@@ -73,7 +87,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
         .on('rent_updated')
         .where((action) => action.targets(user.id))
         .listen((_) {
-          if (mounted) _fetchRentData();
+          _refresh.schedule();
         });
 
     _messChannel = _supabase
@@ -87,12 +101,33 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
             column: 'resident_id',
             value: user.id,
           ),
-          callback: (_) => _fetchMessData(),
+          callback: (_) => _refresh.schedule(),
         )
-        .subscribe();
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all, schema: 'public', table: 'rent_ledger',
+          filter: PostgresChangeFilter(type: PostgresChangeFilterType.eq, column: 'resident_id', value: user.id),
+          callback: (_) => _refresh.schedule(),
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all, schema: 'public', table: 'profiles',
+          filter: PostgresChangeFilter(type: PostgresChangeFilterType.eq, column: 'id', value: user.id),
+          callback: (_) { _refresh.schedule(); widget.onProfileRefresh?.call(); },
+        )
+        .subscribe((status, _) {
+          if (status == RealtimeSubscribeStatus.subscribed) _refresh.schedule();
+        });
   }
 
-  Future<void> _fetchHomeData() async {
+  Future<void> _fetchHomeData() => _refresh.refresh();
+
+  Future<void> _loadHomeData() async {
+    if (!mounted) return;
+    if (!_hasHomeData && !_isLoading) {
+      setState(() {
+        _isLoading = true;
+        _initialLoadFailed = false;
+      });
+    }
     final user = _supabase.auth.currentUser;
     if (user == null) {
       if (mounted) setState(() => _isLoading = false);
@@ -101,14 +136,26 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
 
     try {
       final todayStr = DateFormat('yyyy-MM-dd').format(TimeService.now());
+      final initialProfile = _initialProfile?.userId == user.id
+          ? _initialProfile
+          : null;
+      // Consume the launch snapshot once; refreshes always read the server.
+      _initialProfile = null;
 
-      // Concurrent fetch: profile + rent + mess opt-ins
-      final results = await Future.wait([
-        _supabase
-            .from('profiles')
-            .select('name, room_no, bed_no')
-            .eq('id', user.id)
-            .maybeSingle(),
+      // The launch profile was already fetched by AuthGate.
+      final results = await Future.wait<dynamic>([
+        if (initialProfile != null)
+          Future<Map<String, dynamic>?>.value({
+            'name': initialProfile.name,
+            'room_no': initialProfile.roomNo,
+            'bed_no': initialProfile.bedNo,
+          })
+        else
+          _supabase
+              .from('profiles')
+              .select('name, room_no, bed_no')
+              .eq('id', user.id)
+              .maybeSingle(),
         _supabase
             .from('rent_ledger')
             .select('status, amount_due, amount_paid, month_year, due_date, created_at')
@@ -119,7 +166,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
             .select('meal_type')
             .eq('resident_id', user.id)
             .eq('opt_in_date', todayStr),
-      ]);
+      ]).timeout(const Duration(seconds: 10));
 
       if (!mounted) return;
 
@@ -149,10 +196,19 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
       _processRent(rentRes);
       _processMess(messRes);
 
-      setState(() => _isLoading = false);
+      setState(() {
+        _isLoading = false;
+        _hasHomeData = true;
+        _initialLoadFailed = false;
+      });
     } catch (e) {
       debugPrint('Error fetching minimal home data: $e');
-      if (mounted) setState(() => _isLoading = false);
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+          _initialLoadFailed = !_hasHomeData;
+        });
+      }
     }
   }
 
@@ -165,31 +221,31 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
       return;
     }
 
-    int totalDue = 0;
+    num totalDue = 0;
     Map<String, dynamic>? latestUnpaid;
 
-    for (var inv in rentRes) {
-      final status = (inv['status'] as String? ?? '').toLowerCase();
-      if (status != 'paid') {
-        final due = (inv['amount_due'] as num?)?.toInt() ?? 0;
-        final paid = (inv['amount_paid'] as num?)?.toInt() ?? 0;
-        totalDue += (due - paid);
-        latestUnpaid ??= inv as Map<String, dynamic>;
+    for (final row in rentRes) {
+      final inv = RentInvoice.fromJson(Map<String, dynamic>.from(row));
+      totalDue += inv.outstanding;
+      if (!inv.isPaid && (latestUnpaid == null ||
+          (inv.dueDate != null && (DateTime.tryParse(latestUnpaid['due_date'] ?? '') == null ||
+              inv.dueDate!.isBefore(DateTime.parse(latestUnpaid['due_date'])))))) {
+        latestUnpaid = Map<String, dynamic>.from(row);
       }
     }
 
     final displayInv = latestUnpaid ?? (rentRes.first as Map<String, dynamic>);
-    _amountDue = totalDue > 0 ? totalDue : ((displayInv['amount_due'] as num?)?.toInt() ?? 0);
+    _amountDue = totalDue > 0 ? totalDue : ((displayInv['amount_due'] as num?) ?? 0);
     _rentMonth = displayInv['month_year'] as String? ?? 'Monthly';
     _rentStatus = totalDue > 0 ? 'pending' : 'paid';
     _dueDateStr = null;
 
-    if (displayInv['due_date'] != null) {
+    if (totalDue > 0 && displayInv['due_date'] != null) {
       final due = DateTime.tryParse(displayInv['due_date'].toString());
       if (due != null) {
         final now = TimeService.now();
-        final dueDay = DateTime(due.year, due.month, due.day);
-        final today = DateTime(now.year, now.month, now.day);
+        final dueDay = DateTime.utc(due.year, due.month, due.day);
+        final today = DateTime.utc(now.year, now.month, now.day);
         final diff = dueDay.difference(today).inDays;
         if (diff < 0) {
           _dueDateStr = 'Overdue by ${-diff} ${-diff == 1 ? 'day' : 'days'}';
@@ -219,19 +275,6 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
     _breakfastAttending = bOpt;
     _lunchAttending = lOpt;
     _dinnerAttending = dOpt;
-  }
-
-  Future<void> _fetchRentData() async {
-    final user = _supabase.auth.currentUser;
-    if (user == null || !mounted) return;
-    try {
-      final rentRes = await _supabase
-          .from('rent_ledger')
-          .select('status, amount_due, amount_paid, month_year, due_date, created_at')
-          .eq('resident_id', user.id)
-          .order('created_at', ascending: false);
-      if (mounted) setState(() => _processRent(rentRes));
-    } catch (_) {}
   }
 
   Future<void> _fetchMessData() async {
@@ -450,6 +493,28 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
   Widget build(BuildContext context) {
     if (_isLoading) {
       return _buildMinimalSkeleton();
+    }
+    if (_initialLoadFailed) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                'Unable to load Home. Please check your connection and try again.',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: ThemeColors.ink700),
+              ),
+              const SizedBox(height: 12),
+              ElevatedButton(
+                onPressed: _fetchHomeData,
+                child: const Text('Retry'),
+              ),
+            ],
+          ),
+        ),
+      );
     }
 
     final now = TimeService.now();

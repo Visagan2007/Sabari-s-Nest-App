@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -7,10 +9,26 @@ import 'auth/login_screen.dart';
 import 'shared/time_service.dart';
 import 'admin/admin_dashboard.dart';
 import 'shared/onesignal_manager.dart';
+import 'shared/account_role.dart';
+import 'shared/theme_preferences.dart';
+import 'shared/startup_gate.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
+  // Only local preferences precede the first frame, so the saved theme is
+  // applied before drawing. Network and notification work must not hold it up.
+  appThemeMode.value = await _themePreferences.load();
+  updateTheme();
+  appThemeMode.addListener(() {
+    updateTheme();
+    unawaited(_themePreferences.save(appThemeMode.value));
+  });
+
+  runApp(const HostelAdminApp());
+}
+
+Future<void> _initializeAccountServices() async {
   // Task 3: Read Supabase config from --dart-define environment variables
   // Build with: flutter run --dart-define=SUPABASE_URL=... --dart-define=SUPABASE_ANON_KEY=...
   const supabaseUrl = String.fromEnvironment(
@@ -22,21 +40,28 @@ void main() async {
     defaultValue: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InB3cnB0bHJsdHNqcWJ4YnRnZmRxIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTA4NjcxNDgsImV4cCI6MjEwNjQ0MzE0OH0.M8KslPCdPqGUxjVH-NoP-mELui4PA6fTAoqNWJbliPs',
   );
 
-  await Supabase.initialize(
-    url: supabaseUrl,
-    publishableKey: supabaseAnonKey,
+  try {
+    await Supabase.initialize(
+      url: supabaseUrl,
+      publishableKey: supabaseAnonKey,
+    );
+  } catch (error) {
+    // Supabase can mark its singleton initialized before auth storage finishes.
+    // Reset a failed attempt so Retry does not reuse a partially ready client.
+    try {
+      await Supabase.instance.dispose();
+    } catch (cleanupError) {
+      debugPrint('Could not reset account initialization: $cleanupError');
+    }
+    rethrow;
+  }
+}
+
+void _initializeBackgroundServices() {
+  unawaited(TimeService.init());
+  unawaited(
+    OneSignalManager().initialize('f38e6d7c-22d3-4f98-959a-e529419b6829'),
   );
-
-  // Optimization 3: TimeService.init() runs non-blocking with graceful fallback & cache
-  // Trigger it without awaiting so the app doesn't block startup
-  TimeService.init();
-
-  await OneSignalManager().initialize('f38e6d7c-22d3-4f98-959a-e529419b6829');
-
-  updateTheme();
-  appThemeMode.addListener(updateTheme);
-
-  runApp(const HostelAdminApp());
 }
 
 class AppColors {
@@ -77,6 +102,7 @@ final ValueNotifier<bool> isBlackAndWhiteTheme = ValueNotifier<bool>(
   WidgetsBinding.instance.platformDispatcher.platformBrightness == Brightness.dark,
 );
 final ValueNotifier<ThemeMode> appThemeMode = ValueNotifier<ThemeMode>(ThemeMode.system);
+final ThemePreferences _themePreferences = ThemePreferences();
 
 void updateTheme() {
   if (appThemeMode.value == ThemeMode.system) {
@@ -169,7 +195,11 @@ class _HostelAdminAppState extends State<HostelAdminApp>
               brightness: Brightness.dark,
             ),
           ),
-          home: const AuthGate(),
+          home: StartupGate(
+            initialize: _initializeAccountServices,
+            onReady: _initializeBackgroundServices,
+            builder: (_) => const AuthGate(),
+          ),
           debugShowCheckedModeBanner: false,
         );
       },
@@ -177,8 +207,32 @@ class _HostelAdminAppState extends State<HostelAdminApp>
   }
 }
 
-class AuthGate extends StatelessWidget {
+class AuthGate extends StatefulWidget {
   const AuthGate({super.key});
+
+  @override
+  State<AuthGate> createState() => _AuthGateState();
+}
+
+class _AuthGateState extends State<AuthGate> {
+  String? _profileUserId;
+  Future<AccountProfile>? _profileFuture;
+
+  Future<AccountProfile> _loadProfile(String userId) {
+    return loadAccountProfile(
+      Supabase.instance.client,
+      userId,
+      timeout: const Duration(seconds: 10),
+    );
+  }
+
+  void _resetNavigation(String? userId) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _profileUserId == userId) {
+        appNavigatorKey.currentState?.popUntil((route) => route.isFirst);
+      }
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -189,21 +243,64 @@ class AuthGate extends StatelessWidget {
             snapshot.data?.session ??
             Supabase.instance.client.auth.currentSession;
         if (session != null) {
-          final role =
-              session.user.userMetadata?['role']?.toString().toLowerCase() ??
-              'student';
-          final isAdmin =
-              role == 'admin' || role == 'warden' || role == 'staff';
-
-          // Set OneSignal external user ID (deduped inside the manager)
-          OneSignalManager().login(session.user.id);
-
-          if (isAdmin) {
-            return const AdminDashboardScreen();
-          } else {
-            return const StudentDashboardScreen();
+          final userId = session.user.id;
+          if (_profileUserId != userId) {
+            _profileUserId = userId;
+            _profileFuture = _loadProfile(userId);
+            _resetNavigation(userId);
           }
+
+          // Set OneSignal external user ID (deduped inside the manager).
+          OneSignalManager().login(userId);
+
+          return FutureBuilder<AccountProfile>(
+            key: ValueKey(userId),
+            future: _profileFuture,
+            builder: (context, profileSnapshot) {
+              if (profileSnapshot.connectionState != ConnectionState.done) {
+                return const Scaffold(
+                  body: Center(child: CircularProgressIndicator()),
+                );
+              }
+
+              if (profileSnapshot.hasError || profileSnapshot.data == null) {
+                return Scaffold(
+                  body: Center(child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Text('Unable to load your account. Please try again.'),
+                      const SizedBox(height: 12),
+                      ElevatedButton(
+                        onPressed: () {
+                          final profileFuture = _loadProfile(userId);
+                          setState(() {
+                            _profileFuture = profileFuture;
+                          });
+                        },
+                        child: const Text('Retry'),
+                      ),
+                      TextButton(
+                        onPressed: () => Supabase.instance.client.auth.signOut(),
+                        child: const Text('Sign out'),
+                      ),
+                    ],
+                  )),
+                );
+              }
+
+              final profile = profileSnapshot.data!;
+              return isStaffRole(profile.role)
+                  ? AdminDashboardScreen(key: ValueKey(userId))
+                  : StudentDashboardScreen(
+                      key: ValueKey(userId),
+                      initialProfile: profile,
+                    );
+            },
+          );
         } else {
+          if (_profileUserId != null) _resetNavigation(null);
+          _profileUserId = null;
+          _profileFuture = null;
           // Clear OneSignal external user ID on logout (deduped)
           OneSignalManager().logout();
 

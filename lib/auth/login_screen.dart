@@ -235,30 +235,10 @@ class _LoginScreenState extends State<LoginScreen> {
                           
                           setState(() => isLoading = true);
                           try {
-                            final loginEmail = _emailController.text.trim();
-                            
-                            final authResponse = await _supabase.auth.signInWithPassword(
-                              email: loginEmail,
-                              password: _passwordController.text.trim(),
+                            await _supabase.auth.signInWithPassword(
+                              email: _emailController.text.trim(),
+                              password: _passwordController.text,
                             );
-                            
-                            final role = authResponse.user?.userMetadata?['role']?.toString().toLowerCase() ?? 'student';
-                            final isUserAdmin = role == 'admin' || role == 'warden' || role == 'staff';
-
-                            if (isResident && isUserAdmin) {
-                              await _supabase.auth.signOut();
-                              if (context.mounted) {
-                                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please use the Staff & Warden login tab.')));
-                              }
-                              return;
-                            } else if (!isResident && !isUserAdmin) {
-                              await _supabase.auth.signOut();
-                              if (context.mounted) {
-                                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please use the Resident Sign In tab.')));
-                              }
-                              return;
-                            }
-                            
                             if (context.mounted) {
                               Navigator.of(context).popUntil((route) => route.isFirst);
                             }

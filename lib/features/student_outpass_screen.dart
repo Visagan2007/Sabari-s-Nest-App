@@ -7,6 +7,7 @@ import '../main.dart'; // AppColors
 import '../shared/frosted_glass_card.dart';
 import '../shared/bouncing_button.dart';
 import '../shared/time_service.dart';
+import '../shared/refresh_coordinator.dart';
 
 class StudentOutpassScreen extends StatefulWidget {
   const StudentOutpassScreen({super.key});
@@ -20,6 +21,8 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
   int _selectedTab = 0; // 0 = Active, 1 = New, 2 = Past
   bool _isLoading = true;
   bool _isAdmin = false;
+  late final _refresh = RefreshCoordinator(_loadData);
+  final Set<String> _updatingPasses = {};
 
   // M2 Fix: Cache painter to avoid per-build allocation
   static final _dashedLinePainter = DashedLinePainter();
@@ -40,15 +43,15 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
   void initState() {
     super.initState();
     _fetchData();
-    _setupRealtimeSubscription();
+
   }
 
   void _setupRealtimeSubscription() {
     final user = _supabase.auth.currentUser;
     if (user == null) return;
 
-    final role = user.userMetadata?['role']?.toString().toLowerCase() ?? 'student';
-    final isAdmin = role == 'admin' || role == 'warden' || role == 'staff';
+    if (_outpassesSubscription != null) return;
+    final isAdmin = _isAdmin;
 
     _outpassesSubscription = _supabase
         .channel('student_outpasses_realtime_${user.id}')
@@ -64,10 +67,12 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                   value: user.id,
                 ),
           callback: (payload) {
-            _fetchData();
+            _refresh.schedule();
           },
         )
-        .subscribe();
+        .subscribe((status, _) {
+          if (status == RealtimeSubscribeStatus.subscribed) _refresh.schedule();
+        });
 
     _profileSubscription = _supabase
         .channel('student_outpass_profile_${user.id}')
@@ -75,20 +80,25 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
           event: PostgresChangeEvent.all,
           schema: 'public',
           table: 'profiles',
-          filter: PostgresChangeFilter(
-            type: PostgresChangeFilterType.eq,
-            column: 'id',
-            value: user.id,
-          ),
+          filter: isAdmin
+              ? null
+              : PostgresChangeFilter(
+                  type: PostgresChangeFilterType.eq,
+                  column: 'id',
+                  value: user.id,
+                ),
           callback: (payload) {
-            _fetchData();
+            _refresh.schedule();
           },
         )
-        .subscribe();
+        .subscribe((status, _) {
+          if (status == RealtimeSubscribeStatus.subscribed) _refresh.schedule();
+        });
   }
 
   @override
   void dispose() {
+    _refresh.dispose();
     if (_outpassesSubscription != null) {
       _supabase.removeChannel(_outpassesSubscription!);
     }
@@ -98,7 +108,9 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
     super.dispose();
   }
 
-  Future<void> _fetchData() async {
+  Future<void> _fetchData() => _refresh.refresh();
+
+  Future<void> _loadData() async {
     if (!mounted) return;
     
     // Only show full loading spinner if this is the initial load
@@ -153,7 +165,7 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
 
       Map<String, dynamic>? active;
       final List<Map<String, dynamic>> allActive = [];
-      final now = TimeService.now();
+      final now = TimeService.nowUtc();
 
       // Post-process active to move locally expired passes to past history
       for (var op in fetchedActive) {
@@ -167,8 +179,7 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
             op['status'] = status == 'approved' ? 'completed' : 'expired';
             fetchedPast.insert(0, op);
             
-            // Automatic remote sync to mark as completed / expired
-            _supabase.from('outpasses').update({'status': op['status']}).eq('id', op['id']).catchError((_) => null);
+            // Expiry is enforced by the database, not by resident writes.
             
             continue;
           }
@@ -189,6 +200,7 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
         _allActiveOutpasses = allActive;
         _pastOutpasses = fetchedPast;
       });
+      _setupRealtimeSubscription();
     } catch (e) {
       debugPrint('Error fetching outpass data: $e');
     } finally {
@@ -200,15 +212,17 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
 
 
   Future<void> _updateOutpassStatus(String outpassId, String newStatus) async {
+    if (!mounted || !_updatingPasses.add(outpassId)) return;
+    final originalActive = _activeOutpass;
     // OPTIMISTIC UI UPDATE
     // Instantly modify local lists without waiting for network
-    final originalAllActive = List<Map<String, dynamic>>.from(_allActiveOutpasses);
-    final originalPast = List<Map<String, dynamic>>.from(_pastOutpasses);
+    final originalAllActive = _allActiveOutpasses.map((pass) => Map<String, dynamic>.from(pass)).toList();
+    final originalPast = _pastOutpasses.map((pass) => Map<String, dynamic>.from(pass)).toList();
 
     setState(() {
       final index = _allActiveOutpasses.indexWhere((o) => o['id'].toString() == outpassId);
       if (index != -1) {
-        final op = _allActiveOutpasses.removeAt(index);
+        final op = Map<String, dynamic>.from(_allActiveOutpasses.removeAt(index));
         op['status'] = newStatus;
         if (newStatus == 'rejected' || newStatus == 'completed') {
           _pastOutpasses.insert(0, op);
@@ -216,6 +230,7 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
           _allActiveOutpasses.insert(index, op);
         }
       }
+      _activeOutpass = _allActiveOutpasses.isEmpty ? null : _allActiveOutpasses.first;
     });
 
     try {
@@ -223,7 +238,7 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
       await _supabase.from('outpasses').update({
         'status': newStatus,
         'approved_by': userId,
-      }).eq('id', outpassId);
+      }).eq('id', outpassId).select('id').single();
       
       if (!mounted) return;
       HapticFeedback.lightImpact();
@@ -233,10 +248,13 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
       setState(() {
         _allActiveOutpasses = originalAllActive;
         _pastOutpasses = originalPast;
+        _activeOutpass = originalActive;
       });
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Error: $e')),
       );
+    } finally {
+      _updatingPasses.remove(outpassId);
     }
   }
 
@@ -554,7 +572,7 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                 onViewActivePass: () => setState(() => _selectedTab = 0),
                 onPassCancelled: _fetchData,
                 onSubmitted: () {
-                  _fetchData();
+                  _refresh.schedule();
                   setState(() => _selectedTab = 0);
                 },
               ),
@@ -854,8 +872,8 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
     final leaveType = op['leave_type'] as String? ?? 'Day Out';
 
     // Parse DateTime objects
-    final depDateTime = op['departure_time'] != null ? DateTime.tryParse(op['departure_time']) : null;
-    final retDateTime = op['return_time'] != null ? DateTime.tryParse(op['return_time']) : null;
+    final depDateTime = op['departure_time'] != null ? TimeService.parseIst(op['departure_time']) : null;
+    final retDateTime = op['return_time'] != null ? TimeService.parseIst(op['return_time']) : null;
 
     final depDateStr = depDateTime != null ? _dayMonthFormat.format(depDateTime) : '—';
     final depTimeStr = depDateTime != null ? _timeFormat.format(depDateTime) : '—';
@@ -1961,10 +1979,10 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
       ),
     );
 
-    if (confirmed == true) {
+    if (confirmed == true && mounted) {
       try {
         setState(() => _isLoading = true);
-        await _supabase.from('outpasses').update({'status': 'rejected'}).eq('id', passId);
+        await _supabase.from('outpasses').update({'status': 'rejected'}).eq('id', passId).select('id').single();
         HapticFeedback.lightImpact();
         if (!mounted) return;
         _fetchData();
@@ -2132,8 +2150,8 @@ class _OutpassHistoryCardState extends State<OutpassHistoryCard> {
     // Dates & Times
     final depRaw = op['departure_time'];
     final retRaw = op['return_time'];
-    final depParsed = depRaw != null ? DateTime.tryParse(depRaw.toString()) : null;
-    final retParsed = retRaw != null ? DateTime.tryParse(retRaw.toString()) : null;
+    final depParsed = depRaw != null ? TimeService.parseIst(depRaw.toString()) : null;
+    final retParsed = retRaw != null ? TimeService.parseIst(retRaw.toString()) : null;
     final depDate = depParsed != null ? _StudentOutpassScreenState._dateFormat.format(depParsed) : '—';
     final depTime = depParsed != null ? _StudentOutpassScreenState._timeFormat.format(depParsed) : '—';
     final retDate = retParsed != null ? _StudentOutpassScreenState._dateFormat.format(retParsed) : '—';
@@ -2775,6 +2793,9 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
 
       case 'Night Out':
         _departureDate = DateTime(now.year, now.month, now.day);
+        if (now.hour > 18 || (now.hour == 18 && now.minute >= 30)) {
+          _departureDate = _departureDate!.add(const Duration(days: 1));
+        }
         _departureTime = const TimeOfDay(hour: 18, minute: 30);
         _returnDate = _departureDate!.add(const Duration(days: 1));
         _returnTime = const TimeOfDay(hour: 8, minute: 0);
@@ -2782,7 +2803,7 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
 
       case 'Weekend':
         int daysUntilSaturday = (DateTime.saturday - now.weekday) % 7;
-        if (daysUntilSaturday == 0 && now.hour > 14) {
+        if (daysUntilSaturday == 0 && now.hour >= 9) {
           daysUntilSaturday = 7;
         }
         final sat = now.add(Duration(days: daysUntilSaturday));
@@ -2796,13 +2817,14 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
       case 'Emergency':
         _departureDate = DateTime(now.year, now.month, now.day);
         _departureTime = TimeOfDay(hour: now.hour, minute: now.minute);
-        _returnDate = _departureDate;
-        final returnHour = (now.hour + 4) % 24;
-        _returnTime = TimeOfDay(hour: returnHour, minute: now.minute);
+        final emergencyReturn = now.add(const Duration(hours: 4));
+        _returnDate = DateTime.utc(emergencyReturn.year, emergencyReturn.month, emergencyReturn.day);
+        _returnTime = TimeOfDay(hour: emergencyReturn.hour, minute: emergencyReturn.minute);
         break;
 
       case 'Late Curfew':
         _departureDate = DateTime(now.year, now.month, now.day);
+        if (now.hour >= 19) _departureDate = _departureDate!.add(const Duration(days: 1));
         _departureTime = const TimeOfDay(hour: 19, minute: 0);
         _returnDate = _departureDate;
         _returnTime = const TimeOfDay(hour: 22, minute: 30);
@@ -2880,7 +2902,7 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
       ),
     );
 
-    if (picked != null) {
+    if (picked != null && mounted) {
       setState(() {
         if (isDeparture) {
           _departureDate = picked;
@@ -2923,7 +2945,7 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
       ),
     );
 
-    if (picked != null) {
+    if (picked != null && mounted) {
       setState(() {
         if (isDeparture) {
           _departureTime = picked;
@@ -2936,8 +2958,10 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
 
   Future<void> _submitOutpass() async {
     final user = _supabase.auth.currentUser;
-    if (user == null) return;
+    if (user == null || _isLoading) return;
 
+    final purpose = _purposeController.text.trim();
+    final leaveType = _leaveType;
     final destination = _destinationController.text.trim();
     if (destination.isEmpty) {
       HapticFeedback.heavyImpact();
@@ -2961,20 +2985,22 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
       return;
     }
 
-    final departure = DateTime(
+    final departure = TimeService.utcFromIst(
       _departureDate!.year, _departureDate!.month, _departureDate!.day,
       _departureTime!.hour, _departureTime!.minute,
     );
-    final returnDt = DateTime(
+    final returnDt = TimeService.utcFromIst(
       _returnDate!.year, _returnDate!.month, _returnDate!.day,
       _returnTime!.hour, _returnTime!.minute,
     );
 
-    if (returnDt.isBefore(departure)) {
+    final nowUtc = TimeService.nowUtc();
+    if (!returnDt.isAfter(departure) || !returnDt.isAfter(nowUtc) ||
+        departure.isBefore(nowUtc.subtract(const Duration(minutes: 1)))) {
       HapticFeedback.heavyImpact();
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Return curfew must be after departure time'),
+          content: Text('Choose a future departure and a later return time'),
           behavior: SnackBarBehavior.floating,
         ),
       );
@@ -2988,8 +3014,8 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
       'destination': destination,
       'departure': departure.toIso8601String(),
       'return': returnDt.toIso8601String(),
-      'leave_type': _leaveType,
-      'issued_at': TimeService.now().toIso8601String(),
+      'leave_type': leaveType,
+      'issued_at': TimeService.nowUtc().toIso8601String(),
     });
 
     try {
@@ -3002,6 +3028,7 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
           .select('id, status')
           .eq('student_id', user.id)
           .or('status.eq.pending,status.eq.approved,status.eq.Pending,status.eq.Approved')
+          .gt('return_time', nowUtc.toIso8601String())
           .limit(1);
 
       if (activeCheck.isNotEmpty) {
@@ -3020,15 +3047,16 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
 
       await _supabase.from('outpasses').insert({
         'student_id': user.id,
-        'leave_type': _leaveType,
+        'leave_type': leaveType,
         'destination': destination,
-        'purpose': _purposeController.text.trim(),
+        'purpose': purpose,
         'departure_time': departure.toIso8601String(),
         'return_time': returnDt.toIso8601String(),
         'status': 'pending',
         'qr_code_data': qrPayload,
       });
 
+      if (!mounted) return;
       _destinationController.clear();
       _purposeController.clear();
 
@@ -3082,10 +3110,10 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
       ),
     );
 
-    if (confirmed == true) {
+    if (confirmed == true && mounted) {
       try {
         setState(() => _isLoading = true);
-        await _supabase.from('outpasses').update({'status': 'rejected'}).eq('id', passId);
+        await _supabase.from('outpasses').update({'status': 'rejected'}).eq('id', passId).select('id').single();
         HapticFeedback.lightImpact();
         if (!mounted) return;
         widget.onPassCancelled?.call();
@@ -3109,8 +3137,8 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
 
     final depRaw = activePass['departure_time'];
     final retRaw = activePass['return_time'];
-    final depParsed = depRaw != null ? DateTime.tryParse(depRaw.toString()) : null;
-    final retParsed = retRaw != null ? DateTime.tryParse(retRaw.toString()) : null;
+    final depParsed = depRaw != null ? TimeService.parseIst(depRaw.toString()) : null;
+    final retParsed = retRaw != null ? TimeService.parseIst(retRaw.toString()) : null;
     final depStr = depParsed != null ? _shortDateFormatter.format(depParsed) : '—';
     final retStr = retParsed != null ? _shortDateFormatter.format(retParsed) : '—';
 
@@ -3592,7 +3620,8 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
                 color: ThemeColors.ink500,
                 onPressed: () {
                   HapticFeedback.lightImpact();
-                  _destinationController.clear();
+                  if (!mounted) return;
+      _destinationController.clear();
                 },
               )
             : null,
@@ -3967,7 +3996,10 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
             final now = TimeService.now();
             setState(() {
               _departureDate = DateTime(now.year, now.month, now.day);
-              _departureTime = const TimeOfDay(hour: 18, minute: 30);
+              if (now.hour > 18 || (now.hour == 18 && now.minute >= 30)) {
+          _departureDate = _departureDate!.add(const Duration(days: 1));
+        }
+        _departureTime = const TimeOfDay(hour: 18, minute: 30);
               _returnDate = _departureDate!.add(const Duration(days: 1));
               _returnTime = const TimeOfDay(hour: 8, minute: 0);
             });

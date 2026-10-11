@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../main.dart';
+import '../shared/refresh_coordinator.dart';
 
 class AdminTicketDetailScreen extends StatefulWidget {
   final String ticketId;
@@ -14,12 +15,55 @@ class AdminTicketDetailScreen extends StatefulWidget {
 class _AdminTicketDetailScreenState extends State<AdminTicketDetailScreen> {
   final _supabase = Supabase.instance.client;
   bool _isLoading = true;
+  late final _refresh = RefreshCoordinator(_loadData);
   Map<String, dynamic>? _ticket;
+  RealtimeChannel? _ticketChannel;
 
   @override
   void initState() {
     super.initState();
     _fetchData();
+    _setupRealtime();
+  }
+
+  void _setupRealtime() {
+    _ticketChannel = _supabase
+        .channel('admin_ticket_detail_${widget.ticketId}')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'tickets',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'id',
+            value: widget.ticketId,
+          ),
+          callback: (payload) {
+            _refresh.schedule();
+          },
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'profiles',
+          callback: (payload) {
+            _refresh.schedule();
+          },
+        )
+        .subscribe((status, _) {
+          if (status == RealtimeSubscribeStatus.subscribed) {
+            _refresh.schedule();
+          }
+        });
+  }
+
+  @override
+  void dispose() {
+    _refresh.dispose();
+    if (_ticketChannel != null) {
+      _supabase.removeChannel(_ticketChannel!);
+    }
+    super.dispose();
   }
 
   static const _statuses = ['Open', 'Assigned', 'In Progress', 'Resolved', 'Closed', 'On Hold', 'Rejected'];
@@ -35,7 +79,9 @@ class _AdminTicketDetailScreenState extends State<AdminTicketDetailScreen> {
     return fallback;
   }
 
-  Future<void> _fetchData() async {
+  Future<void> _fetchData() => _refresh.refresh();
+
+  Future<void> _loadData() async {
     if (!mounted) return;
     if (_ticket == null) setState(() => _isLoading = true);
 
@@ -45,9 +91,6 @@ class _AdminTicketDetailScreenState extends State<AdminTicketDetailScreen> {
           .select('id, display_id, title, description, status, priority, location, created_at, categories(name), profiles:student_id(name, room_no, phone, avatar_url)')
           .eq('id', widget.ticketId)
           .maybeSingle();
-
-
-
 
       if (mounted) {
         setState(() {
@@ -83,7 +126,7 @@ class _AdminTicketDetailScreenState extends State<AdminTicketDetailScreen> {
     final oldValue = _ticket?[field];
     if (oldValue?.toString() == value?.toString()) return;
     try {
-      await _supabase.from('tickets').update({field: value}).eq('id', widget.ticketId);
+      await _supabase.from('tickets').update({field: value}).eq('id', widget.ticketId).select('id').single();
       await _logActivity(field, oldValue, value);
 
       if (field == 'status' && (value == 'Resolved' || value == 'Closed')) {

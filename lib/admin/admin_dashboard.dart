@@ -4,10 +4,12 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../shared/lazy_indexed_stack.dart';
 import '../main.dart';
 import '../shared/admin_actions_bus.dart';
 import '../shared/bouncing_button.dart';
 import '../shared/time_service.dart';
+import '../student/payments/payments_models.dart';
 import '../features/mess_management_screen.dart';
 import '../features/student_outpass_screen.dart';
 import '../student/student_profile_screen.dart';
@@ -37,6 +39,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
   StreamSubscription<AdminAction>? _adminSub;
   RealtimeChannel? _messChannel;
   RealtimeChannel? _outpassChannel;
+  RealtimeChannel? _profilesChannel;
+  RealtimeChannel? _rentChannel;
   int _currentIndex = 0;
 
   // Animations
@@ -115,6 +119,35 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
           },
         )
         .subscribe();
+
+    _profilesChannel = _supabase
+        .channel('admin_dashboard:profiles')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'profiles',
+          callback: (payload) {
+            if (mounted) {
+              _fetchOccupancy();
+              _fetchDiners();
+            }
+          },
+        )
+        .subscribe();
+
+    _rentChannel = _supabase
+        .channel('admin_dashboard:rent_ledger')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'rent_ledger',
+          callback: (payload) {
+            if (mounted) {
+              _fetchCollections();
+            }
+          },
+        )
+        .subscribe();
   }
 
   @override
@@ -125,6 +158,12 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
     }
     if (_outpassChannel != null) {
       _supabase.removeChannel(_outpassChannel!);
+    }
+    if (_profilesChannel != null) {
+      _supabase.removeChannel(_profilesChannel!);
+    }
+    if (_rentChannel != null) {
+      _supabase.removeChannel(_rentChannel!);
     }
     _animController.dispose();
     super.dispose();
@@ -150,6 +189,13 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
     }
   }
 
+  void _returnHome() {
+    if (!mounted || _currentIndex == 0) return;
+    setState(() {
+      _currentIndex = 0;
+    });
+  }
+
   /// Optimization 1: Uses a server-side count-only query instead of fetching all profile
   /// rows and measuring the list length. This avoids downloading unnecessary data.
   Future<void> _fetchOccupancy() async {
@@ -157,14 +203,12 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
       // M5 Fix: Use Supabase server-side count instead of downloading all IDs
       final countRes = await _supabase
           .from('profiles')
-          .select('id')
-          .neq('role', 'admin')
-          .neq('role', 'warden')
-          .not('room_no', 'is', null)
-          .count(CountOption.exact);
+          .count(CountOption.exact)
+          .inFilter('role', ['student', 'professional'])
+          .not('room_no', 'is', null);
       if (mounted) {
         setState(() {
-          _occupiedBeds = countRes.count;
+          _occupiedBeds = countRes;
         });
       }
     } catch (e) {
@@ -174,23 +218,26 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
 
   Future<void> _fetchDiners() async {
     try {
-      // M6 Fix: Use server-side count instead of downloading all profiles
-      final countRes = await _supabase
-          .from('profiles')
-          .select('id')
-          .inFilter('role', ['student', 'professional'])
-          .count(CountOption.exact);
-      final totalResidents = countRes.count;
-
       final todayStr = DateFormat('yyyy-MM-dd').format(TimeService.now());
-      final optInsRes = await _supabase
-          .from('mess_opt_ins')
-          .select('resident_id')
-          .eq('opt_in_date', todayStr);
+      // The resident count and today's opt-ins are independent reads; issue
+      // them together to reduce dashboard refresh latency by one round trip.
+      final results = await Future.wait<Object>([
+        _supabase
+            .from('profiles')
+            .count(CountOption.exact)
+            .inFilter('role', ['student', 'professional']),
+        _supabase
+            .from('mess_opt_ins')
+            .select('resident_id')
+            .eq('opt_in_date', todayStr),
+      ]);
+      final totalResidents = results[0] as int;
+      final optInsRes = results[1] as List;
 
       final Set<String> dinerIds = {};
-      for (var row in optInsRes as List) {
-        dinerIds.add(row['resident_id'] as String);
+      for (final row in optInsRes) {
+        final residentId = (row as Map)['resident_id']?.toString();
+        if (residentId != null) dinerIds.add(residentId);
       }
 
       final dinersCount = dinerIds.length;
@@ -211,12 +258,12 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
     try {
       final countRes = await _supabase
           .from('outpasses')
-          .select('id')
-          .eq('status', 'pending')
-          .count(CountOption.exact);
+          .count(CountOption.exact)
+          .inFilter('status', ['pending', 'Pending'])
+          .gt('return_time', TimeService.nowUtc().toIso8601String());
       if (mounted) {
         setState(() {
-          _pendingOutpasses = countRes.count;
+          _pendingOutpasses = countRes;
         });
       }
     } catch (e) {
@@ -224,8 +271,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
     }
   }
 
-  int _collectedAmount = 0;
-  int _pendingAmount = 0;
+  num _collectedAmount = 0;
+  num _pendingAmount = 0;
 
   /// Optimization 1: Select only the two columns needed for the calculation
   /// instead of fetching all columns from the rent_ledger table.
@@ -234,20 +281,15 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
       final currentMonthStr = DateFormat('MMMM yyyy').format(TimeService.now());
       final res = await _supabase
           .from('rent_ledger')
-          .select('amount_due, status')
+          .select('amount_due, amount_paid, status')
           .eq('month_year', currentMonthStr);
 
-      int collected = 0;
-      int pending = 0;
-      for (var invoice in res as List) {
-        final amountDue = (invoice['amount_due'] as num?)?.toInt() ?? 0;
-        final status = invoice['status'] as String? ?? '';
-
-        if (status == 'paid') {
-          collected += amountDue;
-        } else {
-          pending += amountDue;
-        }
+      num collected = 0;
+      num pending = 0;
+      for (final invoice in res) {
+        final inv = RentInvoice.fromJson(invoice);
+        collected += inv.settled;
+        pending += inv.outstanding;
       }
 
       if (mounted) {
@@ -261,7 +303,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
     }
   }
 
-  String _formatAmount(int amount) {
+  String _formatAmount(num amount) {
     if (amount >= 100000) {
       return '₹${(amount / 100000).toStringAsFixed(2)}L'.replaceAll(
         '.00L',
@@ -334,9 +376,14 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
             pageIcon = Icons.dashboard;
         }
 
-        return Scaffold(
-          backgroundColor: ThemeColors.surface,
-          extendBody: true,
+        return PopScope(
+          canPop: _currentIndex == 0,
+          onPopInvokedWithResult: (bool didPop, dynamic result) {
+            if (!didPop) _returnHome();
+          },
+          child: Scaffold(
+            backgroundColor: ThemeColors.surface,
+            extendBody: true,
           appBar: AppBar(
             backgroundColor: ThemeColors.surface0,
             elevation: 1,
@@ -383,7 +430,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                         MaterialPageRoute(
                           builder: (context) => const StudentProfileScreen(),
                         ),
-                      );
+                      ).then((_) => _returnHome());
                     },
                     child: CircleAvatar(
                       backgroundColor: brandColor.withValues(alpha: 0.2),
@@ -395,7 +442,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
               ),
             ],
           ),
-          body: IndexedStack(
+          body: LazyIndexedStack(
             index: _currentIndex,
             children: [
               FadeTransition(
@@ -600,7 +647,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
               ),
               const RoomMatrixScreen(),
               const rent.RentLedgerScreen(),
-              const AdminTicketsScreen(),
+              AdminTicketsScreen(onReturnHome: _returnHome),
               const StudentOutpassScreen(),
             ],
           ),
@@ -689,7 +736,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
               ),
             ),
           ),
-        );
+        ),
+      );
       },
     );
   }

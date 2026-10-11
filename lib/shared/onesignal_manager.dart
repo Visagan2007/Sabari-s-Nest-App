@@ -11,24 +11,37 @@ class OneSignalManager {
   String? _currentExternalId;
   bool _loggedOut = false;
 
-  Future<void> initialize(String appId) async {
-    if (kIsWeb) return; // OneSignal does not support Flutter Web
-    if (_isInitialized) return;
-    
-    // Verbose native logging is expensive; only enable it in debug builds.
-    OneSignal.Debug.setLogLevel(kDebugMode ? OSLogLevel.verbose : OSLogLevel.none);
+  bool get _supported =>
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.iOS);
 
-    // Initialize OneSignal
-    OneSignal.initialize(appId);
-    
+  Future<void> initialize(String appId) async {
+    if (!_supported) return;
+    if (_isInitialized) return;
+
+    // Verbose native logging is expensive; only enable it in debug builds.
+    try {
+      await OneSignal.Debug.setLogLevel(
+        kDebugMode ? OSLogLevel.verbose : OSLogLevel.none,
+      );
+      await OneSignal.initialize(appId);
+    } catch (error) {
+      debugPrint('Push notifications unavailable: $error');
+      return;
+    }
+
     _isInitialized = true;
-    
+
     // Set external user id if user is already logged in
     final user = Supabase.instance.client.auth.currentUser;
     if (user != null) {
       login(user.id);
+    } else {
+      // AuthGate may have signed out while initialization was still pending.
+      logout();
     }
-    
+
     // Automatically ask for permission so the user becomes part of the Audience
     requestPermission();
   }
@@ -38,7 +51,10 @@ class OneSignalManager {
     if (_currentExternalId == userId) return;
     _currentExternalId = userId;
     _loggedOut = false;
-    OneSignal.login(userId);
+    OneSignal.login(userId).catchError((Object error) {
+      _currentExternalId = null;
+      debugPrint('Push login failed: $error');
+    });
   }
 
   void logout() {
@@ -46,12 +62,17 @@ class OneSignalManager {
     if (_loggedOut) return;
     _loggedOut = true;
     _currentExternalId = null;
-    OneSignal.logout();
+    OneSignal.logout().catchError((Object error) {
+      _loggedOut = false;
+      debugPrint('Push logout failed: $error');
+    });
   }
 
   void requestPermission() {
-    if (kIsWeb) return;
-    OneSignal.Notifications.requestPermission(true);
+    if (!_supported || !_isInitialized) return;
+    OneSignal.Notifications.requestPermission(true).catchError((Object error) {
+      debugPrint('Push permission request failed: $error');
+      return false;
+    });
   }
-
 }

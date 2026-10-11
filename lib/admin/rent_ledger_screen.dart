@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:intl/intl.dart';
@@ -5,6 +6,7 @@ import '../main.dart'; // AppColors
 import '../shared/admin_actions_bus.dart';
 import '../shared/time_service.dart';
 import '../shared/bouncing_button.dart';
+import '../shared/refresh_coordinator.dart';
 
 class RentLedgerScreen extends StatefulWidget {
   const RentLedgerScreen({super.key});
@@ -16,6 +18,9 @@ class RentLedgerScreen extends StatefulWidget {
 class _RentLedgerScreenState extends State<RentLedgerScreen> {
   final _supabase = Supabase.instance.client;
   bool _isLoading = true;
+  late final _refresh = RefreshCoordinator(_loadData);
+  RealtimeChannel? _realtimeChannel;
+  StreamSubscription<AdminAction>? _adminSub;
   
   List<Map<String, dynamic>> _residents = [];
   final Map<String, Map<String, dynamic>> _currentMonthInvoices = {};
@@ -26,9 +31,52 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
     super.initState();
     _currentMonthStr = DateFormat('MMMM yyyy').format(TimeService.now());
     _fetchData();
+    _setupRealtime();
+  }
+
+  void _setupRealtime() {
+    _adminSub = AdminActionsBus.instance.on('rent_updated').listen((_) {
+      _refresh.schedule();
+    });
+
+    _realtimeChannel = _supabase
+        .channel('admin_rent_ledger_realtime')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'rent_ledger',
+          callback: (_) {
+            _refresh.schedule();
+          },
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'profiles',
+          callback: (_) {
+            _refresh.schedule();
+          },
+        )
+        .subscribe((status, _) {
+          if (status == RealtimeSubscribeStatus.subscribed) {
+            _refresh.schedule();
+          }
+        });
+  }
+
+  @override
+  void dispose() {
+    _refresh.dispose();
+    _adminSub?.cancel();
+    if (_realtimeChannel != null) {
+      _supabase.removeChannel(_realtimeChannel!);
+    }
+    super.dispose();
   }
   
-  Future<void> _fetchData() async {
+  Future<void> _fetchData() => _refresh.refresh();
+
+  Future<void> _loadData() async {
     if (!mounted) return;
     if (_residents.isEmpty) setState(() => _isLoading = true);
     try {
@@ -74,9 +122,7 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
 
   Future<void> _markAsPaid(String recordId, String name) async {
     try {
-      await _supabase.from('rent_ledger').update({
-        'status': 'paid'
-      }).eq('id', recordId);
+      await _supabase.rpc('mark_rent_paid', params: {'invoice_id': recordId});
       
       await _fetchData();
       await _broadcastRentUpdate();
@@ -90,7 +136,7 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
     }
   }
 
-  Future<void> _editFinances(String residentId, String name, String recordId, int currentRent, int currentDeposit, bool currentDepositPaid) async {
+  Future<void> _editFinances(String residentId, String name, String recordId, num currentRent, int currentDeposit, bool currentDepositPaid) async {
     final rentController = TextEditingController(text: currentRent.toString());
     final depositController = TextEditingController(text: currentDeposit.toString());
     bool isDepositPaid = currentDepositPaid;
@@ -146,25 +192,23 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
 
     // CRITICAL FIX: Capture values BEFORE disposing — reading .text after
     // dispose throws and leaks the controller on cancel paths.
-    final newRent = int.tryParse(rentController.text);
+    final newRent = num.tryParse(rentController.text);
     final newDeposit = int.tryParse(depositController.text);
     rentController.dispose();
     depositController.dispose();
 
-    if (confirm == true) {
+    if (confirm == true && mounted) {
       
-      if (newRent != null && newDeposit != null && newRent >= 0 && newDeposit >= 0) {
+      if (newRent != null && newDeposit != null && newRent.isFinite && newRent >= 0 && newDeposit >= 0) {
         setState(() => _isLoading = true);
         try {
-          if (newRent != currentRent) {
-            await _supabase.from('rent_ledger').update({'amount_due': newRent}).eq('id', recordId);
-          }
-          if (newDeposit != currentDeposit || isDepositPaid != currentDepositPaid) {
-            await _supabase.from('profiles').update({
-              'security_deposit': newDeposit,
-              'deposit_paid': isDepositPaid,
-            }).eq('id', residentId);
-          }
+          await _supabase.rpc('update_resident_finances', params: {
+            'target_resident_id': residentId,
+            'target_invoice_id': recordId,
+            'rent_amount': newRent,
+            'deposit_amount': newDeposit,
+            'deposit_is_paid': isDepositPaid,
+          });
           await _fetchData();
           await _broadcastRentUpdate();
           if (mounted) {
@@ -174,11 +218,16 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
           if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e')));
           if (mounted) setState(() => _isLoading = false);
         }
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Enter valid non-negative rent and deposit amounts.')),
+        );
       }
     }
   }
 
   Future<void> _generateInvoiceForUser(String residentId, String name) async {
+    if (_isLoading) return;
     final amountController = TextEditingController(text: '8500');
     final dueDate = TimeService.now().add(const Duration(days: 7));
     
@@ -212,14 +261,15 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
     );
 
     // Read amount BEFORE disposing — amountController.text after dispose throws.
-    final genAmount = int.tryParse(amountController.text) ?? 8500;
+    final genAmount = num.tryParse(amountController.text);
     amountController.dispose();
 
-    if (confirm == true) {
+    if (confirm == true && mounted) {
       if (!mounted) return;
       setState(() => _isLoading = true);
       try {
         final amount = genAmount;
+        if (amount == null || !amount.isFinite || amount < 0) throw FormatException('Enter a valid non-negative amount');
         await _supabase.from('rent_ledger').insert({
           'resident_id': residentId,
           'month_year': _currentMonthStr,
@@ -239,6 +289,7 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
   }
 
   Future<void> _generateAllMissingInvoices() async {
+    if (_isLoading) return;
     final amountController = TextEditingController(text: '8500');
     final dueDate = TimeService.now().add(const Duration(days: 7));
     
@@ -278,14 +329,15 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
       }
     );
 
-    final bulkAmount = int.tryParse(amountController.text) ?? 8500;
+    final bulkAmount = num.tryParse(amountController.text);
     amountController.dispose();
 
-    if (confirm == true) {
+    if (confirm == true && mounted) {
       if (!mounted) return;
       setState(() => _isLoading = true);
       try {
         final amount = bulkAmount;
+        if (amount == null || !amount.isFinite || amount < 0) throw FormatException('Enter a valid non-negative amount');
         
         List<Map<String, dynamic>> inserts = [];
         for (var p in missingResidents) {
@@ -299,7 +351,7 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
           });
         }
         
-        await _supabase.from('rent_ledger').insert(inserts);
+        await _supabase.from('rent_ledger').upsert(inserts, onConflict: 'resident_id,month_year', ignoreDuplicates: true);
         await _fetchData();
         await _broadcastRentUpdate();
         if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Generated ${inserts.length} invoices!')));
@@ -432,7 +484,7 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
     final invoice = _currentMonthInvoices[residentId];
     final bool hasInvoice = invoice != null;
     final bool isPaid = hasInvoice && invoice['status'] == 'paid';
-    final int amount = hasInvoice ? ((invoice['amount_due'] as num?)?.toInt() ?? 0) : 0;
+    final num amount = hasInvoice ? ((invoice['amount_due'] as num?) ?? 0) : 0;
     
     return Padding(
       padding: const EdgeInsets.all(16.0),

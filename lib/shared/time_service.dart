@@ -1,110 +1,117 @@
 import 'dart:convert';
-import 'package:http/http.dart' as http;
+
 import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// Synchronizes with external time API for accurate IST (Indian Standard Time).
-/// 
-/// Uses WorldTimeAPI with a graceful fallback: if the API is unreachable
-/// (offline, rate-limited), the last known offset is loaded from
-/// SharedPreferences cache so the app doesn't block at startup.
+/// Corrected instants and IST calendar values. Backend rules remain the
+/// authority for expiry, meal cutoffs and other sensitive decisions.
 class TimeService {
+  static const istOffset = Duration(hours: 5, minutes: 30);
+  static const _offsetCacheKey = 'time_service_offset_ms';
+  static const _offsetTimestampKey = 'time_service_offset_timestamp';
   static int _offset = 0;
-  static bool _isInitialized = false;
+  static Future<void>? _initialization;
+  static DateTime? _anchor;
+  static final Stopwatch _elapsed = Stopwatch();
 
-  static const String _offsetCacheKey = 'time_service_offset_ms';
-  static const String _offsetTimestampKey = 'time_service_offset_timestamp';
+  static Future<void> init() => _initialization ??= _sync();
 
-  static Future<void> init() async {
-    if (_isInitialized) return;
+  static void _setAnchor(DateTime instant) {
+    _anchor = instant.toUtc();
+    _elapsed
+      ..reset()
+      ..start();
+  }
 
-    // Load cached offset first so we have a sensible fallback immediately
+  static Future<void> _sync() async {
     await _loadCachedOffset();
-
+    _setAnchor(DateTime.now().toUtc().add(Duration(milliseconds: _offset)));
+    final client = http.Client();
+    final latency = Stopwatch()..start();
     try {
-      final startTime = DateTime.now().millisecondsSinceEpoch;
-      // Using WorldTimeAPI, defaulting to Indian Standard Time (Asia/Kolkata) since this is a PG app in India.
-      final response = await http
+      final response = await client
           .get(Uri.parse('https://worldtimeapi.org/api/timezone/Asia/Kolkata'))
           .timeout(const Duration(seconds: 5));
-          
-      if (response.statusCode == 200) {
-        final endTime = DateTime.now().millisecondsSinceEpoch;
-        final latency = (endTime - startTime) ~/ 2;
-        final data = json.decode(response.body);
-        
-        final serverTime = DateTime.parse(data['datetime']).millisecondsSinceEpoch;
-        // The local time at the moment the server processed the request is roughly now minus latency
-        final localTimeAtServerProcess = DateTime.now().millisecondsSinceEpoch - latency;
-        
-        _offset = serverTime - localTimeAtServerProcess;
-        _isInitialized = true;
-        debugPrint('Time synced. Offset from local clock: $_offset ms');
-
-        // Cache the offset for offline fallback
-        await _cacheOffset(_offset);
+      if (response.statusCode != 200) {
+        throw StateError('Time service returned ${response.statusCode}');
       }
-    } catch (e) {
-      debugPrint('Failed to sync time from server, using ${_offset != 0 ? "cached" : "local device"} time. Error: $e');
-      // Even on failure, mark as initialized so we don't retry and block again
-      _isInitialized = true;
+      final data = jsonDecode(response.body) as Map<String, dynamic>;
+      final serverTime = DateTime.parse(data['datetime'] as String).toUtc();
+      final corrected = serverTime.add(
+        Duration(microseconds: latency.elapsedMicroseconds ~/ 2),
+      );
+      _offset = corrected.difference(DateTime.now().toUtc()).inMilliseconds;
+      _setAnchor(corrected);
+      await _cacheOffset();
+    } catch (error) {
+      debugPrint('Time sync unavailable; using cached or device time: $error');
+    } finally {
+      client.close();
     }
   }
 
-  /// Loads the last known clock offset from SharedPreferences.
   static Future<void> _loadCachedOffset() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final cachedOffset = prefs.getInt(_offsetCacheKey);
-      final cachedTimestamp = prefs.getInt(_offsetTimestampKey);
-
-      if (cachedOffset != null && cachedTimestamp != null) {
-        // Only use cache if it's less than 24 hours old
-        final age = DateTime.now().millisecondsSinceEpoch - cachedTimestamp;
-        if (age < const Duration(hours: 24).inMilliseconds) {
-          _offset = cachedOffset;
-          debugPrint('Loaded cached time offset: $_offset ms (age: ${age ~/ 1000}s)');
-        } else {
-          debugPrint('Cached time offset expired (age: ${age ~/ 1000}s), ignoring.');
-        }
+      final offset = prefs.getInt(_offsetCacheKey);
+      final timestamp = prefs.getInt(_offsetTimestampKey);
+      if (offset == null || timestamp == null) return;
+      final age = DateTime.now().millisecondsSinceEpoch - timestamp;
+      if (age >= 0 && age < const Duration(hours: 24).inMilliseconds) {
+        _offset = offset;
       }
-    } catch (e) {
-      debugPrint('Failed to load cached time offset: $e');
+    } catch (error) {
+      debugPrint('Could not load cached time: $error');
     }
   }
 
-  /// Persists the clock offset to SharedPreferences.
-  static Future<void> _cacheOffset(int offset) async {
+  static Future<void> _cacheOffset() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setInt(_offsetCacheKey, offset);
-      await prefs.setInt(_offsetTimestampKey, DateTime.now().millisecondsSinceEpoch);
-    } catch (e) {
-      debugPrint('Failed to cache time offset: $e');
+      await prefs.setInt(_offsetCacheKey, _offset);
+      await prefs.setInt(
+        _offsetTimestampKey,
+        DateTime.now().millisecondsSinceEpoch,
+      );
+    } catch (error) {
+      debugPrint('Could not cache time: $error');
     }
   }
 
-  /// The real current instant (UTC), corrected by the server clock offset.
-  ///
-  /// Use this when comparing against / diffing with server-generated
-  /// timestamps such as `created_at` (e.g. "5m ago" labels).
-  static DateTime nowUtc() => DateTime.fromMillisecondsSinceEpoch(
-        DateTime.now().millisecondsSinceEpoch + _offset,
-        isUtc: true,
-      );
+  /// A real UTC instant. A monotonic clock prevents device clock changes
+  /// from shifting the clock after synchronization in this session.
+  static DateTime nowUtc() =>
+      _anchor?.add(_elapsed.elapsed) ?? DateTime.now().toUtc();
 
-  /// IST wall-clock time, independent of the device timezone.
-  ///
-  /// NOTE: the returned value is flagged `isUtc` but its fields hold IST
-  /// wall-clock values. Use it for formatting dates/months, building
-  /// IST-encoded values, and comparing against other IST wall-clock values
-  /// built with [DateTime.utc]. Do NOT diff it against real instants — use
-  /// [nowUtc] for that.
-  static DateTime now() =>
-      nowUtc().add(const Duration(hours: 5, minutes: 30));
+  /// IST calendar fields, flagged UTC to avoid the device timezone and DST.
+  /// Use [nowUtc] for comparisons against database timestamps.
+  static DateTime now() => toIstWallClock(nowUtc());
 
-  /// Builds an IST wall-clock value comparable with [now].
-  static DateTime istWallClock(int year, int month, int day,
-          [int hour = 0, int minute = 0]) =>
-      DateTime.utc(year, month, day, hour, minute);
+  static DateTime toIstWallClock(DateTime instant) =>
+      instant.toUtc().add(istOffset);
+
+  static DateTime? parseIst(Object? timestamp) {
+    final instant = timestamp == null
+        ? null
+        : DateTime.tryParse(timestamp.toString());
+    return instant == null ? null : toIstWallClock(instant);
+  }
+
+  static DateTime istWallClock(
+    int year,
+    int month,
+    int day, [
+    int hour = 0,
+    int minute = 0,
+  ]) => DateTime.utc(year, month, day, hour, minute);
+
+  /// Converts selected IST fields to the UTC instant sent to Postgres.
+  static DateTime utcFromIst(
+    int year,
+    int month,
+    int day, [
+    int hour = 0,
+    int minute = 0,
+  ]) => istWallClock(year, month, day, hour, minute).subtract(istOffset);
 }

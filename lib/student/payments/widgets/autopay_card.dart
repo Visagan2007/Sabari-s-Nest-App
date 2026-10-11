@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'payments_theme.dart';
 
@@ -17,32 +18,56 @@ class AutopayCard extends StatefulWidget {
 }
 
 class _AutopayCardState extends State<AutopayCard> {
-  static const String _prefKey = 'payments.autopay_interest';
+  late final String _prefKey;
   bool _enabled = false;
+  bool _saving = false;
+  bool _loading = true;
 
   @override
   void initState() {
     super.initState();
+    final userId = Supabase.instance.client.auth.currentUser?.id ?? 'anonymous';
+    _prefKey = 'payments.autopay_interest:$userId';
     _load();
   }
 
   Future<void> _load() async {
-    final prefs = await SharedPreferences.getInstance();
-    final value = prefs.getBool(_prefKey) ?? false;
-    if (mounted && value != _enabled) setState(() => _enabled = value);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final value = prefs.getBool(_prefKey) ?? false;
+      if (mounted && value != _enabled) setState(() => _enabled = value);
+    } catch (error) {
+      debugPrint('[payments] failed to load Autopay preference: $error');
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
   }
 
   Future<void> _toggle(bool value) async {
+    if (_saving || _loading) return;
     HapticFeedback.selectionClick();
-    setState(() => _enabled = value);
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(_prefKey, value);
-    if (value && mounted) {
-      showPaymentSnack(
-        context,
-        "UPI Autopay isn't live yet — we've saved your preference and will "
-        'notify you when mandates are available.',
-      );
+    setState(() {
+      _enabled = value;
+      _saving = true;
+    });
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = await prefs.setBool(_prefKey, value);
+      if (!saved) throw StateError('Preference could not be saved.');
+      if (value && mounted) {
+        showPaymentSnack(
+          context,
+          "UPI Autopay isn't live yet — this preference is saved on this device.",
+        );
+      }
+    } catch (error) {
+      debugPrint('[payments] failed to save Autopay preference: $error');
+      if (mounted) {
+        setState(() => _enabled = !value);
+        showPaymentSnack(context, "Couldn't save the Autopay preference.");
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
     }
   }
 
@@ -70,7 +95,7 @@ class _AutopayCardState extends State<AutopayCard> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'UPI Autopay via Razorpay',
+                  'UPI Autopay',
                   style: TextStyle(
                     fontWeight: FontWeight.bold,
                     fontSize: 13,
@@ -80,8 +105,8 @@ class _AutopayCardState extends State<AutopayCard> {
                 const SizedBox(height: 2),
                 Text(
                   _enabled
-                      ? "Coming soon • We'll notify you when it's live"
-                      : 'Coming soon • Auto-debit on the 5th each month',
+                      ? 'Saved on this device • mandates are not available yet'
+                      : 'Coming soon • no automatic debit is active',
                   style: TextStyle(fontSize: 11, color: p.ink500),
                 ),
               ],
@@ -89,7 +114,7 @@ class _AutopayCardState extends State<AutopayCard> {
           ),
           Switch(
             value: _enabled,
-            onChanged: _toggle,
+            onChanged: (_saving || _loading) ? null : _toggle,
             activeThumbColor: p.brand,
           ),
         ],

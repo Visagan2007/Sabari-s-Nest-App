@@ -3,6 +3,8 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:intl/intl.dart';
 
+import '../../shared/time_service.dart';
+
 // =============================================================================
 // Formatting
 // =============================================================================
@@ -12,10 +14,16 @@ import 'package:intl/intl.dart';
 /// `amount_due` / `amount_paid` are Postgres `NUMERIC`, so paise are preserved
 /// instead of being truncated with `toInt()` as the old screen did.
 abstract final class Money {
-  static final NumberFormat _whole =
-      NumberFormat.currency(locale: 'en_IN', symbol: '₹', decimalDigits: 0);
-  static final NumberFormat _paise =
-      NumberFormat.currency(locale: 'en_IN', symbol: '₹', decimalDigits: 2);
+  static final NumberFormat _whole = NumberFormat.currency(
+    locale: 'en_IN',
+    symbol: '₹',
+    decimalDigits: 0,
+  );
+  static final NumberFormat _paise = NumberFormat.currency(
+    locale: 'en_IN',
+    symbol: '₹',
+    decimalDigits: 2,
+  );
 
   static String format(num value) =>
       (value % 1 == 0 ? _whole : _paise).format(value);
@@ -29,8 +37,7 @@ abstract final class PaymentDates {
   static final DateFormat full = DateFormat('dd MMM yyyy');
 }
 
-num _num(Object? v) =>
-    v is num ? v : (num.tryParse('${v ?? ''}') ?? 0);
+num _num(Object? v) => v is num ? v : (num.tryParse('${v ?? ''}') ?? 0);
 
 num? _numOrNull(Object? v) =>
     v == null ? null : (v is num ? v : num.tryParse('$v'));
@@ -38,10 +45,13 @@ num? _numOrNull(Object? v) =>
 /// Parses Postgres `date` / `timestamptz` strings. `timestamptz` arrives in
 /// UTC, so convert to local time — otherwise receipts issued late evening IST
 /// show the previous day.
-DateTime? _date(Object? v) =>
-    v == null ? null : DateTime.tryParse(v.toString())?.toLocal();
+DateTime? _date(Object? v) => v == null
+    ? null
+    : (v.toString().length == 10
+          ? DateTime.tryParse('${v}T00:00:00Z')
+          : TimeService.parseIst(v));
 
-DateTime _dayOnly(DateTime d) => DateTime(d.year, d.month, d.day);
+DateTime _dayOnly(DateTime d) => DateTime.utc(d.year, d.month, d.day);
 
 /// Whole-day difference that is immune to DST hour shifts.
 int _daysBetween(DateTime from, DateTime to) =>
@@ -114,21 +124,25 @@ class RentInvoice {
   final num? roomRent;
   final num? messCharges;
 
-  bool get isPaid => status == InvoiceStatus.paid;
+  bool get isPaid => status == InvoiceStatus.paid || amountPaid >= amountDue;
 
   /// Balance still owed on this invoice.
-  num get outstanding =>
-      isPaid ? 0 : math.max<num>(amountDue - amountPaid, 0);
+  num get outstanding => isPaid ? 0 : math.max<num>(amountDue - amountPaid, 0);
 
   /// Money actually received against this invoice (partials included).
   num get settled => isPaid
-      ? (amountPaid > 0 ? amountPaid : amountDue)
+      ? math.max<num>(amountPaid, amountDue)
       : math.max<num>(amountPaid, 0);
 
   /// Amount to show on a receipt row: what was paid, or what is still owed.
   num get displayAmount => isPaid ? settled : outstanding;
 
-  bool get hasBreakdown => roomRent != null || messCharges != null;
+  bool get hasBreakdown =>
+      roomRent != null &&
+      messCharges != null &&
+      roomRent! >= 0 &&
+      messCharges! >= 0 &&
+      (roomRent! + messCharges! - amountDue).abs() < 0.005;
 
   bool isOverdueOn(DateTime now) {
     if (isPaid) return false;
@@ -246,7 +260,8 @@ class PaymentsSnapshot {
     }
 
     final itemised =
-        unpaid.isNotEmpty && unpaid.every((inv) => inv.hasBreakdown);
+        unpaid.isNotEmpty &&
+        unpaid.every((inv) => inv.hasBreakdown && inv.settled == 0);
 
     return PaymentsSnapshot._(
       invoices: List.unmodifiable(invoices),
@@ -272,9 +287,9 @@ class PaymentsSnapshot {
     return PaymentsSnapshot.compute(
       invoices: rawInvoices is List
           ? rawInvoices
-              .whereType<Map>()
-              .map((m) => RentInvoice.fromJson(Map<String, dynamic>.from(m)))
-              .toList()
+                .whereType<Map>()
+                .map((m) => RentInvoice.fromJson(Map<String, dynamic>.from(m)))
+                .toList()
           : const [],
       profile: ResidentProfile.fromJson(
         profile is Map ? Map<String, dynamic>.from(profile) : null,
