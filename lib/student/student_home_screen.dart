@@ -1,10 +1,11 @@
 import 'dart:async';
+
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../core/motion.dart';
 import '../main.dart';
 import '../shared/admin_actions_bus.dart';
 import '../shared/account_role.dart';
@@ -14,6 +15,11 @@ import '../shared/time_service.dart';
 import '../features/mess_menu_card.dart';
 import 'payments/payments_models.dart';
 import '../shared/refresh_coordinator.dart';
+import '../shared/app_error_handler.dart';
+import '../shared/app_failure.dart';
+import '../shared/app_state_widgets.dart';
+import '../shared/load_state.dart';
+import 'payments/widgets/payments_theme.dart';
 
 class StudentHomeScreen extends StatefulWidget {
   final Function(int targetTab) onNavigateTab;
@@ -30,8 +36,6 @@ class StudentHomeScreen extends StatefulWidget {
   @override
   State<StudentHomeScreen> createState() => _StudentHomeScreenState();
 }
-
-typedef StudentHomeTab = StudentHomeScreen;
 
 class _StudentHomeScreenState extends State<StudentHomeScreen> {
   final _supabase = Supabase.instance.client;
@@ -53,9 +57,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
   bool _lunchAttending = false;
   bool _dinnerAttending = false;
 
-  bool _isLoading = true;
-  bool _hasHomeData = false;
-  bool _initialLoadFailed = false;
+  final _load = LoadStateController();
 
   StreamSubscription<AdminAction>? _adminSub;
   RealtimeChannel? _messChannel;
@@ -74,6 +76,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
   @override
   void dispose() {
     _refresh.dispose();
+    _load.dispose();
     _adminSub?.cancel();
     if (_messChannel != null) _supabase.removeChannel(_messChannel!);
     super.dispose();
@@ -104,14 +107,29 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
           callback: (_) => _refresh.schedule(),
         )
         .onPostgresChanges(
-          event: PostgresChangeEvent.all, schema: 'public', table: 'rent_ledger',
-          filter: PostgresChangeFilter(type: PostgresChangeFilterType.eq, column: 'resident_id', value: user.id),
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'rent_ledger',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'resident_id',
+            value: user.id,
+          ),
           callback: (_) => _refresh.schedule(),
         )
         .onPostgresChanges(
-          event: PostgresChangeEvent.all, schema: 'public', table: 'profiles',
-          filter: PostgresChangeFilter(type: PostgresChangeFilterType.eq, column: 'id', value: user.id),
-          callback: (_) { _refresh.schedule(); widget.onProfileRefresh?.call(); },
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'profiles',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'id',
+            value: user.id,
+          ),
+          callback: (_) {
+            _refresh.schedule();
+            widget.onProfileRefresh?.call();
+          },
         )
         .subscribe((status, _) {
           if (status == RealtimeSubscribeStatus.subscribed) _refresh.schedule();
@@ -122,15 +140,10 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
 
   Future<void> _loadHomeData() async {
     if (!mounted) return;
-    if (!_hasHomeData && !_isLoading) {
-      setState(() {
-        _isLoading = true;
-        _initialLoadFailed = false;
-      });
-    }
+    _load.begin();
     final user = _supabase.auth.currentUser;
     if (user == null) {
-      if (mounted) setState(() => _isLoading = false);
+      _load.fail(const AppSessionExpiredException());
       return;
     }
 
@@ -158,7 +171,9 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
               .maybeSingle(),
         _supabase
             .from('rent_ledger')
-            .select('status, amount_due, amount_paid, month_year, due_date, created_at')
+            .select(
+              'status, amount_due, amount_paid, month_year, due_date, created_at',
+            )
             .eq('resident_id', user.id)
             .order('created_at', ascending: false),
         _supabase
@@ -169,17 +184,26 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
       ]).timeout(const Duration(seconds: 10));
 
       if (!mounted) return;
+      if (_supabase.auth.currentUser?.id != user.id) {
+        _load.fail(const AppSessionExpiredException());
+        return;
+      }
 
       final profileRes = results[0] as Map<String, dynamic>?;
       final rentRes = results[1] as List;
-      final messRes = results[2] as List;
+      final messRes = List<Map<String, dynamic>>.from(results[2] as List);
+      // Validate the billing snapshot before committing any Home fields.
+      _processRent(rentRes);
 
       if (profileRes != null) {
         if (profileRes['name'] != null) {
-          final fullName = profileRes['name'] as String;
-          _firstName = fullName.split(' ')[0];
+          final fullName = profileRes['name'].toString().trim();
+          _firstName = fullName.isEmpty
+              ? 'Student'
+              : fullName.split(RegExp(r'\s+')).first;
         }
         _roomNo = profileRes['room_no']?.toString();
+        _bedNo = null;
         if (profileRes['bed_no'] != null) {
           final raw = profileRes['bed_no'].toString().trim();
           final upper = raw.toUpperCase();
@@ -193,21 +217,14 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
         }
       }
 
-      _processRent(rentRes);
       _processMess(messRes);
 
-      setState(() {
-        _isLoading = false;
-        _hasHomeData = true;
-        _initialLoadFailed = false;
-      });
+      setState(() {});
+      _load.succeed();
     } catch (e) {
-      debugPrint('Error fetching minimal home data: $e');
+      reportAppError(e, source: 'student.home');
       if (mounted) {
-        setState(() {
-          _isLoading = false;
-          _initialLoadFailed = !_hasHomeData;
-        });
+        _load.fail(e);
       }
     }
   }
@@ -221,27 +238,20 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
       return;
     }
 
-    num totalDue = 0;
-    Map<String, dynamic>? latestUnpaid;
-
-    for (final row in rentRes) {
-      final inv = RentInvoice.fromJson(Map<String, dynamic>.from(row));
-      totalDue += inv.outstanding;
-      if (!inv.isPaid && (latestUnpaid == null ||
-          (inv.dueDate != null && (DateTime.tryParse(latestUnpaid['due_date'] ?? '') == null ||
-              inv.dueDate!.isBefore(DateTime.parse(latestUnpaid['due_date'])))))) {
-        latestUnpaid = Map<String, dynamic>.from(row);
-      }
-    }
-
-    final displayInv = latestUnpaid ?? (rentRes.first as Map<String, dynamic>);
-    _amountDue = totalDue > 0 ? totalDue : ((displayInv['amount_due'] as num?) ?? 0);
-    _rentMonth = displayInv['month_year'] as String? ?? 'Monthly';
-    _rentStatus = totalDue > 0 ? 'pending' : 'paid';
+    final snapshot = PaymentsSnapshot.compute(
+      invoices: rentRes
+          .map((row) => RentInvoice.fromJson(Map<String, dynamic>.from(row)))
+          .toList(growable: false),
+      profile: ResidentProfile.empty,
+    );
+    final displayInv = snapshot.primaryInvoice!;
+    _amountDue = snapshot.hasDues ? snapshot.totalDue : displayInv.amountDue;
+    _rentMonth = displayInv.monthYear;
+    _rentStatus = snapshot.hasDues ? 'pending' : 'paid';
     _dueDateStr = null;
 
-    if (totalDue > 0 && displayInv['due_date'] != null) {
-      final due = DateTime.tryParse(displayInv['due_date'].toString());
+    if (snapshot.hasDues && displayInv.dueDate != null) {
+      final due = displayInv.dueDate;
       if (due != null) {
         final now = TimeService.now();
         final dueDay = DateTime.utc(due.year, due.month, due.day);
@@ -266,7 +276,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
     bool dOpt = false;
 
     for (var row in messRes) {
-      final type = (row['meal_type'] as String? ?? '').toLowerCase();
+      final type = row['meal_type']?.toString().toLowerCase() ?? '';
       if (type == 'breakfast') bOpt = true;
       if (type == 'lunch') lOpt = true;
       if (type == 'dinner') dOpt = true;
@@ -277,22 +287,8 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
     _dinnerAttending = dOpt;
   }
 
-  Future<void> _fetchMessData() async {
-    final user = _supabase.auth.currentUser;
-    if (user == null || !mounted) return;
-    try {
-      final todayStr = DateFormat('yyyy-MM-dd').format(TimeService.now());
-      final messRes = await _supabase
-          .from('mess_opt_ins')
-          .select('meal_type')
-          .eq('resident_id', user.id)
-          .eq('opt_in_date', todayStr);
-      if (mounted) setState(() => _processMess(messRes));
-    } catch (_) {}
-  }
-
   void _showWardenEmergencySheet(BuildContext context) {
-    showModalBottomSheet(
+    showMotionBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
@@ -307,7 +303,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
                 color: Colors.black.withValues(alpha: 0.2),
                 blurRadius: 20,
                 offset: const Offset(0, -4),
-              )
+              ),
             ],
           ),
           padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
@@ -335,7 +331,11 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
                         color: ThemeColors.statusDanger.withValues(alpha: 0.12),
                         borderRadius: BorderRadius.circular(14),
                       ),
-                      child: Icon(Icons.support_agent_rounded, color: ThemeColors.statusDanger, size: 24),
+                      child: Icon(
+                        Icons.support_agent_rounded,
+                        color: ThemeColors.statusDanger,
+                        size: 24,
+                      ),
                     ),
                     const SizedBox(width: 12),
                     Expanded(
@@ -352,7 +352,10 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
                           ),
                           Text(
                             "Sabari's Nest Warden & Security Desk",
-                            style: TextStyle(fontSize: 12, color: ThemeColors.ink500),
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: ThemeColors.ink500,
+                            ),
                           ),
                         ],
                       ),
@@ -379,7 +382,9 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
                 Container(
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
-                    color: isDark ? const Color(0xFF2E2416) : const Color(0xFFFEF3C7),
+                    color: isDark
+                        ? const Color(0xFF2E2416)
+                        : const Color(0xFFFEF3C7),
                     borderRadius: BorderRadius.circular(12),
                     border: Border.all(
                       color: const Color(0xFFF59E0B).withValues(alpha: 0.3),
@@ -387,14 +392,20 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
                   ),
                   child: Row(
                     children: [
-                      const Icon(Icons.access_time_filled_rounded, color: Color(0xFFD97706), size: 16),
+                      const Icon(
+                        Icons.access_time_filled_rounded,
+                        color: Color(0xFFD97706),
+                        size: 16,
+                      ),
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
                           'Gate curfew is 8:30 PM. Transit delay? Call warden desk immediately.',
                           style: TextStyle(
                             fontSize: 11.5,
-                            color: isDark ? const Color(0xFFFCD34D) : const Color(0xFF92400E),
+                            color: isDark
+                                ? const Color(0xFFFCD34D)
+                                : const Color(0xFF92400E),
                             fontWeight: FontWeight.w500,
                           ),
                         ),
@@ -424,7 +435,9 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
         color: isDark ? const Color(0xFF1E2822) : ThemeColors.surface100,
         borderRadius: BorderRadius.circular(14),
         border: Border.all(
-          color: isDark ? Colors.white.withValues(alpha: 0.08) : ThemeColors.borderCard,
+          color: isDark
+              ? Colors.white.withValues(alpha: 0.08)
+              : ThemeColors.borderCard,
         ),
       ),
       child: Row(
@@ -444,28 +457,37 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
               children: [
                 Text(
                   title,
-                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.bold, color: ThemeColors.ink900),
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.bold,
+                    color: ThemeColors.ink900,
+                  ),
                 ),
-                Text(subtitle, style: TextStyle(fontSize: 11, color: ThemeColors.ink500)),
+                Text(
+                  subtitle,
+                  style: TextStyle(fontSize: 11, color: ThemeColors.ink500),
+                ),
               ],
             ),
           ),
           BouncingButton(
             onTap: () async {
-              final uri = Uri.parse('tel:${phone.replaceAll(' ', '')}');
+              final uri = Uri(
+                scheme: 'tel',
+                path: phone.replaceAll(RegExp(r'[^0-9+]'), ''),
+              );
               try {
-                if (await canLaunchUrl(uri)) {
-                  await launchUrl(uri);
-                } else {
-                  await Clipboard.setData(ClipboardData(text: phone));
-                  if (mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text('Phone number copied: $phone')),
-                    );
-                  }
+                if (await launchUrl(
+                  uri,
+                  mode: LaunchMode.externalApplication,
+                )) {
+                  return;
                 }
-              } catch (_) {
-                await Clipboard.setData(ClipboardData(text: phone));
+              } catch (error) {
+                reportAppError(error, source: 'student.emergency_call');
+              }
+              if (mounted) {
+                await copyWithFeedback(context, phone, 'Phone number');
               }
             },
             child: Container(
@@ -479,7 +501,14 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
                 children: [
                   Icon(Icons.call, size: 13, color: Colors.white),
                   SizedBox(width: 4),
-                  Text('Call', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12)),
+                  Text(
+                    'Call',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 12,
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -491,32 +520,23 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
 
   @override
   Widget build(BuildContext context) {
-    if (_isLoading) {
-      return _buildMinimalSkeleton();
-    }
-    if (_initialLoadFailed) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                'Unable to load Home. Please check your connection and try again.',
-                textAlign: TextAlign.center,
-                style: TextStyle(color: ThemeColors.ink700),
-              ),
-              const SizedBox(height: 12),
-              ElevatedButton(
-                onPressed: _fetchHomeData,
-                child: const Text('Retry'),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
+    return ListenableBuilder(
+      listenable: _load,
+      builder: (context, _) {
+        if (!_load.hasLoaded && _load.isLoading && !_load.isSlow) {
+          return _buildMinimalSkeleton();
+        }
+        return LoadStateView(
+          state: _load,
+          onRetry: _fetchHomeData,
+          loadingLabel: 'Loading Home…',
+          child: _buildContent(context),
+        );
+      },
+    );
+  }
 
+  Widget _buildContent(BuildContext context) {
     final now = TimeService.now();
     final hour = now.hour;
     String greeting;
@@ -529,7 +549,13 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
     }
 
     // Curfew calculation (IST wall clock on both sides — see TimeService.now)
-    final curfewTarget = TimeService.istWallClock(now.year, now.month, now.day, 20, 30);
+    final curfewTarget = TimeService.istWallClock(
+      now.year,
+      now.month,
+      now.day,
+      20,
+      30,
+    );
     final isCurfewPassed = now.isAfter(curfewTarget);
     final curfewDiff = curfewTarget.difference(now);
 
@@ -579,13 +605,16 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             // 1. Serene Greeting Header
-            Text(
-              '$greeting, $_firstName 🌿',
-              style: TextStyle(
-                fontSize: 22,
-                fontWeight: FontWeight.bold,
-                color: ThemeColors.ink900,
-                letterSpacing: -0.5,
+            MotionEntrance(
+              index: 0,
+              child: Text(
+                '$greeting, $_firstName 🌿',
+                style: TextStyle(
+                  fontSize: 22,
+                  fontWeight: FontWeight.bold,
+                  color: ThemeColors.ink900,
+                  letterSpacing: -0.5,
+                ),
               ),
             ),
             const SizedBox(height: 4),
@@ -598,79 +627,99 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
             const SizedBox(height: 16),
 
             // 2. Micro Status Badges (Wrap to prevent overflow on any screen size)
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                _buildMicroBadge(
-                  'Resident Active',
-                  ThemeColors.mint100,
-                  ThemeColors.brand700,
-                  Icons.check_circle_rounded,
-                  ThemeColors.brand700,
-                ),
-                _buildMicroBadge(
-                  curfewText,
-                  curfewBg,
-                  curfewColor,
-                  curfewIcon,
-                  curfewColor,
-                ),
-              ],
+            MotionEntrance(
+              index: 1,
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  _buildMicroBadge(
+                    'Resident Active',
+                    ThemeColors.mint100,
+                    ThemeColors.brand700,
+                    Icons.check_circle_rounded,
+                    ThemeColors.brand700,
+                  ),
+                  _buildMicroBadge(
+                    curfewText,
+                    curfewBg,
+                    curfewColor,
+                    curfewIcon,
+                    curfewColor,
+                  ),
+                ],
+              ),
             ),
             const SizedBox(height: 24),
 
             // 3. Hero Rent Card
-            _buildRentCard(),
+            MotionEntrance(index: 2, child: _buildRentCard()),
             const SizedBox(height: 20),
 
             // 4. Dining & Mess Meal Plan Card
-            _buildMessCard(),
+            MotionEntrance(index: 3, child: _buildMessCard()),
             const SizedBox(height: 24),
 
             // 5. Discreet Campus Support / Warden Helpdesk Action
-            BouncingButton(
-              onTap: () => _showWardenEmergencySheet(context),
-              child: Container(
-                width: double.infinity,
-                padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 16),
-                decoration: BoxDecoration(
-                  color: ThemeColors.surface50,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: ThemeColors.borderCard),
-                ),
-                child: Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(7),
-                      decoration: BoxDecoration(
-                        color: ThemeColors.brand700.withValues(alpha: 0.1),
-                        shape: BoxShape.circle,
+            MotionEntrance(
+              index: 4,
+              child: BouncingButton(
+                onTap: () => _showWardenEmergencySheet(context),
+                child: Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(
+                    vertical: 13,
+                    horizontal: 16,
+                  ),
+                  decoration: BoxDecoration(
+                    color: ThemeColors.surface50,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: ThemeColors.borderCard),
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(7),
+                        decoration: BoxDecoration(
+                          color: ThemeColors.brand700.withValues(alpha: 0.1),
+                          shape: BoxShape.circle,
+                        ),
+                        child: Icon(
+                          Icons.shield_outlined,
+                          color: ThemeColors.brand700,
+                          size: 17,
+                        ),
                       ),
-                      child: Icon(Icons.shield_outlined, color: ThemeColors.brand700, size: 17),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            "Campus Support Desk",
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                              color: ThemeColors.ink900,
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              "Campus Support Desk",
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                color: ThemeColors.ink900,
+                              ),
                             ),
-                          ),
-                          Text(
-                            "Warden & Security Gate assistance",
-                            style: TextStyle(fontSize: 11, color: ThemeColors.ink500),
-                          ),
-                        ],
+                            Text(
+                              "Warden & Security Gate assistance",
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: ThemeColors.ink500,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
-                    Icon(Icons.chevron_right_rounded, size: 18, color: ThemeColors.ink500),
-                  ],
+                      Icon(
+                        Icons.chevron_right_rounded,
+                        size: 18,
+                        color: ThemeColors.ink500,
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -729,13 +778,18 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
           colors: isDark
               ? [const Color(0xFF19221E), const Color(0xFF19221E)]
               : (isPaid
-                  ? [const Color(0xFF2C5E53), const Color(0xFF3A786B)]
-                  : [const Color(0xFF3A655B).withValues(alpha: 0.95), const Color(0xFF4C786D).withValues(alpha: 0.95)]),
+                    ? [const Color(0xFF2C5E53), const Color(0xFF3A786B)]
+                    : [
+                        const Color(0xFF3A655B).withValues(alpha: 0.95),
+                        const Color(0xFF4C786D).withValues(alpha: 0.95),
+                      ]),
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
         ),
         border: Border.all(
-          color: isDark ? const Color(0xFF283630) : Colors.white.withValues(alpha: 0.25),
+          color: isDark
+              ? const Color(0xFF283630)
+              : Colors.white.withValues(alpha: 0.25),
           width: 1.0,
         ),
         boxShadow: [
@@ -745,7 +799,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
                 : const Color(0xFF3A655B).withValues(alpha: 0.25),
             blurRadius: 16,
             offset: const Offset(0, 6),
-          )
+          ),
         ],
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -759,7 +813,9 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
                     Text(
                       "SABARI'S NEST DUES",
                       style: TextStyle(
-                        color: ThemeColors.isDark ? ThemeColors.brand700 : ThemeColors.mint500,
+                        color: ThemeColors.isDark
+                            ? ThemeColors.brand700
+                            : ThemeColors.mint500,
                         fontSize: 11,
                         fontWeight: FontWeight.bold,
                         letterSpacing: 1,
@@ -778,7 +834,10 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
                 ),
                 if (!isPaid)
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
                     decoration: BoxDecoration(
                       color: ThemeColors.pink100,
                       borderRadius: BorderRadius.circular(12),
@@ -794,14 +853,21 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
                   )
                 else
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
                     decoration: BoxDecoration(
                       color: Colors.white.withValues(alpha: 0.18),
                       borderRadius: BorderRadius.circular(12),
                     ),
                     child: const Text(
                       'PAID',
-                      style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 11),
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 11,
+                      ),
                     ),
                   ),
               ],
@@ -821,7 +887,10 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
                 ),
                 const Padding(
                   padding: EdgeInsets.only(bottom: 5.0, left: 4.0),
-                  child: Text('/ month', style: TextStyle(color: Colors.white70, fontSize: 14)),
+                  child: Text(
+                    '/ month',
+                    style: TextStyle(color: Colors.white70, fontSize: 14),
+                  ),
                 ),
               ],
             ),
@@ -839,14 +908,18 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
                   children: [
                     Icon(
                       Icons.bolt_rounded,
-                      color: isDark ? const Color(0xFF121A18) : ThemeColors.statusWarning,
+                      color: isDark
+                          ? const Color(0xFF121A18)
+                          : ThemeColors.statusWarning,
                       size: 20,
                     ),
                     const SizedBox(width: 8),
                     Text(
                       'Pay via UPI / GPay',
                       style: TextStyle(
-                        color: isDark ? const Color(0xFF121A18) : const Color(0xFF3A655B),
+                        color: isDark
+                            ? const Color(0xFF121A18)
+                            : const Color(0xFF3A655B),
                         fontWeight: FontWeight.bold,
                         fontSize: 14.5,
                       ),
@@ -869,7 +942,11 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
                     SizedBox(width: 8),
                     Text(
                       'Payment Complete • View Ledger',
-                      style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13.5),
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 13.5,
+                      ),
                     ),
                   ],
                 ),
@@ -901,8 +978,8 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
       onTap: () {
         Navigator.push(
           context,
-          MaterialPageRoute(builder: (context) => const MessMealPlanScreen()),
-        ).then((_) => _fetchMessData());
+          MotionPageRoute(builder: (context) => const MessMealPlanScreen()),
+        ).then((_) => _fetchHomeData());
       },
       child: FrostedGlassCard(
         borderRadius: 20,
@@ -918,7 +995,11 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
                     color: ThemeColors.mint100,
                     borderRadius: BorderRadius.circular(12),
                   ),
-                  child: Icon(Icons.restaurant_menu, color: ThemeColors.brand700, size: 22),
+                  child: Icon(
+                    Icons.restaurant_menu,
+                    color: ThemeColors.brand700,
+                    size: 22,
+                  ),
                 ),
                 const SizedBox(width: 14),
                 Expanded(
@@ -936,7 +1017,10 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
                       const SizedBox(height: 2),
                       Text(
                         "Next meal: $currentMeal • Tap to edit meals",
-                        style: TextStyle(fontSize: 12, color: ThemeColors.ink500),
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: ThemeColors.ink500,
+                        ),
                       ),
                     ],
                   ),
@@ -991,9 +1075,13 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 Icon(
-                  isAttending ? Icons.check_circle_rounded : Icons.cancel_outlined,
+                  isAttending
+                      ? Icons.check_circle_rounded
+                      : Icons.cancel_outlined,
                   size: 11,
-                  color: isAttending ? ThemeColors.brand700 : ThemeColors.ink500,
+                  color: isAttending
+                      ? ThemeColors.brand700
+                      : ThemeColors.ink500,
                 ),
                 const SizedBox(width: 3),
                 Text(
@@ -1001,7 +1089,9 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
                   style: TextStyle(
                     fontSize: 9.5,
                     fontWeight: FontWeight.bold,
-                    color: isAttending ? ThemeColors.brand700 : ThemeColors.ink500,
+                    color: isAttending
+                        ? ThemeColors.brand700
+                        : ThemeColors.ink500,
                   ),
                 ),
               ],
@@ -1014,7 +1104,9 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
 
   Widget _buildMinimalSkeleton() {
     final isDark = ThemeColors.isDark;
-    final skeletonColor = isDark ? Colors.white.withValues(alpha: 0.06) : Colors.black.withValues(alpha: 0.06);
+    final skeletonColor = isDark
+        ? Colors.white.withValues(alpha: 0.06)
+        : Colors.black.withValues(alpha: 0.06);
 
     return SingleChildScrollView(
       physics: const NeverScrollableScrollPhysics(),
@@ -1022,28 +1114,62 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Container(height: 24, width: 160, decoration: BoxDecoration(color: skeletonColor, borderRadius: BorderRadius.circular(6))),
+          Container(
+            height: 24,
+            width: 160,
+            decoration: BoxDecoration(
+              color: skeletonColor,
+              borderRadius: BorderRadius.circular(6),
+            ),
+          ),
           const SizedBox(height: 8),
-          Container(height: 14, width: 120, decoration: BoxDecoration(color: skeletonColor, borderRadius: BorderRadius.circular(6))),
+          Container(
+            height: 14,
+            width: 120,
+            decoration: BoxDecoration(
+              color: skeletonColor,
+              borderRadius: BorderRadius.circular(6),
+            ),
+          ),
           const SizedBox(height: 18),
           Row(
             children: [
-              Container(height: 28, width: 110, decoration: BoxDecoration(color: skeletonColor, borderRadius: BorderRadius.circular(20))),
+              Container(
+                height: 28,
+                width: 110,
+                decoration: BoxDecoration(
+                  color: skeletonColor,
+                  borderRadius: BorderRadius.circular(20),
+                ),
+              ),
               const SizedBox(width: 8),
-              Container(height: 28, width: 140, decoration: BoxDecoration(color: skeletonColor, borderRadius: BorderRadius.circular(20))),
+              Container(
+                height: 28,
+                width: 140,
+                decoration: BoxDecoration(
+                  color: skeletonColor,
+                  borderRadius: BorderRadius.circular(20),
+                ),
+              ),
             ],
           ),
           const SizedBox(height: 24),
           Container(
             height: 160,
             width: double.infinity,
-            decoration: BoxDecoration(color: skeletonColor, borderRadius: BorderRadius.circular(20)),
+            decoration: BoxDecoration(
+              color: skeletonColor,
+              borderRadius: BorderRadius.circular(20),
+            ),
           ),
           const SizedBox(height: 20),
           Container(
             height: 90,
             width: double.infinity,
-            decoration: BoxDecoration(color: skeletonColor, borderRadius: BorderRadius.circular(20)),
+            decoration: BoxDecoration(
+              color: skeletonColor,
+              borderRadius: BorderRadius.circular(20),
+            ),
           ),
         ],
       ),

@@ -1,12 +1,20 @@
 import 'dart:math' as math;
 import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+
+import '../core/motion.dart';
 import '../main.dart';
 import '../shared/bouncing_button.dart';
 import '../shared/refresh_coordinator.dart';
 import '../shared/admin_actions_bus.dart';
+import '../shared/external_uri.dart';
+import '../shared/app_error_handler.dart';
+import '../shared/app_failure.dart';
+import '../shared/app_state_widgets.dart';
+import '../shared/load_state.dart';
 
 class StudentRoomScreen extends StatefulWidget {
   const StudentRoomScreen({super.key});
@@ -18,7 +26,7 @@ class StudentRoomScreen extends StatefulWidget {
 class _StudentRoomScreenState extends State<StudentRoomScreen> {
   final _supabase = Supabase.instance.client;
 
-  bool _isLoading = true;
+  final _load = LoadStateController();
   late final _refresh = RefreshCoordinator(_loadRoomData);
   String? _roomNo;
   String? _myBedNo;
@@ -47,12 +55,15 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
     super.initState();
     _fetchRoomData();
     _setupProfileRealtime();
-    _adminSub = AdminActionsBus.instance.on('room_updated').listen((_) => _refresh.schedule());
+    _adminSub = AdminActionsBus.instance
+        .on('room_updated')
+        .listen((_) => _refresh.schedule());
   }
 
   @override
   void dispose() {
     _refresh.dispose();
+    _load.dispose();
     _adminSub?.cancel();
     if (_profileChannel != null) {
       _supabase.removeChannel(_profileChannel!);
@@ -116,9 +127,10 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
 
   Future<void> _loadRoomData() async {
     if (!mounted) return;
+    _load.begin();
     final user = _supabase.auth.currentUser;
     if (user == null) {
-      if (mounted) setState(() => _isLoading = false);
+      _load.fail(const AppSessionExpiredException());
       return;
     }
 
@@ -126,14 +138,24 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
       // 1. Fetch current user's profile with institution and room assignment
       final myProfileRes = await _supabase
           .from('profiles')
-          .select('id, name, phone, institution, room_no, bed_no, avatar_url, role')
+          .select(
+            'id, name, phone, institution, room_no, bed_no, avatar_url, role',
+          )
           .eq('id', user.id)
-          .maybeSingle();
+          .maybeSingle()
+          .timeout(const Duration(seconds: 15));
 
       if (!mounted) return;
+      if (_supabase.auth.currentUser?.id != user.id) {
+        _load.fail(const AppSessionExpiredException());
+        return;
+      }
+      if (myProfileRes == null) {
+        throw StateError('Resident profile unavailable.');
+      }
 
-      final newRoomNo = myProfileRes?['room_no']?.toString();
-      final newBedNo = myProfileRes?['bed_no']?.toString();
+      final newRoomNo = myProfileRes['room_no']?.toString().trim();
+      final newBedNo = myProfileRes['bed_no']?.toString().trim();
 
       if (newRoomNo == null || newRoomNo.isEmpty) {
         setState(() {
@@ -142,43 +164,55 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
           _allOccupants = [];
           _dbBeds = [];
           _dbFloorNumber = null;
-          _isLoading = false;
         });
+        _load.succeed(empty: true);
         _cleanupRoomChannels();
         return;
       }
 
       final bool roomChanged = _roomNo != newRoomNo;
-      _roomNo = newRoomNo;
-      _myBedNo = newBedNo;
 
       // 2. Concurrently fetch occupants and room/beds definitions
-      final occupantsFuture = _fetchRoommates(_roomNo!);
-      final roomAndBedsFuture = _fetchRoomAndBedsSafe(_roomNo!);
+      final occupantsFuture = _fetchRoommates(newRoomNo);
+      final roomAndBedsFuture = _fetchRoomAndBedsSafe(newRoomNo);
 
       final results = await Future.wait<dynamic>([
         occupantsFuture,
         roomAndBedsFuture,
-      ]);
+      ]).timeout(const Duration(seconds: 15));
 
       if (!mounted) return;
+      if (_supabase.auth.currentUser?.id != user.id) {
+        _load.fail(const AppSessionExpiredException());
+        return;
+      }
 
       final occupantsRes = List<Map<String, dynamic>>.from(results[0] as List);
       final roomAndBeds = results[1] as Map<String, dynamic>;
 
       setState(() {
-        _allOccupants = occupantsRes;
+        _roomNo = newRoomNo;
+        _myBedNo = newBedNo;
+        _allOccupants = occupantsRes
+            .map(
+              (row) => {
+                ...row,
+                'avatar_url': parseHttpsUri(row['avatar_url'])?.toString(),
+              },
+            )
+            .toList(growable: false);
         _dbFloorNumber = roomAndBeds['floor_number'] as int?;
         _dbBeds = roomAndBeds['beds'] as List<Map<String, dynamic>>;
-        _isLoading = false;
       });
+      _load.succeed();
 
       if (roomChanged || _roomOccupantsChannel == null) {
-        _setupRoomSpecificRealtime(_roomNo!);
+        _setupRoomSpecificRealtime(newRoomNo);
       }
     } catch (e) {
-      debugPrint('Error fetching room data: $e');
-      if (mounted) setState(() => _isLoading = false);
+      if (mounted) {
+        _load.fail(e);
+      }
     }
   }
 
@@ -189,9 +223,11 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
     } on PostgrestException catch (error) {
       // Compatibility while the accompanying migration awaits deployment.
       if (error.code != 'PGRST202' && error.code != '42883') rethrow;
-      return await _supabase.from('profiles')
+      return await _supabase
+          .from('profiles')
           .select('id, name, phone, institution, room_no, bed_no, avatar_url')
-          .eq('room_no', roomNo).order('bed_no');
+          .eq('room_no', roomNo)
+          .order('bed_no');
     }
   }
 
@@ -229,7 +265,11 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
       }
       return {'floor_number': floorNumber, 'beds': beds};
     } catch (e) {
-      debugPrint('Note: rooms/beds table query skipped or failed: $e');
+      reportAppError(e, source: 'student.room_definitions');
+      if (e is! PostgrestException ||
+          !const {'42P01', '42703', 'PGRST204', 'PGRST205'}.contains(e.code)) {
+        rethrow;
+      }
       return {'floor_number': null, 'beds': <Map<String, dynamic>>[]};
     }
   }
@@ -239,7 +279,9 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
     final str = bedNo.toString().trim();
     if (str.isEmpty) return '?';
     final upper = str.toUpperCase();
-    if (upper.length == 1 && upper.codeUnitAt(0) >= 65 && upper.codeUnitAt(0) <= 90) {
+    if (upper.length == 1 &&
+        upper.codeUnitAt(0) >= 65 &&
+        upper.codeUnitAt(0) <= 90) {
       return (upper.codeUnitAt(0) - 64).toString();
     }
     final clean = str.replaceAll(RegExp(r'[^0-9]'), '');
@@ -293,34 +335,36 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: ThemeColors.surface,
-      body: _isLoading
-          ? Center(
-              child: CircularProgressIndicator(color: ThemeColors.brand700),
-            )
-          : _roomNo == null
-              ? _buildNotAssigned()
-              : RefreshIndicator(
-                  onRefresh: _fetchRoomData,
-                  color: ThemeColors.brand700,
-                  backgroundColor: ThemeColors.surface0,
-                  child: SingleChildScrollView(
-                    physics: const AlwaysScrollableScrollPhysics(
-                      parent: BouncingScrollPhysics(),
-                    ),
-                    padding: const EdgeInsets.fromLTRB(16, 14, 16, 100),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        // 1. Hero Room Showcase
-                        _buildHeroRoomCard(),
-                        const SizedBox(height: 20),
+      body: LoadStateView(
+        state: _load,
+        onRetry: _fetchRoomData,
+        loadingLabel: 'Loading your room…',
+        empty: _buildNotAssigned(),
+        child: _roomNo == null
+            ? _buildNotAssigned()
+            : RefreshIndicator(
+                onRefresh: _fetchRoomData,
+                color: ThemeColors.brand700,
+                backgroundColor: ThemeColors.surface0,
+                child: SingleChildScrollView(
+                  physics: const AlwaysScrollableScrollPhysics(
+                    parent: BouncingScrollPhysics(),
+                  ),
+                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 100),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      // 1. Hero Room Showcase
+                      MotionEntrance(index: 0, child: _buildHeroRoomCard()),
+                      const SizedBox(height: 20),
 
-                        // 2. Interactive Bed Layout Matrix
-                        _buildBedLayoutSection(),
-                      ],
-                    ),
+                      // 2. Interactive Bed Layout Matrix
+                      MotionEntrance(index: 1, child: _buildBedLayoutSection()),
+                    ],
                   ),
                 ),
+              ),
+      ),
     );
   }
 
@@ -441,18 +485,20 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
                     if (_myBedNo != null && _myBedNo!.isNotEmpty)
                       Container(
                         padding: const EdgeInsets.symmetric(
-                            horizontal: 10, vertical: 5),
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
                         decoration: BoxDecoration(
-                          color: (isDark
-                                  ? const Color(0xFF81C784)
-                                  : Colors.white)
-                              .withValues(alpha: 0.18),
+                          color:
+                              (isDark ? const Color(0xFF81C784) : Colors.white)
+                                  .withValues(alpha: 0.18),
                           borderRadius: BorderRadius.circular(20),
                           border: Border.all(
-                            color: (isDark
-                                    ? const Color(0xFF81C784)
-                                    : Colors.white)
-                                .withValues(alpha: 0.4),
+                            color:
+                                (isDark
+                                        ? const Color(0xFF81C784)
+                                        : Colors.white)
+                                    .withValues(alpha: 0.4),
                             width: 1,
                           ),
                         ),
@@ -529,8 +575,8 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
                             fontWeight: FontWeight.w600,
                             color: vacantCount == 0
                                 ? (isDark
-                                    ? const Color(0xFF81C784)
-                                    : const Color(0xFFA5D6A7))
+                                      ? const Color(0xFF81C784)
+                                      : const Color(0xFFA5D6A7))
                                 : const Color(0xFFFFD54F),
                           ),
                         ),
@@ -552,16 +598,17 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
                               borderRadius: BorderRadius.circular(3),
                               color: isFilled
                                   ? (isDark
-                                      ? const Color(0xFF81C784)
-                                      : const Color(0xFF80E27E))
+                                        ? const Color(0xFF81C784)
+                                        : const Color(0xFF80E27E))
                                   : Colors.white.withValues(alpha: 0.18),
                               boxShadow: isFilled
                                   ? [
                                       BoxShadow(
-                                        color: (isDark
-                                                ? const Color(0xFF81C784)
-                                                : const Color(0xFF80E27E))
-                                            .withValues(alpha: 0.4),
+                                        color:
+                                            (isDark
+                                                    ? const Color(0xFF81C784)
+                                                    : const Color(0xFF80E27E))
+                                                .withValues(alpha: 0.4),
                                         blurRadius: 4,
                                         offset: const Offset(0, 1),
                                       ),
@@ -610,7 +657,9 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
         }
         // Support legacy letter matching (e.g. 'A' -> '1', 'B' -> '2')
         final upper = b.toUpperCase();
-        if (upper.length == 1 && upper.codeUnitAt(0) >= 65 && upper.codeUnitAt(0) <= 90) {
+        if (upper.length == 1 &&
+            upper.codeUnitAt(0) >= 65 &&
+            upper.codeUnitAt(0) <= 90) {
           final mappedNum = (upper.codeUnitAt(0) - 64).toString();
           occupantByBed.putIfAbsent(mappedNum, () => o);
         }
@@ -635,14 +684,15 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
         Builder(
           builder: (context) {
             // Sort beds in natural ascending order
-            final sortedDbBeds = List<Map<String, dynamic>>.from(_dbBeds)..sort((a, b) {
-              final aStr = _formatBedNo(a['bed_identifier']);
-              final bStr = _formatBedNo(b['bed_identifier']);
-              final aNum = int.tryParse(aStr) ?? 999;
-              final bNum = int.tryParse(bStr) ?? 999;
-              if (aNum != bNum) return aNum.compareTo(bNum);
-              return aStr.compareTo(bStr);
-            });
+            final sortedDbBeds = List<Map<String, dynamic>>.from(_dbBeds)
+              ..sort((a, b) {
+                final aStr = _formatBedNo(a['bed_identifier']);
+                final bStr = _formatBedNo(b['bed_identifier']);
+                final aNum = int.tryParse(aStr) ?? 999;
+                final bNum = int.tryParse(bStr) ?? 999;
+                if (aNum != bNum) return aNum.compareTo(bNum);
+                return aStr.compareTo(bStr);
+              });
 
             return GridView.builder(
               shrinkWrap: true,
@@ -660,10 +710,13 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
 
                 if (sortedDbBeds.isNotEmpty && index < sortedDbBeds.length) {
                   final dbBed = sortedDbBeds[index];
-                  final raw = dbBed['bed_identifier']?.toString() ?? (index + 1).toString();
+                  final raw =
+                      dbBed['bed_identifier']?.toString() ??
+                      (index + 1).toString();
                   bedIdentifier = _formatBedNo(raw);
                   final residentId = dbBed['resident_id']?.toString();
-                  if (residentId != null && occupantById.containsKey(residentId)) {
+                  if (residentId != null &&
+                      occupantById.containsKey(residentId)) {
                     occupant = occupantById[residentId];
                   }
                 } else {
@@ -675,14 +728,19 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
                   occupant = unassignedBedOccupants.removeAt(0);
                 }
 
-                final isMe = occupant != null && occupant['id'] == currentUserId;
+                final isMe =
+                    occupant != null && occupant['id'] == currentUserId;
                 final isOccupied = occupant != null;
 
-                return _buildBedSlotCard(
-                  bedNumber: bedIdentifier,
-                  isOccupied: isOccupied,
-                  isMe: isMe,
-                  occupant: occupant,
+                return MotionEntrance(
+                  key: ValueKey('bed-$bedIdentifier'),
+                  index: index,
+                  child: _buildBedSlotCard(
+                    bedNumber: bedIdentifier,
+                    isOccupied: isOccupied,
+                    isMe: isMe,
+                    occupant: occupant,
+                  ),
                 );
               },
             );
@@ -709,9 +767,7 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
         child: Container(
           padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(
-            color: isDark
-                ? const Color(0xFF1B2A22)
-                : const Color(0xFFE8F5E9),
+            color: isDark ? const Color(0xFF1B2A22) : const Color(0xFFE8F5E9),
             borderRadius: BorderRadius.circular(16),
             border: Border.all(
               color: isDark ? const Color(0xFF81C784) : ThemeColors.brand700,
@@ -756,8 +812,10 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
                     ],
                   ),
                   Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 2,
+                    ),
                     decoration: BoxDecoration(
                       color: isDark
                           ? const Color(0xFF81C784)
@@ -782,8 +840,14 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
                     radius: 14,
                     backgroundColor: ThemeColors.brand700,
                     backgroundImage: occupant?['avatar_url'] != null
-                        ? NetworkImage(occupant!['avatar_url'])
+                        ? ResizeImage(
+                            NetworkImage(occupant!['avatar_url']),
+                            width: 256,
+                          )
                         : null,
+                    onBackgroundImageError: occupant?['avatar_url'] == null
+                        ? null
+                        : (_, _) {},
                     child: occupant?['avatar_url'] == null
                         ? Text(
                             (occupant?['name']?.toString() ?? 'U')
@@ -846,10 +910,7 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
           decoration: BoxDecoration(
             color: ThemeColors.cardColor,
             borderRadius: BorderRadius.circular(16),
-            border: Border.all(
-              color: ThemeColors.borderCard,
-              width: 1,
-            ),
+            border: Border.all(color: ThemeColors.borderCard, width: 1),
             boxShadow: [
               BoxShadow(
                 color: Colors.black.withValues(alpha: isDark ? 0.25 : 0.04),
@@ -899,8 +960,14 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
                     radius: 13,
                     backgroundColor: ThemeColors.mint100,
                     backgroundImage: occupant?['avatar_url'] != null
-                        ? NetworkImage(occupant!['avatar_url'])
+                        ? ResizeImage(
+                            NetworkImage(occupant!['avatar_url']),
+                            width: 256,
+                          )
                         : null,
+                    onBackgroundImageError: occupant?['avatar_url'] == null
+                        ? null
+                        : (_, _) {},
                     child: occupant?['avatar_url'] == null
                         ? Text(
                             (occupant?['name']?.toString() ?? 'R')
@@ -1028,7 +1095,7 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
     final institution = r['institution']?.toString();
     final isDark = ThemeColors.isDark;
 
-    showModalBottomSheet(
+    showMotionBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
       builder: (ctx) => Container(
@@ -1056,8 +1123,11 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
               radius: 30,
               backgroundColor: ThemeColors.mint100,
               backgroundImage: r['avatar_url'] != null
-                  ? NetworkImage(r['avatar_url'])
+                  ? ResizeImage(NetworkImage(r['avatar_url']), width: 256)
                   : null,
+              onBackgroundImageError: r['avatar_url'] == null
+                  ? null
+                  : (_, _) {},
               child: r['avatar_url'] == null
                   ? Text(
                       name.substring(0, 1).toUpperCase(),
@@ -1092,7 +1162,11 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(Icons.school_rounded, size: 14, color: ThemeColors.brand700),
+                  Icon(
+                    Icons.school_rounded,
+                    size: 14,
+                    color: ThemeColors.brand700,
+                  ),
                   const SizedBox(width: 5),
                   Text(
                     institution,
@@ -1111,7 +1185,9 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
               Container(
                 padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
-                  color: isDark ? const Color(0xFF19221E) : ThemeColors.surface100,
+                  color: isDark
+                      ? const Color(0xFF19221E)
+                      : ThemeColors.surface100,
                   borderRadius: BorderRadius.circular(14),
                 ),
                 child: Row(
@@ -1119,8 +1195,11 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
                   children: [
                     Row(
                       children: [
-                        Icon(Icons.phone_rounded,
-                            size: 18, color: ThemeColors.brand700),
+                        Icon(
+                          Icons.phone_rounded,
+                          size: 18,
+                          color: ThemeColors.brand700,
+                        ),
                         const SizedBox(width: 10),
                         Text(
                           phone,
@@ -1140,7 +1219,9 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
                       },
                       child: Container(
                         padding: const EdgeInsets.symmetric(
-                            horizontal: 10, vertical: 5),
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
                         decoration: BoxDecoration(
                           color: ThemeColors.brand700,
                           borderRadius: BorderRadius.circular(8),
@@ -1162,7 +1243,9 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
               Container(
                 padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
-                  color: isDark ? const Color(0xFF19221E) : ThemeColors.surface100,
+                  color: isDark
+                      ? const Color(0xFF19221E)
+                      : ThemeColors.surface100,
                   borderRadius: BorderRadius.circular(14),
                 ),
                 child: Text(
@@ -1182,7 +1265,7 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
     final institution = occupant?['institution']?.toString();
     final isDark = ThemeColors.isDark;
 
-    showModalBottomSheet(
+    showMotionBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
       builder: (ctx) => Container(
@@ -1206,17 +1289,27 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
             const SizedBox(height: 20),
             CircleAvatar(
               radius: 32,
-              backgroundColor: isDark ? const Color(0xFF1B2A22) : ThemeColors.mint100,
+              backgroundColor: isDark
+                  ? const Color(0xFF1B2A22)
+                  : ThemeColors.mint100,
               backgroundImage: occupant?['avatar_url'] != null
-                  ? NetworkImage(occupant!['avatar_url'])
+                  ? ResizeImage(
+                      NetworkImage(occupant!['avatar_url']),
+                      width: 256,
+                    )
                   : null,
+              onBackgroundImageError: occupant?['avatar_url'] == null
+                  ? null
+                  : (_, _) {},
               child: occupant?['avatar_url'] == null
                   ? Text(
                       name.substring(0, 1).toUpperCase(),
                       style: TextStyle(
                         fontSize: 22,
                         fontWeight: FontWeight.bold,
-                        color: isDark ? const Color(0xFF81C784) : ThemeColors.brand700,
+                        color: isDark
+                            ? const Color(0xFF81C784)
+                            : ThemeColors.brand700,
                       ),
                     )
                   : null,
@@ -1244,7 +1337,11 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(Icons.school_rounded, size: 14, color: ThemeColors.brand700),
+                  Icon(
+                    Icons.school_rounded,
+                    size: 14,
+                    color: ThemeColors.brand700,
+                  ),
                   const SizedBox(width: 5),
                   Text(
                     institution,
@@ -1257,7 +1354,9 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
             Container(
               padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(
-                color: isDark ? const Color(0xFF19221E) : ThemeColors.surface100,
+                color: isDark
+                    ? const Color(0xFF19221E)
+                    : ThemeColors.surface100,
                 borderRadius: BorderRadius.circular(14),
                 border: Border.all(
                   color: isDark
@@ -1267,7 +1366,11 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
               ),
               child: Row(
                 children: [
-                  Icon(Icons.vpn_key_rounded, size: 20, color: ThemeColors.brand700),
+                  Icon(
+                    Icons.vpn_key_rounded,
+                    size: 20,
+                    color: ThemeColors.brand700,
+                  ),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Column(
@@ -1283,13 +1386,19 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
                         ),
                         Text(
                           'Floor: $_floorName • Room $_roomNo',
-                          style: TextStyle(fontSize: 11.5, color: ThemeColors.ink500),
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: ThemeColors.ink500,
+                          ),
                         ),
                       ],
                     ),
                   ),
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
                     decoration: BoxDecoration(
                       color: const Color(0xFF10B981).withValues(alpha: 0.15),
                       borderRadius: BorderRadius.circular(6),
@@ -1311,8 +1420,6 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
       ),
     );
   }
-
-
 
   // ==========================================
   // UNASSIGNED STATE
@@ -1364,12 +1471,13 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
             const SizedBox(height: 24),
             BouncingButton(
               onTap: () {
-                setState(() => _isLoading = true);
-                _refresh.schedule();
+                _fetchRoomData();
               },
               child: Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 20, vertical: 11),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 20,
+                  vertical: 11,
+                ),
                 decoration: BoxDecoration(
                   color: ThemeColors.brand700,
                   borderRadius: BorderRadius.circular(12),

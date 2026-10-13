@@ -1,10 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
-class BouncingButton extends StatefulWidget {
-  final Widget child;
-  final VoidCallback? onTap;
-  final double scaleFactor;
+import '../core/motion.dart';
 
+/// Preserves the existing gesture, keyboard and semantic contract while sharing
+/// a continuous spring response with other interactive surfaces.
+class BouncingButton extends StatelessWidget {
   const BouncingButton({
     super.key,
     required this.child,
@@ -12,67 +13,46 @@ class BouncingButton extends StatefulWidget {
     this.scaleFactor = 0.95,
   });
 
-  @override
-  State<BouncingButton> createState() => _BouncingButtonState();
-}
-
-class _BouncingButtonState extends State<BouncingButton> with SingleTickerProviderStateMixin {
-  late AnimationController _controller;
-  late Animation<double> _animation;
+  final Widget child;
+  final VoidCallback? onTap;
+  final double scaleFactor;
 
   @override
-  void initState() {
-    super.initState();
-    _controller = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 150),
-      reverseDuration: const Duration(milliseconds: 150),
-    );
-    _animation = Tween<double>(begin: 1.0, end: widget.scaleFactor).animate(
-      CurvedAnimation(parent: _controller, curve: Curves.easeInOut),
-    );
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  void _onTapDown(TapDownDetails details) {
-    if (widget.onTap != null) {
-      _controller.forward();
-    }
-  }
-
-  void _onTapUp(TapUpDetails details) {
-    if (widget.onTap != null) {
-      _controller.reverse();
-      widget.onTap!();
-    }
-  }
-
-  void _onTapCancel() {
-    if (widget.onTap != null) {
-      _controller.reverse();
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTapDown: _onTapDown,
-      onTapUp: _onTapUp,
-      onTapCancel: _onTapCancel,
-      child: AnimatedBuilder(
-        animation: _animation,
-        builder: (context, child) => Transform.scale(
-          scale: _animation.value,
-          child: child,
+  Widget build(BuildContext context) => MergeSemantics(
+    child: Semantics(
+      button: true,
+      enabled: onTap != null,
+      onTap: onTap,
+      child: FocusableActionDetector(
+        enabled: onTap != null,
+        mouseCursor: onTap == null
+            ? SystemMouseCursors.basic
+            : SystemMouseCursors.click,
+        shortcuts: const {
+          SingleActivator(LogicalKeyboardKey.enter): ActivateIntent(),
+          SingleActivator(LogicalKeyboardKey.space): ActivateIntent(),
+        },
+        actions: {
+          ActivateIntent: CallbackAction<ActivateIntent>(
+            onInvoke: (_) {
+              onTap?.call();
+              return null;
+            },
+          ),
+        },
+        child: MotionPress(
+          enabled: onTap != null,
+          scaleFactor: scaleFactor,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            excludeFromSemantics: true,
+            onTapDown: onTap == null ? null : (_) {},
+            onTapUp: onTap == null ? null : (_) => onTap!(),
+            onTapCancel: onTap == null ? null : () {},
+            child: child,
+          ),
         ),
-        child: widget.child,
       ),
-    );
-  }
+    ),
+  );
 }

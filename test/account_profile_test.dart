@@ -155,17 +155,4 @@ void main() {
       throwsA(isA<PostgrestException>()),
     );
   });
-
-  test('role-only callers retain their narrow query and validation', () async {
-    final requests = <http.Request>[];
-    final client = clientFor(
-      MockClient((request) async {
-        requests.add(request);
-        return response({'role': ' WARDEN '}, request);
-      }),
-    );
-
-    expect(await loadAccountRole(client, userId), 'warden');
-    expect(requests.single.url.queryParameters['select'], 'role');
-  });
 }

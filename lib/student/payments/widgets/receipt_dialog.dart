@@ -1,10 +1,15 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+
+import '../../../core/motion.dart';
+
 import 'package:flutter/services.dart';
 
 import '../payment_config.dart';
 import '../payments_models.dart';
 import '../receipt_pdf_service.dart';
 import 'payments_theme.dart';
+import '../../../shared/app_state_widgets.dart';
 
 /// Itemised receipt / invoice dialog with real PDF export.
 class ReceiptDialog extends StatefulWidget {
@@ -19,7 +24,7 @@ class ReceiptDialog extends StatefulWidget {
     required ResidentProfile profile,
   }) {
     final palette = PaymentsTheme.of(context);
-    return showDialog<void>(
+    return showMotionDialog<void>(
       context: context,
       builder: (_) => PaymentsTheme(
         palette: palette,
@@ -42,8 +47,16 @@ class _ReceiptDialogState extends State<ReceiptDialog> {
     try {
       await ReceiptPdfService.share(widget.invoice, widget.profile);
     } catch (e) {
-      debugPrint('[payments] PDF export failed: $e');
-      if (mounted) showPaymentSnack(context, "Couldn't generate the PDF. Please try again.");
+      if (kDebugMode) {
+        debugPrint('[payments] PDF export failed (${e.runtimeType}).');
+      }
+      if (mounted) {
+        showAppFailure(
+          context,
+          e,
+          fallback: "Couldn't generate the PDF. Please try again.",
+        );
+      }
     } finally {
       if (mounted) setState(() => _exporting = false);
     }
@@ -70,9 +83,12 @@ class _ReceiptDialogState extends State<ReceiptDialog> {
               children: [
                 Image.asset(
                   'assets/images/logo.png',
+                  frameBuilder: MotionImage.frameBuilder,
+                  semanticLabel: HostelPaymentConfig.hostelName,
                   width: 28,
                   height: 28,
-                  cacheWidth: (28 * MediaQuery.devicePixelRatioOf(context)).round(),
+                  cacheWidth: (28 * MediaQuery.devicePixelRatioOf(context))
+                      .round(),
                   errorBuilder: (_, _, _) =>
                       Icon(Icons.apartment_rounded, color: p.brand),
                 ),
@@ -87,14 +103,18 @@ class _ReceiptDialogState extends State<ReceiptDialog> {
                     ),
                   ),
                 ),
-                StatusPill(label: paid ? 'PAID' : 'DUE', color: tone, fontSize: 10),
+                StatusPill(
+                  label: paid ? 'PAID' : 'DUE',
+                  color: tone,
+                  fontSize: 10,
+                ),
                 const SizedBox(width: 6),
-                IconButton(
-                  visualDensity: VisualDensity.compact,
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(),
-                  icon: Icon(Icons.close_rounded, size: 20, color: p.ink500),
-                  onPressed: () => Navigator.of(context).pop(),
+                MotionPress(
+                  child: IconButton(
+                    tooltip: 'Close receipt',
+                    icon: Icon(Icons.close_rounded, size: 20, color: p.ink500),
+                    onPressed: () => Navigator.of(context).pop(),
+                  ),
                 ),
               ],
             ),
@@ -120,9 +140,15 @@ class _ReceiptDialogState extends State<ReceiptDialog> {
               _DetailRow('Due Date', PaymentDates.full.format(inv.dueDate!)),
             if (inv.hasBreakdown) ...[
               if (inv.roomRent != null)
-                _DetailRow('Room Rent & Maintenance', Money.format(inv.roomRent!)),
+                _DetailRow(
+                  'Room Rent & Maintenance',
+                  Money.format(inv.roomRent!),
+                ),
               if (inv.messCharges != null)
-                _DetailRow('Mess & Nutrition Dues', Money.format(inv.messCharges!)),
+                _DetailRow(
+                  'Mess & Nutrition Dues',
+                  Money.format(inv.messCharges!),
+                ),
             ] else
               _DetailRow('Rent, room & mess', Money.format(inv.amountDue)),
             if (!paid && inv.settled > 0)
@@ -153,33 +179,44 @@ class _ReceiptDialogState extends State<ReceiptDialog> {
             const SizedBox(height: 20),
             SizedBox(
               width: double.infinity,
-              child: ElevatedButton.icon(
-                onPressed: _exporting ? null : _download,
-                icon: _exporting
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
+              child: MotionPress(
+                enabled: !_exporting,
+                child: ElevatedButton.icon(
+                  onPressed: _exporting ? null : _download,
+                  icon: _exporting
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: MotionProgress(
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          ),
+                        )
+                      : const Icon(
+                          Icons.download_rounded,
+                          size: 16,
                           color: Colors.white,
                         ),
-                      )
-                    : const Icon(Icons.download_rounded, size: 16, color: Colors.white),
-                label: Text(
-                  _exporting
-                      ? 'Preparing PDF…'
-                      : (paid ? 'Download Receipt PDF' : 'Download Invoice PDF'),
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.bold,
+                  label: Text(
+                    _exporting
+                        ? 'Preparing PDF…'
+                        : (paid
+                              ? 'Download Receipt PDF'
+                              : 'Download Invoice PDF'),
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.bold,
+                    ),
                   ),
-                ),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: p.brand,
-                  disabledBackgroundColor: p.brand.withValues(alpha: 0.6),
-                  elevation: 0,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: p.brand,
+                    disabledBackgroundColor: p.brand.withValues(alpha: 0.6),
+                    elevation: 0,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
                   ),
                 ),
               ),

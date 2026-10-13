@@ -1,0 +1,6 @@
+{
+  "SUPABASE_URL": "https://your-project.supabase.co",
+  "SUPABASE_ANON_KEY": "your-public-publishable-or-anon-key",
+  "ONESIGNAL_APP_ID": "your-public-onesignal-app-id",
+  "HOSTEL_WIFI_PASSWORD": ""
+}

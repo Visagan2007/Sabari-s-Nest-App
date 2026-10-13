@@ -4,6 +4,8 @@ import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../shared/admin_actions_bus.dart';
+import '../../shared/app_failure.dart';
+import '../../shared/load_state.dart';
 import 'payments_models.dart';
 import 'payments_repository.dart';
 
@@ -21,6 +23,7 @@ class PaymentsController extends ChangeNotifier {
     : _client = client ?? Supabase.instance.client,
       _bus = bus ?? AdminActionsBus.instance {
     _repository = PaymentsRepository(_client);
+    loadState.addListener(_notifyStateChanged);
   }
 
   static const Duration _debounce = Duration(milliseconds: 400);
@@ -28,9 +31,13 @@ class PaymentsController extends ChangeNotifier {
   final SupabaseClient _client;
   final AdminActionsBus _bus;
   late final PaymentsRepository _repository;
+  final loadState = LoadStateController();
+
+  void _notifyStateChanged() {
+    if (!_disposed) notifyListeners();
+  }
 
   PaymentsSnapshot? _data;
-  Object? _error;
   String? _userId;
 
   RealtimeChannel? _channel;
@@ -44,15 +51,11 @@ class PaymentsController extends ChangeNotifier {
   /// Last successfully loaded data (kept on screen if a later refresh fails).
   PaymentsSnapshot? get data => _data;
 
-  /// Error from the most recent fetch, or null if it succeeded.
-  Object? get error => _error;
-
   void start() {
     if (_disposed || _userId != null) return;
     final user = _client.auth.currentUser;
     if (user == null) {
-      _error = StateError('You are signed out. Please log in again.');
-      notifyListeners();
+      loadState.fail(const AppSessionExpiredException());
       return;
     }
     _userId = user.id;
@@ -132,31 +135,50 @@ class PaymentsController extends ChangeNotifier {
     try {
       do {
         _refetchQueued = false;
+        loadState.begin();
         try {
           final snapshot = await _repository.fetch(uid);
           if (_disposed) return;
+          if (_client.auth.currentUser?.id != uid) {
+            _data = null;
+            loadState.fail(const AppSessionExpiredException());
+            return;
+          }
           _data = snapshot;
-          _error = null;
-        } catch (error, stack) {
-          debugPrint('[payments] fetch failed: $error\n$stack');
+          loadState.succeed();
+        } catch (error) {
+          if (kDebugMode) {
+            debugPrint('[payments] fetch failed (${error.runtimeType}).');
+          }
           if (_disposed) return;
-          _error = error;
+          _clearUnavailableData(error);
+          loadState.fail(error);
         }
-        notifyListeners();
       } while (_refetchQueued && !_disposed);
-    } catch (e, st) {
-      debugPrint('[payments] fetch failed: $e\n$st');
+    } catch (e) {
+      if (kDebugMode) debugPrint('[payments] fetch failed (${e.runtimeType}).');
       if (_disposed) return;
-      _error = e;
-      notifyListeners();
+      _clearUnavailableData(e);
+      loadState.fail(e);
     } finally {
       _inFlight = null;
+    }
+  }
+
+  void _clearUnavailableData(Object error) {
+    final kind = AppFailure.from(error).kind;
+    if (!loadState.hasLoaded ||
+        kind == FailureKind.sessionExpired ||
+        kind == FailureKind.permission) {
+      _data = null;
     }
   }
 
   @override
   void dispose() {
     _disposed = true;
+    loadState.removeListener(_notifyStateChanged);
+    loadState.dispose();
     _debounceTimer?.cancel();
     _adminSub?.cancel();
     final channel = _channel;

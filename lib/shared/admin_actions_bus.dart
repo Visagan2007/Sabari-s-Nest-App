@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'app_error_handler.dart';
+
 /// A broadcast event received on the shared `admin_actions` realtime topic.
 @immutable
 class AdminAction {
@@ -16,6 +18,20 @@ class AdminAction {
 
   /// True when the action is addressed to [userId] or to everyone.
   bool targets(String userId) => targetUserId == userId || targetUserId == '*';
+}
+
+/// Normalizes external realtime envelopes without trusting payload key types.
+AdminAction? parseAdminAction(Map<String, dynamic> envelope) {
+  final event = envelope['event'];
+  if (event is! String || event.isEmpty) return null;
+  final nested = envelope['payload'];
+  final data = <String, dynamic>{
+    ...envelope,
+    if (nested is Map)
+      for (final entry in nested.entries)
+        if (entry.key is String) entry.key as String: entry.value,
+  };
+  return AdminAction(event, Map<String, dynamic>.unmodifiable(data));
 }
 
 /// Process-wide owner of the single `admin_actions` realtime channel.
@@ -38,7 +54,13 @@ class AdminActionsBus {
 
   late final StreamController<AdminAction> _controller =
       StreamController<AdminAction>.broadcast(
-        onListen: _join,
+        onListen: () {
+          unawaited(
+            _join().catchError((Object error) {
+              reportAppError(error, source: 'Realtime subscription');
+            }),
+          );
+        },
         onCancel: _leave,
       );
 
@@ -88,7 +110,7 @@ class AdminActionsBus {
           .removeChannel(channel)
           .then<void>((_) {})
           .catchError((Object error) {
-            debugPrint('[AdminActionsBus] leave failed: $error');
+            reportAppError(error, source: 'Realtime cleanup');
           });
     }
   }
@@ -113,7 +135,7 @@ class AdminActionsBus {
         try {
           await channel.sendBroadcastMessage(event: event, payload: payload);
         } catch (e) {
-          debugPrint('[AdminActionsBus] broadcast failed: $e');
+          reportAppError(e, source: 'Realtime broadcast');
         }
       }
     } finally {
@@ -123,17 +145,12 @@ class AdminActionsBus {
   }
 
   void _onBroadcast(Map<String, dynamic> envelope) {
-    final event = envelope['event']?.toString();
-    if (event == null || _controller.isClosed) return;
+    if (_controller.isClosed) return;
 
     // Dart senders (`sendBroadcastMessage`) put custom fields at the top level
     // of the envelope; JS / database (`realtime.send`) senders nest them under
     // `payload`. Normalise both shapes so listeners can read `user_id` directly.
-    final nested = envelope['payload'];
-    final data = <String, dynamic>{
-      ...envelope,
-      if (nested is Map) ...Map<String, dynamic>.from(nested),
-    };
-    _controller.add(AdminAction(event, data));
+    final action = parseAdminAction(envelope);
+    if (action != null) _controller.add(action);
   }
 }

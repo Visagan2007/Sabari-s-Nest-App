@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
+import 'app_error_handler.dart';
 
 /// Serializes refreshes and merges a burst into at most one queued follow-up.
 class RefreshCoordinator {
@@ -21,7 +21,7 @@ class RefreshCoordinator {
     _timer?.cancel();
     _timer = Timer(delay, () {
       refresh().catchError((Object error, StackTrace stack) {
-        debugPrint('Refresh failed: $error');
+        reportAppError(error, source: 'Scheduled refresh');
       });
     });
   }

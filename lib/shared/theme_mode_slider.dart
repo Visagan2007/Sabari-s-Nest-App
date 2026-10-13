@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+
+import '../core/motion.dart';
 import '../main.dart';
 
 class ThemeModeSlider extends StatefulWidget {
@@ -41,12 +43,23 @@ class _ThemeModeSliderState extends State<ThemeModeSlider>
 
     _animController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 380),
+      duration: AppMotion.emphasized,
     );
 
-    _slideAnimation = Tween<double>(begin: initialVal, end: initialVal).animate(
-      CurvedAnimation(parent: _animController, curve: Curves.easeOutBack),
+    _slideAnimation = Tween<double>(
+      begin: initialVal,
+      end: initialVal,
+    ).chain(CurveTween(curve: AppMotion.move)).animate(_animController);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _animController.duration = AppMotion.durationOf(
+      context,
+      AppMotion.emphasized,
     );
+    if (AppMotion.reducedOf(context)) _animController.value = 1;
   }
 
   @override
@@ -56,10 +69,15 @@ class _ThemeModeSliderState extends State<ThemeModeSlider>
       final startVal = _slideAnimation.value;
       final endVal = _modeToValue(widget.currentMode);
 
-      _slideAnimation = Tween<double>(begin: startVal, end: endVal).animate(
-        CurvedAnimation(parent: _animController, curve: Curves.easeOutBack),
-      );
-      _animController.forward(from: 0.0);
+      _slideAnimation = Tween<double>(
+        begin: startVal,
+        end: endVal,
+      ).chain(CurveTween(curve: AppMotion.move)).animate(_animController);
+      if (AppMotion.reducedOf(context)) {
+        _animController.value = 1;
+      } else {
+        _animController.forward(from: 0.0);
+      }
       _activeMode = widget.currentMode;
     }
   }
@@ -78,10 +96,15 @@ class _ThemeModeSliderState extends State<ThemeModeSlider>
     final startVal = _slideAnimation.value;
     final endVal = _modeToValue(mode);
 
-    _slideAnimation = Tween<double>(begin: startVal, end: endVal).animate(
-      CurvedAnimation(parent: _animController, curve: Curves.easeOutBack),
-    );
-    _animController.forward(from: 0.0);
+    _slideAnimation = Tween<double>(
+      begin: startVal,
+      end: endVal,
+    ).chain(CurveTween(curve: AppMotion.move)).animate(_animController);
+    if (AppMotion.reducedOf(context)) {
+      _animController.value = 1;
+    } else {
+      _animController.forward(from: 0.0);
+    }
 
     setState(() {
       _activeMode = mode;
@@ -109,32 +132,15 @@ class _ThemeModeSliderState extends State<ThemeModeSlider>
                 color: ThemeColors.ink900,
               ),
             ),
-            AnimatedSwitcher(
-              duration: const Duration(milliseconds: 300),
-              transitionBuilder: (child, animation) {
-                return FadeTransition(
-                  opacity: animation,
-                  child: ScaleTransition(
-                    scale: Tween<double>(begin: 0.85, end: 1.0).animate(
-                      CurvedAnimation(
-                        parent: animation,
-                        curve: Curves.easeOutBack,
-                      ),
-                    ),
-                    child: child,
-                  ),
-                );
-              },
-              child: _buildStatusBadge(_activeMode, isDark),
-            ),
+            MotionSwitcher(child: _buildStatusBadge(_activeMode, isDark)),
           ],
         ),
         const SizedBox(height: 12),
 
         // Slider Container
         AnimatedContainer(
-          duration: const Duration(milliseconds: 350),
-          curve: Curves.easeInOut,
+          duration: AppMotion.durationOf(context, AppMotion.standard),
+          curve: AppMotion.move,
           height: 46,
           clipBehavior: Clip.antiAlias,
           decoration: BoxDecoration(
@@ -165,9 +171,15 @@ class _ThemeModeSliderState extends State<ThemeModeSlider>
                       child: Padding(
                         padding: const EdgeInsets.all(4.0),
                         child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 300),
-                          curve: Curves.easeOut,
-                          decoration: _getIndicatorDecoration(_activeMode, isDark),
+                          duration: AppMotion.durationOf(
+                            context,
+                            AppMotion.standard,
+                          ),
+                          curve: AppMotion.enter,
+                          decoration: _getIndicatorDecoration(
+                            _activeMode,
+                            isDark,
+                          ),
                         ),
                       ),
                     ),
@@ -353,52 +365,70 @@ class _ThemeModeSliderState extends State<ThemeModeSlider>
     return Expanded(
       child: Material(
         color: Colors.transparent,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(10),
-          splashColor: Colors.transparent,
-          highlightColor: Colors.transparent,
-          hoverColor: Colors.transparent,
-          onTap: () => _selectMode(mode),
-          child: AnimatedOpacity(
-            duration: const Duration(milliseconds: 250),
-            opacity: isSelected ? 1.0 : 0.6,
-            child: Center(
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  // Animated Icon with Rotation & Spring Scale Pop
-                  AnimatedRotation(
-                    turns: isSelected ? turns : 0.0,
-                    duration: const Duration(milliseconds: 400),
-                    curve: Curves.easeOutBack,
-                    child: AnimatedScale(
-                      scale: isSelected ? 1.15 : 0.95,
-                      duration: const Duration(milliseconds: 300),
-                      curve: Curves.easeOutBack,
-                      child: Icon(
-                        icon,
-                        size: 16,
-                        color: isSelected ? activeColor : ThemeColors.ink500,
+        child: MotionPress(
+          child: InkWell(
+            borderRadius: BorderRadius.circular(10),
+            splashColor: Colors.transparent,
+            highlightColor: Colors.transparent,
+            hoverColor: Colors.transparent,
+            onTap: () => _selectMode(mode),
+            child: AnimatedOpacity(
+              duration: AppMotion.durationOf(context, AppMotion.standard),
+              curve: AppMotion.enter,
+              opacity: isSelected ? 1.0 : 0.6,
+              child: Center(
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    // Animated Icon with Rotation & Spring Scale Pop
+                    AnimatedRotation(
+                      turns: isSelected ? turns : 0.0,
+                      duration: AppMotion.durationOf(
+                        context,
+                        AppMotion.emphasized,
+                      ),
+                      curve: AppMotion.move,
+                      child: AnimatedScale(
+                        scale: isSelected ? 1.15 : 0.95,
+                        duration: AppMotion.durationOf(
+                          context,
+                          AppMotion.standard,
+                        ),
+                        curve: AppMotion.move,
+                        child: Icon(
+                          icon,
+                          size: 16,
+                          color: isSelected ? activeColor : ThemeColors.ink500,
+                        ),
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 6),
+                    const SizedBox(width: 6),
 
-                  // Animated Label with Dynamic Contrast
-                  AnimatedDefaultTextStyle(
-                    duration: const Duration(milliseconds: 250),
-                    style: TextStyle(
-                      fontFamily: 'Inter',
-                      fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
-                      fontSize: 12,
-                      color: isSelected
-                          ? (ThemeColors.isDark ? Colors.white : ThemeColors.ink900)
-                          : ThemeColors.ink500,
+                    // Animated Label with Dynamic Contrast
+                    AnimatedDefaultTextStyle(
+                      curve: AppMotion.enter,
+
+                      duration: AppMotion.durationOf(
+                        context,
+                        AppMotion.standard,
+                      ),
+                      style: TextStyle(
+                        fontFamily: 'Inter',
+                        fontWeight: isSelected
+                            ? FontWeight.bold
+                            : FontWeight.w500,
+                        fontSize: 12,
+                        color: isSelected
+                            ? (ThemeColors.isDark
+                                  ? Colors.white
+                                  : ThemeColors.ink900)
+                            : ThemeColors.ink500,
+                      ),
+                      child: Text(title),
                     ),
-                    child: Text(title),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),

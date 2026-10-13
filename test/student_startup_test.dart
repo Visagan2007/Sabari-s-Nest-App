@@ -41,8 +41,8 @@ void main() {
       if (request.url.path.endsWith('/rent_ledger') &&
           failRent?.call() == true) {
         return http.Response(
-          jsonEncode({'code': '42501', 'message': 'permission denied'}),
-          403,
+          jsonEncode({'code': '503', 'message': 'service unavailable'}),
+          503,
           headers: {'content-type': 'application/json'},
           request: request,
         );
@@ -62,6 +62,8 @@ void main() {
         url: 'https://example.supabase.co',
         publishableKey: 'sb_publishable_test',
         httpClient: transport,
+        // Screen recovery is tested independently of SDK GET backoff.
+        postgrestOptions: const PostgrestClientOptions(retryEnabled: false),
         authOptions: const FlutterAuthClientOptions(
           autoRefreshToken: false,
           persistSession: false,
@@ -90,7 +92,9 @@ void main() {
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 10)),
       );
-      await tester.pump(const Duration(milliseconds: 20));
+      // Table reads keep SDK GET backoff (1 + 2 + 4 seconds); the current
+      // SDK does not propagate the client retry option to from() builders.
+      await tester.pump(const Duration(milliseconds: 200));
       if (find.text(label).evaluate().isNotEmpty) return;
     }
     expect(find.text(label), findsOneWidget);
@@ -187,6 +191,33 @@ void main() {
   });
 
   testWidgets(
+    'Home has one compact aging notice without a duplicate avatar notice',
+    (tester) async {
+      final requests = <http.Request>[];
+      final transport = await initialize(tester, requests);
+      try {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: StudentDashboardScreen(initialProfile: initialProfile()),
+          ),
+        );
+        await waitForText(tester, 'Room 101 • Bed 1');
+        await tester.pump(const Duration(minutes: 5));
+        expect(find.textContaining('Last updated'), findsOneWidget);
+        expect(find.text('Refresh'), findsOneWidget);
+        expect(find.textContaining('Data may be outdated'), findsNothing);
+        expect(find.textContaining(', Launch'), findsOneWidget);
+        await tester.tap(find.text('Refresh'));
+        await waitForText(tester, 'Room 102 • Bed 2');
+        expect(find.textContaining('Last updated'), findsNothing);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await close(tester, transport);
+      }
+    },
+  );
+
+  testWidgets(
     'failed initial Home data shows Retry and a fresh read recovers',
     (tester) async {
       var failRent = true;
@@ -202,12 +233,9 @@ void main() {
             home: StudentDashboardScreen(initialProfile: initialProfile()),
           ),
         );
-        await waitForText(
-          tester,
-          'Unable to load Home. Please check your connection and try again.',
-        );
+        await waitForText(tester, 'Service temporarily unavailable');
 
-        expect(find.widgetWithText(ElevatedButton, 'Retry'), findsOneWidget);
+        expect(find.text('Retry'), findsOneWidget);
         expect(find.text('Room not assigned yet'), findsNothing);
         expect(find.text('Payment Complete • View Ledger'), findsNothing);
         expect(find.text('Skip'), findsNothing);
@@ -216,8 +244,11 @@ void main() {
           isEmpty,
         );
 
+        final rentReadsBeforeRetry = requests
+            .where((request) => request.url.path.endsWith('/rent_ledger'))
+            .length;
         failRent = false;
-        await tester.tap(find.widgetWithText(ElevatedButton, 'Retry'));
+        await tester.tap(find.text('Retry'));
         await tester.pump();
         await waitForText(tester, 'Room 102 • Bed 2');
 
@@ -235,7 +266,7 @@ void main() {
           requests.where(
             (request) => request.url.path.endsWith('/rent_ledger'),
           ),
-          hasLength(2),
+          hasLength(rentReadsBeforeRetry + 1),
         );
       } finally {
         await close(tester, transport);

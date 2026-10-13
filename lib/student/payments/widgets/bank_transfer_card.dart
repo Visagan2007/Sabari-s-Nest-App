@@ -1,4 +1,7 @@
 import 'package:flutter/material.dart';
+
+import '../../../core/motion.dart';
+
 import 'package:flutter/services.dart';
 
 import '../../../shared/bouncing_button.dart';
@@ -23,8 +26,9 @@ class _BankTransferCardState extends State<BankTransferCard> {
   @override
   Widget build(BuildContext context) {
     final p = PaymentsTheme.of(context);
-    final virtualAccount =
-        HostelPaymentConfig.virtualAccountFor(widget.profile.roomNo);
+    final virtualAccount = HostelPaymentConfig.virtualAccountFor(
+      widget.profile.roomNo,
+    );
 
     return Column(
       children: [
@@ -59,7 +63,8 @@ class _BankTransferCardState extends State<BankTransferCard> {
                   ),
                   AnimatedRotation(
                     turns: _expanded ? 0.5 : 0,
-                    duration: const Duration(milliseconds: 220),
+                    duration: AppMotion.durationOf(context, AppMotion.micro),
+                    curve: AppMotion.enter,
                     child: Icon(
                       Icons.keyboard_arrow_down_rounded,
                       color: p.ink500,
@@ -70,10 +75,8 @@ class _BankTransferCardState extends State<BankTransferCard> {
             ),
           ),
         ),
-        AnimatedSize(
-          duration: const Duration(milliseconds: 240),
-          curve: Curves.easeOutCubic,
-          alignment: Alignment.topCenter,
+        MotionSwitcher(
+          animateSize: true,
           child: !_expanded
               ? const SizedBox(width: double.infinity)
               : Padding(
@@ -90,7 +93,8 @@ class _BankTransferCardState extends State<BankTransferCard> {
                         const Divider(height: 16),
                         _BankInfoRow(
                           label: 'Virtual Account No',
-                          value: virtualAccount ??
+                          value:
+                              virtualAccount ??
                               'Available after room allotment',
                           copyable: virtualAccount != null,
                         ),
@@ -172,8 +176,10 @@ class _BankInfoRow extends StatelessWidget {
               child: BouncingButton(
                 onTap: () => copyWithFeedback(context, value, label),
                 child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 9,
+                    vertical: 5,
+                  ),
                   decoration: BoxDecoration(
                     color: p.brand.withValues(alpha: 0.12),
                     borderRadius: BorderRadius.circular(6),

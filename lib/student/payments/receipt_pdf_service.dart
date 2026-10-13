@@ -15,7 +15,10 @@ import 'upi_launcher.dart';
 /// share sheet on Android/iOS (save to Files, Drive, WhatsApp…), browser
 /// download on web, save dialog on desktop.
 abstract final class ReceiptPdfService {
-  static Future<void> share(RentInvoice invoice, ResidentProfile profile) async {
+  static Future<void> share(
+    RentInvoice invoice,
+    ResidentProfile profile,
+  ) async {
     final bytes = await build(invoice, profile);
     await Printing.sharePdf(
       bytes: bytes,
@@ -29,8 +32,9 @@ abstract final class ReceiptPdfService {
   ) async {
     final theme = await _loadTheme();
     // Built-in Helvetica has no ₹ glyph; fall back to "Rs." when offline.
-    String money(num v) =>
-        theme != null ? Money.format(v) : Money.format(v).replaceAll('₹', 'Rs. ');
+    String money(num v) => theme != null
+        ? Money.format(v)
+        : Money.format(v).replaceAll('₹', 'Rs. ');
 
     final brand = PdfColor.fromInt(0xFF3A655B);
     final muted = PdfColor.fromInt(0xFF6E7672);
@@ -44,17 +48,26 @@ abstract final class ReceiptPdfService {
           child: pw.Row(
             mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
             children: [
-              pw.Expanded(child: pw.Text(label, style: pw.TextStyle(color: muted, fontSize: 10.5))),
-              pw.SizedBox(width: 12),
-              pw.Expanded(child: pw.Text(
-                value,
-                textAlign: pw.TextAlign.right,
-                style: pw.TextStyle(
-                  fontSize: strong ? 13 : 10.5,
-                  fontWeight: strong ? pw.FontWeight.bold : pw.FontWeight.normal,
-                  color: strong ? brand : PdfColors.black,
+              pw.Expanded(
+                child: pw.Text(
+                  label,
+                  style: pw.TextStyle(color: muted, fontSize: 10.5),
                 ),
-              )),
+              ),
+              pw.SizedBox(width: 12),
+              pw.Expanded(
+                child: pw.Text(
+                  value,
+                  textAlign: pw.TextAlign.right,
+                  style: pw.TextStyle(
+                    fontSize: strong ? 13 : 10.5,
+                    fontWeight: strong
+                        ? pw.FontWeight.bold
+                        : pw.FontWeight.normal,
+                    color: strong ? brand : PdfColors.black,
+                  ),
+                ),
+              ),
             ],
           ),
         );
@@ -131,7 +144,8 @@ abstract final class ReceiptPdfService {
                 row('Mess & dining', money(invoice.messCharges!)),
             ] else
               row('Rent, room & mess (consolidated)', money(invoice.amountDue)),
-            if (invoice.settled > 0) row('Amount received', money(invoice.settled)),
+            if (invoice.settled > 0)
+              row('Amount received', money(invoice.settled)),
             pw.Divider(height: 24, color: PdfColors.grey300),
             row(
               invoice.isPaid ? 'Total paid' : 'Balance due',

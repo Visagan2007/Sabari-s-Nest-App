@@ -1,14 +1,22 @@
 import 'dart:async';
-import 'dart:ui';
+
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../shared/lazy_indexed_stack.dart';
+import '../shared/liquid_glass_navigation_bar.dart';
+import '../core/motion.dart';
 import '../main.dart';
 import '../shared/admin_actions_bus.dart';
 import '../shared/bouncing_button.dart';
 import '../shared/time_service.dart';
+import '../shared/refresh_coordinator.dart';
+import '../shared/app_error_handler.dart';
+import '../shared/load_state.dart';
+import '../shared/app_state_widgets.dart';
+import '../shared/app_failure.dart';
 import '../student/payments/payments_models.dart';
 import '../features/mess_management_screen.dart';
 import '../features/student_outpass_screen.dart';
@@ -25,16 +33,23 @@ class AdminDashboardScreen extends StatefulWidget {
   State<AdminDashboardScreen> createState() => _AdminDashboardScreenState();
 }
 
-class _AdminDashboardScreenState extends State<AdminDashboardScreen>
-    with SingleTickerProviderStateMixin {
+class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   final _supabase = Supabase.instance.client;
   int _occupiedBeds = 0;
   final int _totalBeds = 44;
-  String _adminName = 'Kavitha';
+  String _adminName = 'Admin';
   int _totalDiners = 0;
   int _optedOutDiners = 0;
   int _pendingOutpasses = 0;
-  bool _isLoading = true;
+  final _profileState = LoadStateController();
+  final _occupancyState = LoadStateController();
+  final _dinersState = LoadStateController();
+  final _collectionsState = LoadStateController();
+  final _outpassesState = LoadStateController();
+  late final _occupancyRefresh = RefreshCoordinator(_fetchOccupancy);
+  late final _dinersRefresh = RefreshCoordinator(_fetchDiners);
+  late final _collectionsRefresh = RefreshCoordinator(_fetchCollections);
+  late final _outpassesRefresh = RefreshCoordinator(_fetchPendingOutpasses);
 
   StreamSubscription<AdminAction>? _adminSub;
   RealtimeChannel? _messChannel;
@@ -43,54 +58,20 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
   RealtimeChannel? _rentChannel;
   int _currentIndex = 0;
 
-  // Animations
-  late AnimationController _animController;
-  late Animation<double> _fadeAnimation;
-  late Animation<Offset> _slideAnimation;
-
   @override
   void initState() {
     super.initState();
     // M4 Fix: Fire independent queries concurrently instead of sequentially
-    Future.wait([
-      _fetchOccupancy(),
-      _fetchProfile(),
-      _fetchCollections(),
-      _fetchDiners(),
-      _fetchPendingOutpasses(),
-    ]).then((_) {
-      if (mounted) {
-        setState(() {
-          _isLoading = false;
-        });
-      }
-    });
+    _refreshDashboard();
     _setupAdminChannel();
-
-    _animController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 800),
-    );
-    _fadeAnimation = Tween<double>(
-      begin: 0.0,
-      end: 1.0,
-    ).animate(CurvedAnimation(parent: _animController, curve: Curves.easeOut));
-    _slideAnimation =
-        Tween<Offset>(begin: const Offset(0, 0.1), end: Offset.zero).animate(
-          CurvedAnimation(parent: _animController, curve: Curves.easeOutCubic),
-        );
-
-    _animController.forward();
   }
 
   void _setupAdminChannel() {
-    _adminSub = AdminActionsBus.instance
-        .on('rent_updated')
-        .listen((_) {
-          if (mounted) {
-            _fetchCollections();
-          }
-        });
+    _adminSub = AdminActionsBus.instance.on('rent_updated').listen((_) {
+      if (mounted) {
+        _collectionsRefresh.schedule();
+      }
+    });
 
     _messChannel = _supabase
         .channel('admin_dashboard:mess_opt_ins')
@@ -100,7 +81,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
           table: 'mess_opt_ins',
           callback: (payload) {
             if (mounted) {
-              _fetchDiners();
+              _dinersRefresh.schedule();
             }
           },
         )
@@ -114,7 +95,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
           table: 'outpasses',
           callback: (payload) {
             if (mounted) {
-              _fetchPendingOutpasses();
+              _outpassesRefresh.schedule();
             }
           },
         )
@@ -128,8 +109,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
           table: 'profiles',
           callback: (payload) {
             if (mounted) {
-              _fetchOccupancy();
-              _fetchDiners();
+              _occupancyRefresh.schedule();
+              _dinersRefresh.schedule();
             }
           },
         )
@@ -143,7 +124,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
           table: 'rent_ledger',
           callback: (payload) {
             if (mounted) {
-              _fetchCollections();
+              _collectionsRefresh.schedule();
             }
           },
         )
@@ -152,6 +133,15 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
 
   @override
   void dispose() {
+    _profileState.dispose();
+    _occupancyState.dispose();
+    _dinersState.dispose();
+    _collectionsState.dispose();
+    _outpassesState.dispose();
+    _occupancyRefresh.dispose();
+    _dinersRefresh.dispose();
+    _collectionsRefresh.dispose();
+    _outpassesRefresh.dispose();
     _adminSub?.cancel();
     if (_messChannel != null) {
       _supabase.removeChannel(_messChannel!);
@@ -165,27 +155,43 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
     if (_rentChannel != null) {
       _supabase.removeChannel(_rentChannel!);
     }
-    _animController.dispose();
     super.dispose();
   }
 
+  Future<void> _refreshDashboard() async {
+    await Future.wait<void>([
+      _fetchProfile(),
+      _occupancyRefresh.refresh(),
+      _collectionsRefresh.refresh(),
+      _dinersRefresh.refresh(),
+      _outpassesRefresh.refresh(),
+    ]);
+  }
+
   Future<void> _fetchProfile() async {
+    if (!mounted) return;
+    _profileState.begin();
     final user = _supabase.auth.currentUser;
-    if (user != null) {
-      try {
-        final res = await _supabase
-            .from('profiles')
-            .select('name')
-            .eq('id', user.id)
-            .maybeSingle();
-        if (mounted && res != null && res['name'] != null) {
-          setState(() {
-            _adminName = (res['name'] as String).split(' ')[0];
-          });
-        }
-      } catch (e) {
-        debugPrint('Error fetching profile: $e');
-      }
+    if (user == null) {
+      _profileState.fail(const AppSessionExpiredException());
+      return;
+    }
+    try {
+      final res = await _supabase
+          .from('profiles')
+          .select('name')
+          .eq('id', user.id)
+          .maybeSingle()
+          .timeout(const Duration(seconds: 15));
+      if (!mounted) return;
+      if (res == null) throw const AppPermissionDeniedException();
+      setState(() {
+        final name = res['name']?.toString().trim() ?? '';
+        _adminName = name.isEmpty ? 'Admin' : name.split(' ').first;
+      });
+      _profileState.succeed();
+    } catch (e) {
+      if (mounted) _profileState.fail(e);
     }
   }
 
@@ -199,38 +205,45 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
   /// Optimization 1: Uses a server-side count-only query instead of fetching all profile
   /// rows and measuring the list length. This avoids downloading unnecessary data.
   Future<void> _fetchOccupancy() async {
+    if (!mounted) return;
+    _occupancyState.begin();
     try {
       // M5 Fix: Use Supabase server-side count instead of downloading all IDs
       final countRes = await _supabase
           .from('profiles')
           .count(CountOption.exact)
           .inFilter('role', ['student', 'professional'])
-          .not('room_no', 'is', null);
+          .not('room_no', 'is', null)
+          .timeout(const Duration(seconds: 15));
       if (mounted) {
         setState(() {
           _occupiedBeds = countRes;
         });
+        _occupancyState.succeed();
       }
     } catch (e) {
-      debugPrint('Error fetching occupancy: $e');
+      reportAppError(e, source: 'Admin occupancy');
+      if (mounted) _occupancyState.fail(e);
     }
   }
 
   Future<void> _fetchDiners() async {
+    if (!mounted) return;
+    _dinersState.begin();
     try {
       final todayStr = DateFormat('yyyy-MM-dd').format(TimeService.now());
       // The resident count and today's opt-ins are independent reads; issue
       // them together to reduce dashboard refresh latency by one round trip.
       final results = await Future.wait<Object>([
-        _supabase
-            .from('profiles')
-            .count(CountOption.exact)
-            .inFilter('role', ['student', 'professional']),
+        _supabase.from('profiles').count(CountOption.exact).inFilter('role', [
+          'student',
+          'professional',
+        ]),
         _supabase
             .from('mess_opt_ins')
             .select('resident_id')
             .eq('opt_in_date', todayStr),
-      ]);
+      ]).timeout(const Duration(seconds: 15));
       final totalResidents = results[0] as int;
       final optInsRes = results[1] as List;
 
@@ -241,33 +254,42 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
       }
 
       final dinersCount = dinerIds.length;
-      final optedOutCount = totalResidents > dinersCount ? totalResidents - dinersCount : 0;
+      final optedOutCount = totalResidents > dinersCount
+          ? totalResidents - dinersCount
+          : 0;
 
       if (mounted) {
         setState(() {
           _totalDiners = dinersCount;
           _optedOutDiners = optedOutCount;
         });
+        _dinersState.succeed();
       }
     } catch (e) {
-      debugPrint('Error fetching diners: $e');
+      reportAppError(e, source: 'Admin diners');
+      if (mounted) _dinersState.fail(e);
     }
   }
 
   Future<void> _fetchPendingOutpasses() async {
+    if (!mounted) return;
+    _outpassesState.begin();
     try {
       final countRes = await _supabase
           .from('outpasses')
           .count(CountOption.exact)
           .inFilter('status', ['pending', 'Pending'])
-          .gt('return_time', TimeService.nowUtc().toIso8601String());
+          .gt('return_time', TimeService.nowUtc().toIso8601String())
+          .timeout(const Duration(seconds: 15));
       if (mounted) {
         setState(() {
           _pendingOutpasses = countRes;
         });
+        _outpassesState.succeed();
       }
     } catch (e) {
-      debugPrint('Error fetching pending outpasses: $e');
+      reportAppError(e, source: 'Admin pending outpasses');
+      if (mounted) _outpassesState.fail(e);
     }
   }
 
@@ -277,12 +299,15 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
   /// Optimization 1: Select only the two columns needed for the calculation
   /// instead of fetching all columns from the rent_ledger table.
   Future<void> _fetchCollections() async {
+    if (!mounted) return;
+    _collectionsState.begin();
     try {
       final currentMonthStr = DateFormat('MMMM yyyy').format(TimeService.now());
       final res = await _supabase
           .from('rent_ledger')
           .select('amount_due, amount_paid, status')
-          .eq('month_year', currentMonthStr);
+          .eq('month_year', currentMonthStr)
+          .timeout(const Duration(seconds: 15));
 
       num collected = 0;
       num pending = 0;
@@ -297,9 +322,11 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
           _collectedAmount = collected;
           _pendingAmount = pending;
         });
+        _collectionsState.succeed();
       }
     } catch (e) {
-      debugPrint('Error fetching collections: $e');
+      reportAppError(e, source: 'Admin collections');
+      if (mounted) _collectionsState.fail(e);
     }
   }
 
@@ -384,72 +411,70 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
           child: Scaffold(
             backgroundColor: ThemeColors.surface,
             extendBody: true,
-          appBar: AppBar(
-            backgroundColor: ThemeColors.surface0,
-            elevation: 1,
-            shadowColor: Colors.black.withValues(alpha: 0.2),
-            title: FadeTransition(
-              opacity: _fadeAnimation,
-              child: Row(
-                children: [
-                  Icon(pageIcon, color: brandColor),
-                  const SizedBox(width: 8),
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        "Sabari's Nest Admin",
-                        style: TextStyle(
-                          fontWeight: FontWeight.bold,
-                          fontSize: 14,
-                          color: brandColor,
+            appBar: AppBar(
+              backgroundColor: ThemeColors.surface0,
+              elevation: 1,
+              shadowColor: Colors.black.withValues(alpha: 0.2),
+              title: MotionEntrance(
+                child: Row(
+                  children: [
+                    Icon(pageIcon, color: brandColor),
+                    const SizedBox(width: 8),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          "Sabari's Nest Admin",
+                          style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 14,
+                            color: brandColor,
+                          ),
                         ),
-                      ),
-                      Text(
-                        pageTitle,
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w600,
-                          color: ink900,
+                        Text(
+                          pageTitle,
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w600,
+                            color: ink900,
+                          ),
                         ),
-                      ),
-                    ],
-                  ),
-                ],
+                      ],
+                    ),
+                  ],
+                ),
               ),
-            ),
-            actions: [
-              FadeTransition(
-                opacity: _fadeAnimation,
-                child: Padding(
-                  padding: const EdgeInsets.only(right: 16.0, left: 4.0),
-                  child: BouncingButton(
-                    onTap: () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (context) => const StudentProfileScreen(),
-                        ),
-                      ).then((_) => _returnHome());
-                    },
-                    child: CircleAvatar(
-                      backgroundColor: brandColor.withValues(alpha: 0.2),
-                      radius: 16,
-                      child: Icon(Icons.person, color: brandColor, size: 20),
+              actions: [
+                MotionEntrance(
+                  index: 1,
+                  child: Padding(
+                    padding: const EdgeInsets.only(right: 16.0, left: 4.0),
+                    child: BouncingButton(
+                      onTap: () {
+                        Navigator.push(
+                          context,
+                          MotionPageRoute(
+                            builder: (context) => const StudentProfileScreen(),
+                          ),
+                        ).then((_) => _returnHome());
+                      },
+                      child: CircleAvatar(
+                        backgroundColor: brandColor.withValues(alpha: 0.2),
+                        radius: 16,
+                        child: Icon(Icons.person, color: brandColor, size: 20),
+                      ),
                     ),
                   ),
                 ),
-              ),
-            ],
-          ),
-          body: LazyIndexedStack(
-            index: _currentIndex,
-            children: [
-              FadeTransition(
-                opacity: _fadeAnimation,
-                child: SlideTransition(
-                  position: _slideAnimation,
+              ],
+            ),
+            body: LazyIndexedStack(
+              index: _currentIndex,
+              children: [
+                RefreshIndicator(
+                  onRefresh: _refreshDashboard,
                   child: SingleChildScrollView(
+                    physics: const AlwaysScrollableScrollPhysics(),
                     padding: const EdgeInsets.symmetric(
                       horizontal: 20.0,
                       vertical: 16.0,
@@ -457,354 +482,353 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        // SANCTUARY LIVE indicator
-                        Row(
-                          children: [
-                            Container(
-                              width: 8,
-                              height: 8,
-                              decoration: BoxDecoration(
-                                color: brandColor,
-                                shape: BoxShape.circle,
-                              ),
-                            ),
-                            const SizedBox(width: 6),
-                            Text(
-                              "SANCTUARY LIVE",
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.bold,
-                                color: brandColor,
-                                letterSpacing: 1.2,
-                              ),
-                            ),
+                        ListenableBuilder(
+                          listenable: _profileState,
+                          builder: (context, child) =>
+                              !_profileState.hasLoaded &&
+                                  _profileState.error != null
+                              ? AppFailureView(
+                                  error: _profileState.error!,
+                                  onRetry: _fetchProfile,
+                                  fallback: 'Could not load the admin profile.',
+                                )
+                              : const SizedBox.shrink(),
+                        ),
+                        GroupedLoadStateBanner(
+                          states: [
+                            _profileState,
+                            _occupancyState,
+                            _collectionsState,
+                            _dinersState,
+                            _outpassesState,
                           ],
+                          onRetry: _refreshDashboard,
+                          errorFallback: 'Could not refresh the dashboard.',
+                        ),
+                        // SANCTUARY LIVE indicator
+                        MotionEntrance(
+                          index: 0,
+                          child: Row(
+                            children: [
+                              Container(
+                                width: 8,
+                                height: 8,
+                                decoration: BoxDecoration(
+                                  color: brandColor,
+                                  shape: BoxShape.circle,
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                "SANCTUARY LIVE",
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.bold,
+                                  color: brandColor,
+                                  letterSpacing: 1.2,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                         const SizedBox(height: 12),
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              '$greeting, $_adminName 👋',
-                              style: TextStyle(
-                                fontSize: 26,
-                                fontWeight: FontWeight.bold,
-                                color: ink900,
-                                letterSpacing: -0.5,
+                        MotionEntrance(
+                          index: 1,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              ListenableBuilder(
+                                listenable: _profileState,
+                                builder: (context, _) => Text(
+                                  _profileState.hasLoaded
+                                      ? '$greeting, $_adminName 👋'
+                                      : greeting,
+                                  style: TextStyle(
+                                    fontSize: 26,
+                                    fontWeight: FontWeight.bold,
+                                    color: ink900,
+                                    letterSpacing: -0.5,
+                                  ),
+                                ),
                               ),
-                            ),
-                            const SizedBox(height: 6),
-                            Text(
-                              "Here is your serene $partOfDay briefing at Sabari's Nest.",
-                              style: TextStyle(fontSize: 14, color: ink500),
-                            ),
-                          ],
+                              const SizedBox(height: 6),
+                              Text(
+                                "Here is your serene $partOfDay briefing at Sabari's Nest.",
+                                style: TextStyle(fontSize: 14, color: ink500),
+                              ),
+                            ],
+                          ),
                         ),
                         const SizedBox(height: 24),
 
                         // Stats Grid
-                        IntrinsicHeight(
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              Expanded(
-                                child: BouncingButton(
-                                  onTap: () {
-                                    setState(() {
-                                      _currentIndex = 1;
-                                    });
-                                  },
-                                  child: _isLoading ? _buildSkeletonCard(cardColor) : _buildNewStatCard(
-                                    title: 'Occupancy',
-                                    mainValue: '$_occupiedBeds',
-                                    suffixValue: '/$_totalBeds',
-                                    subValue: '$vacantBeds ${vacantBeds == 1 ? 'bed' : 'beds'} available',
-                                    icon: Icons.bed,
-                                    iconColor: brandColor,
-                                    dotColor: brandColor,
-                                    cardColor: cardColor,
-                                    ink900: ink900,
-                                    ink500: ink500,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 14),
-                              Expanded(
-                                child: BouncingButton(
-                                  onTap: () {
-                                    setState(() {
-                                      _currentIndex = 2;
-                                    });
-                                  },
-                                  child: _isLoading ? _buildSkeletonCard(cardColor) : _buildNewStatCard(
-                                    title: 'Collected',
-                                    mainValue: _formatAmount(_collectedAmount),
-                                    suffixValue: '',
-                                    subValue:
-                                        '${_formatAmount(_pendingAmount)} pending',
-                                    icon: Icons.account_balance_wallet_rounded,
-                                    iconColor: statusDanger,
-                                    dotColor: statusDanger,
-                                    cardColor: cardColor,
-                                    ink900: ink900,
-                                    ink500: ink500,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: 14),
-                        IntrinsicHeight(
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              Expanded(
-                                child: BouncingButton(
-                                  onTap: () {
-                                    setState(() {
-                                      _currentIndex = 4;
-                                    });
-                                  },
-                                  child: _isLoading ? _buildSkeletonCard(cardColor) : _buildNewStatCard(
-                                    title: 'Outpasses',
-                                    mainValue: _pendingOutpasses.toString(),
-                                    suffixValue: '',
-                                    subValue: 'Pending approval',
-                                    icon: Icons.assignment_ind_rounded,
-                                    iconColor: accentYellow,
-                                    dotColor: accentYellow,
-                                    cardColor: cardColor,
-                                    ink900: ink900,
-                                    ink500: ink500,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 14),
-                              Expanded(
-                                child: BouncingButton(
-                                  onTap: () {
-                                    Navigator.push(
-                                      context,
-                                      MaterialPageRoute(
-                                        builder: (context) =>
-                                            const MessManagementScreen(),
+                        MotionEntrance(
+                          index: 2,
+                          child: Padding(
+                            padding: EdgeInsets.zero,
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Expanded(
+                                  child: BouncingButton(
+                                    onTap: () {
+                                      setState(() {
+                                        _currentIndex = 1;
+                                      });
+                                    },
+                                    child: _trackedStatCard(
+                                      state: _occupancyState,
+                                      onRetry: _occupancyRefresh.refresh,
+                                      cardColor: cardColor,
+                                      child: _buildNewStatCard(
+                                        title: 'Occupancy',
+                                        mainValue: '$_occupiedBeds',
+                                        suffixValue: '/$_totalBeds',
+                                        subValue:
+                                            '$vacantBeds ${vacantBeds == 1 ? 'bed' : 'beds'} available',
+                                        icon: Icons.bed,
+                                        iconColor: brandColor,
+                                        dotColor: brandColor,
+                                        cardColor: cardColor,
+                                        ink900: ink900,
+                                        ink500: ink500,
                                       ),
-                                    );
-                                  },
-                                  child: _isLoading ? _buildSkeletonCard(cardColor) : _buildNewStatCard(
-                                    title: 'Diners',
-                                    mainValue: '$_totalDiners',
-                                    suffixValue: '',
-                                    subValue: '$_optedOutDiners opted out',
-                                    icon: Icons.restaurant,
-                                    iconColor: ink500,
-                                    dotColor: ink500,
-                                    cardColor: cardColor,
-                                    ink900: ink900,
-                                    ink500: ink500,
+                                    ),
                                   ),
                                 ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: 14),
-                        _buildActionTile(
-                          title: 'Residents',
-                          subtitle: 'Delete Old Residents',
-                          icon: Icons.people_alt_rounded,
-                          bgColor: actionTileBg,
-                          iconColor: actionTileIconColor,
-                          cardColor: cardColor,
-                          ink900: ink900,
-                          ink500: ink500,
-                          ink300: ink700,
-                          onTap: () => Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (_) => const ManageUsersScreen(),
+                                const SizedBox(width: 14),
+                                Expanded(
+                                  child: BouncingButton(
+                                    onTap: () {
+                                      setState(() {
+                                        _currentIndex = 2;
+                                      });
+                                    },
+                                    child: _trackedStatCard(
+                                      state: _collectionsState,
+                                      onRetry: _collectionsRefresh.refresh,
+                                      cardColor: cardColor,
+                                      child: _buildNewStatCard(
+                                        title: 'Collected',
+                                        mainValue: _formatAmount(
+                                          _collectedAmount,
+                                        ),
+                                        suffixValue: '',
+                                        subValue:
+                                            '${_formatAmount(_pendingAmount)} pending',
+                                        icon: Icons
+                                            .account_balance_wallet_rounded,
+                                        iconColor: statusDanger,
+                                        dotColor: statusDanger,
+                                        cardColor: cardColor,
+                                        ink900: ink900,
+                                        ink500: ink500,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
                         ),
-                        _buildActionTile(
-                          title: 'Broadcast',
-                          subtitle: 'Announce to all',
-                          icon: Icons.campaign_rounded,
-                          bgColor: actionTileBg,
-                          iconColor: actionTileIconColor,
-                          cardColor: cardColor,
-                          ink900: ink900,
-                          ink500: ink500,
-                          ink300: ink700,
-                          onTap: () {},
+                        const SizedBox(height: 14),
+                        MotionEntrance(
+                          index: 3,
+                          child: Padding(
+                            padding: EdgeInsets.zero,
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Expanded(
+                                  child: BouncingButton(
+                                    onTap: () {
+                                      setState(() {
+                                        _currentIndex = 4;
+                                      });
+                                    },
+                                    child: _trackedStatCard(
+                                      state: _outpassesState,
+                                      onRetry: _outpassesRefresh.refresh,
+                                      cardColor: cardColor,
+                                      child: _buildNewStatCard(
+                                        title: 'Outpasses',
+                                        mainValue: _pendingOutpasses.toString(),
+                                        suffixValue: '',
+                                        subValue: 'Pending approval',
+                                        icon: Icons.assignment_ind_rounded,
+                                        iconColor: accentYellow,
+                                        dotColor: accentYellow,
+                                        cardColor: cardColor,
+                                        ink900: ink900,
+                                        ink500: ink500,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 14),
+                                Expanded(
+                                  child: BouncingButton(
+                                    onTap: () {
+                                      Navigator.push(
+                                        context,
+                                        MotionPageRoute(
+                                          builder: (context) =>
+                                              const MessManagementScreen(),
+                                        ),
+                                      );
+                                    },
+                                    child: _trackedStatCard(
+                                      state: _dinersState,
+                                      onRetry: _dinersRefresh.refresh,
+                                      cardColor: cardColor,
+                                      child: _buildNewStatCard(
+                                        title: 'Diners',
+                                        mainValue: '$_totalDiners',
+                                        suffixValue: '',
+                                        subValue: '$_optedOutDiners opted out',
+                                        icon: Icons.restaurant,
+                                        iconColor: ink500,
+                                        dotColor: ink500,
+                                        cardColor: cardColor,
+                                        ink900: ink900,
+                                        ink500: ink500,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        MotionEntrance(
+                          index: 4,
+                          child: _buildActionTile(
+                            title: 'Residents',
+                            subtitle: 'Delete Old Residents',
+                            icon: Icons.people_alt_rounded,
+                            bgColor: actionTileBg,
+                            iconColor: actionTileIconColor,
+                            cardColor: cardColor,
+                            ink900: ink900,
+                            ink500: ink500,
+                            ink300: ink700,
+                            onTap: () => Navigator.push(
+                              context,
+                              MotionPageRoute(
+                                builder: (_) => const ManageUsersScreen(),
+                              ),
+                            ),
+                          ),
+                        ),
+                        MotionEntrance(
+                          index: 5,
+                          child: _buildActionTile(
+                            title: 'Broadcast',
+                            subtitle: 'Announce to all',
+                            icon: Icons.campaign_rounded,
+                            bgColor: actionTileBg,
+                            iconColor: actionTileIconColor,
+                            cardColor: cardColor,
+                            ink900: ink900,
+                            ink500: ink500,
+                            ink300: ink700,
+                            onTap: () {},
+                          ),
                         ),
                         const SizedBox(height: 100), // Space for bottom nav
                       ],
                     ),
                   ),
                 ),
-              ),
-              const RoomMatrixScreen(),
-              const rent.RentLedgerScreen(),
-              AdminTicketsScreen(onReturnHome: _returnHome),
-              const StudentOutpassScreen(),
-            ],
-          ),
-          bottomNavigationBar: FadeTransition(
-            opacity: _fadeAnimation,
-            child: SafeArea(
-              child: Padding(
-                padding: const EdgeInsets.only(left: 16, right: 16, bottom: 16),
-                child: Container(
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(30),
-                    boxShadow: [
-                      BoxShadow(
-                        color: ThemeColors.isDark
-                            ? Colors.black.withValues(alpha: 0.3)
-                            : ThemeColors.brand700.withValues(alpha: 0.15),
-                        blurRadius: 24,
-                        spreadRadius: 0,
-                        offset: const Offset(0, 8),
-                      ),
-                    ],
-                  ),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(30),
-                    child: BackdropFilter(
-                      filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 400),
-                        curve: Curves.easeInOut,
-                        padding: const EdgeInsets.symmetric(vertical: 8),
-                        decoration: BoxDecoration(
-                          color: ThemeColors.isDark
-                              ? Colors.black.withValues(alpha: 0.65)
-                              : const Color.fromARGB(
-                                  124,
-                                  255,
-                                  255,
-                                  255,
-                                ).withValues(alpha: 0.55),
-                          borderRadius: BorderRadius.circular(30),
-                          border: Border.all(
-                            color: ThemeColors.isDark
-                                ? Colors.white.withValues(alpha: 0.1)
-                                : Colors.white.withValues(alpha: 0.4),
-                          ),
-                        ),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceAround,
-                          children: [
-                            _buildNavItem(
-                              Icons.home_outlined,
-                              Icons.home_rounded,
-                              'Home',
-                              0,
-                            ),
-                            _buildNavItem(
-                              Icons.meeting_room_outlined,
-                              Icons.meeting_room_rounded,
-                              'Rooms',
-                              1,
-                            ),
-                            _buildNavItem(
-                              Icons.receipt_long_outlined,
-                              Icons.receipt_long_rounded,
-                              'Ledger',
-                              2,
-                            ),
-                            _buildNavItem(
-                              Icons.confirmation_number_outlined,
-                              Icons.confirmation_number,
-                              'Tickets',
-                              3,
-                            ),
-                            _buildNavItem(
-                              Icons.badge_outlined,
-                              Icons.badge,
-                              'Outpass',
-                              4,
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
+                const RoomMatrixScreen(),
+                const rent.RentLedgerScreen(),
+                AdminTicketsScreen(onReturnHome: _returnHome),
+                const StudentOutpassScreen(),
+              ],
+            ),
+            bottomNavigationBar: LiquidGlassNavigationBar(
+              currentIndex: _currentIndex,
+              onTap: (index) => setState(() => _currentIndex = index),
+              destinations: const [
+                LiquidGlassDestination(
+                  icon: CupertinoIcons.house,
+                  selectedIcon: CupertinoIcons.house_fill,
+                  label: 'Home',
                 ),
-              ),
+                LiquidGlassDestination(
+                  icon: CupertinoIcons.bed_double,
+                  selectedIcon: CupertinoIcons.bed_double_fill,
+                  label: 'Rooms',
+                ),
+                LiquidGlassDestination(
+                  icon: CupertinoIcons.doc_text,
+                  selectedIcon: CupertinoIcons.doc_text_fill,
+                  label: 'Ledger',
+                ),
+                LiquidGlassDestination(
+                  icon: CupertinoIcons.ticket,
+                  selectedIcon: CupertinoIcons.ticket_fill,
+                  label: 'Tickets',
+                ),
+                LiquidGlassDestination(
+                  icon: CupertinoIcons.person_crop_rectangle,
+                  selectedIcon: CupertinoIcons.person_crop_rectangle_fill,
+                  label: 'Outpass',
+                ),
+              ],
             ),
           ),
-        ),
-      );
+        );
       },
     );
   }
 
-  Widget _buildNavItem(
-    IconData icon,
-    IconData activeIcon,
-    String label,
-    int index, {
-    VoidCallback? onTap,
-  }) {
-    final isSelected = _currentIndex == index;
-    return Expanded(
-      child: BouncingButton(
-        onTap: () {
-          setState(() {
-            _currentIndex = index;
-          });
-          if (onTap != null) onTap();
-        },
+  Widget _trackedStatCard({
+    required LoadStateController state,
+    required Future<void> Function() onRetry,
+    required Color cardColor,
+    required Widget child,
+  }) => ListenableBuilder(
+    listenable: state,
+    builder: (context, _) {
+      if (state.hasLoaded) {
+        return MotionSwitcher(
+          retainOutgoing: false,
+          child: KeyedSubtree(
+            key: const ValueKey('briefing-content'),
+            child: child,
+          ),
+        );
+      }
+      if (state.error != null) {
+        return MotionSwitcher(
+          retainOutgoing: false,
+          child: AppFailureView(
+            key: const ValueKey('briefing-error'),
+            error: state.error!,
+            onRetry: onRetry,
+            fallback: 'Could not load this briefing.',
+          ),
+        );
+      }
+      return MotionSwitcher(
+        retainOutgoing: false,
         child: Column(
-          mainAxisSize: MainAxisSize.min,
-          mainAxisAlignment: MainAxisAlignment.center,
+          key: const ValueKey('briefing-loading'),
           children: [
-            AnimatedContainer(
-              duration: const Duration(milliseconds: 300),
-              curve: Curves.easeOutCubic,
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-              child: Icon(
-                isSelected ? activeIcon : icon,
-                color: isSelected
-                    ? (ThemeColors.isDark
-                          ? ThemeColors.mint500
-                          : ThemeColors.brand700)
-                    : ThemeColors.ink500,
-                size: 24,
-              ),
-            ),
-            AnimatedContainer(
-              duration: const Duration(milliseconds: 300),
-              curve: Curves.easeOutCubic,
-              height: isSelected ? 18 : 0,
-              child: AnimatedOpacity(
-                duration: const Duration(milliseconds: 200),
-                opacity: isSelected ? 1.0 : 0.0,
-                child: Padding(
-                  padding: const EdgeInsets.only(top: 4),
-                  child: Text(
-                    label,
-                    style: TextStyle(
-                      color: ThemeColors.isDark
-                          ? ThemeColors.mint500
-                          : ThemeColors.brand700,
-                      fontWeight: FontWeight.bold,
-                      fontSize: 10,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ),
+            MotionShimmer(child: _buildSkeletonCard(cardColor)),
+            Text(
+              state.isSlow
+                  ? 'This briefing is taking longer than expected. Please wait or check your connection.'
+                  : 'Loading briefing…',
+              textAlign: TextAlign.center,
             ),
           ],
         ),
-      ),
-    );
-  }
+      );
+    },
+  );
 
   Widget _buildSkeletonCard(Color cardColor) {
     return Container(
@@ -824,7 +848,14 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Container(width: 60, height: 14, color: Colors.black12),
-              Container(width: 24, height: 24, decoration: const BoxDecoration(shape: BoxShape.circle, color: Colors.black12)),
+              Container(
+                width: 24,
+                height: 24,
+                decoration: const BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: Colors.black12,
+                ),
+              ),
             ],
           ),
           Container(width: 80, height: 32, color: Colors.black12),
@@ -883,28 +914,32 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              RichText(
-                text: TextSpan(
-                  children: [
-                    TextSpan(
-                      text: mainValue,
-                      style: TextStyle(
-                        fontSize: 28,
-                        fontWeight: FontWeight.bold,
-                        color: ink900,
-                        height: 1.1,
-                      ),
-                    ),
-                    if (suffixValue.isNotEmpty)
+              MotionSwitcher(
+                retainOutgoing: false,
+                child: RichText(
+                  key: ValueKey(mainValue + suffixValue),
+                  text: TextSpan(
+                    children: [
                       TextSpan(
-                        text: suffixValue,
+                        text: mainValue,
                         style: TextStyle(
-                          fontSize: 18,
-                          color: ink500,
-                          fontWeight: FontWeight.w500,
+                          fontSize: 28,
+                          fontWeight: FontWeight.bold,
+                          color: ink900,
+                          height: 1.1,
                         ),
                       ),
-                  ],
+                      if (suffixValue.isNotEmpty)
+                        TextSpan(
+                          text: suffixValue,
+                          style: TextStyle(
+                            fontSize: 18,
+                            color: ink500,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                    ],
+                  ),
                 ),
               ),
               const SizedBox(height: 8),
@@ -919,12 +954,14 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                     ),
                   ),
                   const SizedBox(width: 6),
-                  Text(
-                    subValue,
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: dotColor,
-                      fontWeight: FontWeight.w600,
+                  Expanded(
+                    child: Text(
+                      subValue,
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: dotColor,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
                 ],

@@ -1,9 +1,20 @@
 import 'dart:async';
+
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
-import 'dart:ui';
+
 import 'package:supabase_flutter/supabase_flutter.dart';
+
 import '../shared/lazy_indexed_stack.dart';
+import '../shared/liquid_glass_navigation_bar.dart';
 import '../shared/account_role.dart';
+import '../shared/external_uri.dart';
+import '../shared/app_error_handler.dart';
+import '../shared/refresh_coordinator.dart';
+import '../shared/app_failure.dart';
+import '../shared/app_state_widgets.dart';
+import '../shared/load_state.dart';
+import '../core/motion.dart';
 import '../main.dart'; // To access AppColors
 import 'student_profile_screen.dart';
 import 'student_payments_screen.dart';
@@ -28,13 +39,16 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
   String? _avatarUrl;
   int _currentIndex = 0;
   StreamSubscription<AdminAction>? _adminSub;
+  late final _profileRefresh = RefreshCoordinator(_loadProfile);
+  final _profileLoad = LoadStateController();
 
   @override
   void initState() {
     super.initState();
     final profile = widget.initialProfile;
     if (profile != null && profile.userId == _supabase.auth.currentUser?.id) {
-      _avatarUrl = profile.avatarUrl;
+      _avatarUrl = parseHttpsUri(profile.avatarUrl)?.toString();
+      _profileLoad.seed();
     } else {
       _fetchProfile();
     }
@@ -50,14 +64,18 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
           .listen((_) async {
             try {
               // Broadcasts are refresh hints; verify deletion with the server.
-              final profile = await _supabase.from('profiles').select('id')
-                  .eq('id', user.id).maybeSingle();
-              if (mounted && profile == null &&
+              final profile = await _supabase
+                  .from('profiles')
+                  .select('id')
+                  .eq('id', user.id)
+                  .maybeSingle();
+              if (mounted &&
+                  profile == null &&
                   _supabase.auth.currentUser?.id == user.id) {
                 await _supabase.auth.signOut();
               }
             } catch (error) {
-              debugPrint('Could not verify account deletion: $error');
+              reportAppError(error, source: 'student.account_deletion');
             }
           });
     }
@@ -65,6 +83,8 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
 
   @override
   void dispose() {
+    _profileRefresh.dispose();
+    _profileLoad.dispose();
     _adminSub?.cancel();
     super.dispose();
   }
@@ -76,23 +96,41 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
     });
   }
 
-  Future<void> _fetchProfile() async {
+  Future<void> _fetchProfile() => _profileRefresh.refresh();
+
+  Future<void> _loadProfile() async {
+    if (!mounted) return;
+    _profileLoad.begin();
     final user = _supabase.auth.currentUser;
-    if (user == null) return;
+    if (user == null) {
+      _avatarUrl = null;
+      _profileLoad.fail(const AppSessionExpiredException());
+      return;
+    }
     try {
       final res = await _supabase
           .from('profiles')
           .select('avatar_url')
           .eq('id', user.id)
-          .maybeSingle();
+          .maybeSingle()
+          .timeout(const Duration(seconds: 15));
 
-      if (mounted && res != null) {
+      if (mounted) {
+        if (_supabase.auth.currentUser?.id != user.id) {
+          throw const AppSessionExpiredException();
+        }
+        if (res == null) throw const AppPermissionDeniedException();
         setState(() {
-          _avatarUrl = res['avatar_url'] as String?;
+          _avatarUrl = parseHttpsUri(res['avatar_url'])?.toString();
         });
+        _profileLoad.succeed();
       }
     } catch (e) {
-      debugPrint('Error fetching avatar: $e');
+      reportAppError(e, source: 'student.avatar');
+      if (mounted) {
+        _profileLoad.fail(e);
+        if (!_profileLoad.hasLoaded) setState(() => _avatarUrl = null);
+      }
     }
   }
 
@@ -135,186 +173,147 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
             if (!didPop) _returnHome();
           },
           child: Scaffold(
-          extendBody: true,
-      backgroundColor: ThemeColors.surface,
-      appBar: AppBar(
-        backgroundColor: ThemeColors.surface0,
-        elevation: 1,
-        shadowColor: Colors.black.withValues(alpha: 0.2),
-        title: Row(
-          children: [
-            Icon(pageIcon, color: ThemeColors.brand700),
-            const SizedBox(width: 8),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text("Sabari's Nest", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: ThemeColors.brand700)),
-                Text(pageTitle, style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: ThemeColors.ink900)),
-              ],
-            ),
-          ],
-        ),
-        actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 16.0, left: 4.0),
-            child: BouncingButton(
-              onTap: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (context) => const StudentProfileScreen()),
-                ).then((_) {
-                  if (!mounted) return;
-                  _returnHome();
-                  // Refresh in case they updated their avatar
-                  _fetchProfile();
-                });
-              },
-              child: CircleAvatar(
-                backgroundColor: ThemeColors.brand700,
-                radius: 16,
-                backgroundImage: _avatarUrl != null ? NetworkImage(_avatarUrl!) : null,
-                child: _avatarUrl == null ? const Icon(Icons.person, color: Colors.white, size: 20) : null,
+            extendBody: true,
+            backgroundColor: ThemeColors.surface,
+            appBar: AppBar(
+              backgroundColor: ThemeColors.surface0,
+              elevation: 1,
+              shadowColor: Colors.black.withValues(alpha: 0.2),
+              title: Row(
+                children: [
+                  Icon(pageIcon, color: ThemeColors.brand700),
+                  const SizedBox(width: 8),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        "Sabari's Nest",
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 14,
+                          color: ThemeColors.brand700,
+                        ),
+                      ),
+                      Text(
+                        pageTitle,
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                          color: ThemeColors.ink900,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
               ),
-            ),
-          )
-        ],
-      ),
-      // IndexedStack preserves the state of all child screens
-      body: LazyIndexedStack(
-        index: _currentIndex,
-        children: [
-          StudentHomeScreen(
-            initialProfile: widget.initialProfile,
-            onNavigateTab: (index) {
-              setState(() {
-                _currentIndex = index;
-              });
-            },
-            onProfileRefresh: _fetchProfile,
-          ),
-          const StudentRoomScreen(),
-          const StudentPaymentsScreen(),
-          StudentTicketsScreen(onReturnHome: _returnHome),
-          const StudentOutpassScreen(),
-        ],
-      ),
-      bottomNavigationBar: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.only(left: 16, right: 16, bottom: 16),
-          child: Container(
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(30),
-              boxShadow: [
-                BoxShadow(
-                  color: ThemeColors.isDark 
-                      ? Colors.black.withValues(alpha: 0.3) 
-                      : ThemeColors.brand700.withValues(alpha: 0.15),
-                  blurRadius: 24,
-                  spreadRadius: 0,
-                  offset: const Offset(0, 8),
-                )
-              ],
-            ),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(30),
-              child: BackdropFilter(
-                filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
-                child: _buildNavBarContent(),
-              ),
-            ),
-          ),
-        ),
-      ),
-    ),
-  );
-      }
-    );
-}
-
-  Widget _buildNavBarContent() {
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 400),
-      curve: Curves.easeInOut,
-      padding: const EdgeInsets.symmetric(vertical: 8),
-      decoration: BoxDecoration(
-        color: ThemeColors.isDark
-            ? Colors.black.withValues(alpha: 0.65)
-            : const Color.fromARGB(
-                124,
-                255,
-                255,
-                255,
-              ).withValues(alpha: 0.55),
-        borderRadius: BorderRadius.circular(30),
-        border: Border.all(
-          color: ThemeColors.isDark
-              ? Colors.white.withValues(alpha: 0.1)
-              : Colors.white.withValues(alpha: 0.4),
-        ),
-      ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceAround,
-        children: [
-          _buildNavItem(Icons.home_outlined, Icons.home, 'Home', 0),
-          _buildNavItem(Icons.door_front_door_outlined, Icons.door_front_door, 'My Room', 1),
-          _buildNavItem(Icons.payments_outlined, Icons.payments, 'Payments', 2),
-          _buildNavItem(Icons.confirmation_number_outlined, Icons.confirmation_number, 'Tickets', 3),
-          _buildNavItem(Icons.badge_outlined, Icons.badge, 'Outpass', 4),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildNavItem(IconData icon, IconData activeIcon, String label, int index) {
-    final isSelected = _currentIndex == index;
-    return Expanded(
-      child: BouncingButton(
-        onTap: () {
-          setState(() {
-            _currentIndex = index;
-          });
-        },
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            AnimatedContainer(
-              duration: const Duration(milliseconds: 300),
-              curve: Curves.easeOutCubic,
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-              child: Icon(
-                isSelected ? activeIcon : icon,
-                color: isSelected 
-                    ? (ThemeColors.isDark ? ThemeColors.mint500 : ThemeColors.brand700) 
-                    : ThemeColors.ink500,
-                size: 24,
-              ),
-            ),
-            AnimatedContainer(
-              duration: const Duration(milliseconds: 300),
-              curve: Curves.easeOutCubic,
-              height: isSelected ? 18 : 0,
-              child: AnimatedOpacity(
-                duration: const Duration(milliseconds: 200),
-                opacity: isSelected ? 1.0 : 0.0,
-                child: Padding(
-                  padding: const EdgeInsets.only(top: 4),
-                  child: Text(
-                    label,
-                    style: TextStyle(
-                      color: ThemeColors.isDark ? ThemeColors.mint500 : ThemeColors.brand700,
-                      fontWeight: FontWeight.bold,
-                      fontSize: 10,
+              actions: [
+                Padding(
+                  padding: const EdgeInsets.only(right: 16.0, left: 4.0),
+                  child: Semantics(
+                    label: 'Open profile',
+                    child: BouncingButton(
+                      onTap: () {
+                        Navigator.push(
+                          context,
+                          MotionPageRoute(
+                            builder: (context) => const StudentProfileScreen(),
+                          ),
+                        ).then((_) {
+                          if (!mounted) return;
+                          _returnHome();
+                          // Refresh in case they updated their avatar
+                          _fetchProfile();
+                        });
+                      },
+                      child: SizedBox.square(
+                        dimension: 48,
+                        child: Center(
+                          child: CircleAvatar(
+                            backgroundColor: ThemeColors.brand700,
+                            radius: 16,
+                            backgroundImage: _avatarUrl != null
+                                ? ResizeImage(
+                                    NetworkImage(_avatarUrl!),
+                                    width: 128,
+                                  )
+                                : null,
+                            onBackgroundImageError: _avatarUrl == null
+                                ? null
+                                : (_, _) {},
+                            child: _avatarUrl == null
+                                ? const Icon(
+                                    Icons.person,
+                                    color: Colors.white,
+                                    size: 20,
+                                  )
+                                : null,
+                          ),
+                        ),
+                      ),
                     ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
                   ),
                 ),
+              ],
+            ),
+            // IndexedStack preserves the state of all child screens
+            body: LoadStateView(
+              state: _profileLoad,
+              onRetry: _fetchProfile,
+              loadingLabel: 'Loading profile…',
+              showCachedBanner: false,
+              child: LazyIndexedStack(
+                index: _currentIndex,
+                children: [
+                  StudentHomeScreen(
+                    initialProfile: widget.initialProfile,
+                    onNavigateTab: (index) {
+                      setState(() {
+                        _currentIndex = index;
+                      });
+                    },
+                    onProfileRefresh: _fetchProfile,
+                  ),
+                  const StudentRoomScreen(),
+                  const StudentPaymentsScreen(),
+                  StudentTicketsScreen(onReturnHome: _returnHome),
+                  const StudentOutpassScreen(),
+                ],
               ),
             ),
-          ],
-        ),
-      ),
+            bottomNavigationBar: LiquidGlassNavigationBar(
+              currentIndex: _currentIndex,
+              onTap: (index) => setState(() => _currentIndex = index),
+              destinations: const [
+                LiquidGlassDestination(
+                  icon: CupertinoIcons.house,
+                  selectedIcon: CupertinoIcons.house_fill,
+                  label: 'Home',
+                ),
+                LiquidGlassDestination(
+                  icon: CupertinoIcons.bed_double,
+                  selectedIcon: CupertinoIcons.bed_double_fill,
+                  label: 'My Room',
+                ),
+                LiquidGlassDestination(
+                  icon: CupertinoIcons.creditcard,
+                  selectedIcon: CupertinoIcons.creditcard_fill,
+                  label: 'Payments',
+                ),
+                LiquidGlassDestination(
+                  icon: CupertinoIcons.ticket,
+                  selectedIcon: CupertinoIcons.ticket_fill,
+                  label: 'Tickets',
+                ),
+                LiquidGlassDestination(
+                  icon: CupertinoIcons.person_crop_rectangle,
+                  selectedIcon: CupertinoIcons.person_crop_rectangle_fill,
+                  label: 'Outpass',
+                ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 }

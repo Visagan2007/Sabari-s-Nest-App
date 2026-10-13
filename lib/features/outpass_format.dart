@@ -1,0 +1,6 @@
+/// Keeps the existing short pass identifier without assuming a UUID length.
+String shortOutpassId(Object? value) {
+  final id = value?.toString().trim() ?? '';
+  if (id.isEmpty) return '00000000';
+  return id.substring(0, id.length < 8 ? id.length : 8).toUpperCase();
+}

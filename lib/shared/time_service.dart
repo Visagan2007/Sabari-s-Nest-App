@@ -1,8 +1,9 @@
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'app_error_handler.dart';
 
 /// Corrected instants and IST calendar values. Backend rules remain the
 /// authority for expiry, meal cutoffs and other sensitive decisions.
@@ -45,7 +46,7 @@ class TimeService {
       _setAnchor(corrected);
       await _cacheOffset();
     } catch (error) {
-      debugPrint('Time sync unavailable; using cached or device time: $error');
+      reportAppError(error, source: 'Time sync; using cached or device time');
     } finally {
       client.close();
     }
@@ -62,7 +63,7 @@ class TimeService {
         _offset = offset;
       }
     } catch (error) {
-      debugPrint('Could not load cached time: $error');
+      reportAppError(error, source: 'Load cached time');
     }
   }
 
@@ -75,7 +76,7 @@ class TimeService {
         DateTime.now().millisecondsSinceEpoch,
       );
     } catch (error) {
-      debugPrint('Could not cache time: $error');
+      reportAppError(error, source: 'Cache time');
     }
   }
 

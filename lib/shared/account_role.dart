@@ -57,16 +57,6 @@ Future<AccountProfile> loadAccountProfile(
   return AccountProfile.fromJson(profile, userId: userId);
 }
 
-/// UI routing only. Database policies must also protect the role column.
-Future<String> loadAccountRole(SupabaseClient client, String userId) async {
-  final profile = await client
-      .from('profiles')
-      .select('role')
-      .eq('id', userId)
-      .single();
-  return _validatedRole(profile['role']);
-}
-
 String _validatedRole(Object? value) {
   final role = value?.toString().trim().toLowerCase();
   if (!const {

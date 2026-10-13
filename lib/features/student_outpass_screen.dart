@@ -1,13 +1,23 @@
 import 'dart:convert';
+
 import 'package:flutter/material.dart';
+
+import '../core/motion.dart';
+
 import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:intl/intl.dart';
+
 import '../main.dart'; // AppColors
 import '../shared/frosted_glass_card.dart';
 import '../shared/bouncing_button.dart';
 import '../shared/time_service.dart';
 import '../shared/refresh_coordinator.dart';
+import '../shared/app_failure.dart';
+import '../shared/app_state_widgets.dart';
+import '../shared/load_state.dart';
+import 'outpass_format.dart';
+import 'outpass_actions.dart';
 
 class StudentOutpassScreen extends StatefulWidget {
   const StudentOutpassScreen({super.key});
@@ -19,10 +29,17 @@ class StudentOutpassScreen extends StatefulWidget {
 class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
   final _supabase = Supabase.instance.client;
   int _selectedTab = 0; // 0 = Active, 1 = New, 2 = Past
-  bool _isLoading = true;
+  final _loadState = LoadStateController();
+  bool _isWithdrawing = false;
   bool _isAdmin = false;
   late final _refresh = RefreshCoordinator(_loadData);
   final Set<String> _updatingPasses = {};
+  bool get _actionsBlocked =>
+      _isWithdrawing ||
+      _updatingPasses.isNotEmpty ||
+      !_loadState.hasLoaded ||
+      _loadState.isLoading ||
+      _loadState.error != null;
 
   // M2 Fix: Cache painter to avoid per-build allocation
   static final _dashedLinePainter = DashedLinePainter();
@@ -42,8 +59,8 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
   @override
   void initState() {
     super.initState();
+    _loadState.addListener(_onLoadChanged);
     _fetchData();
-
   }
 
   void _setupRealtimeSubscription() {
@@ -99,6 +116,7 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
   @override
   void dispose() {
     _refresh.dispose();
+    _loadState.dispose();
     if (_outpassesSubscription != null) {
       _supabase.removeChannel(_outpassesSubscription!);
     }
@@ -110,43 +128,60 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
 
   Future<void> _fetchData() => _refresh.refresh();
 
+  void _onLoadChanged() {
+    if (mounted) setState(() {});
+  }
+
   Future<void> _loadData() async {
     if (!mounted) return;
-    
-    // Only show full loading spinner if this is the initial load
-    if (_profile == null) {
-      setState(() => _isLoading = true);
-    }
 
+    _loadState.begin();
     final user = _supabase.auth.currentUser;
-    if (user == null) {
-      setState(() => _isLoading = false);
-      return;
-    }
 
     try {
+      if (user == null) throw const AppSessionExpiredException();
       // 1. Fetch Profile
       final profileRes = await _supabase
           .from('profiles')
           .select('name, room_no, bed_no, avatar_url, role')
           .eq('id', user.id)
-          .maybeSingle();
+          .maybeSingle()
+          .timeout(const Duration(seconds: 15));
 
-      if (!mounted) return;
-      _profile = profileRes;
+      if (!mounted || _supabase.auth.currentUser?.id != user.id) return;
+      if (profileRes == null) throw const AppSessionExpiredException();
 
-      final role = _profile?['role']?.toString().toLowerCase() ?? 'student';
+      final role = profileRes['role']?.toString().trim().toLowerCase();
+      if (!const {
+        'student',
+        'professional',
+        'admin',
+        'warden',
+        'staff',
+      }.contains(role)) {
+        throw const AppSessionExpiredException();
+      }
       final isAdmin = role == 'admin' || role == 'warden' || role == 'staff';
 
       // 2. Fetch Active Passes & Past Passes Concurrently with pagination/limits
       // This prevents N+1 fetching and unbounded table scans
-      var activeQuery = _supabase.from('outpasses')
-          .select('id, student_id, status, destination, purpose, leave_type, departure_time, return_time, created_at, profiles!outpasses_student_id_fkey(name, room_no)')
-          .or('status.eq.pending,status.eq.approved,status.eq.Pending,status.eq.Approved');
-          
-      var pastQuery = _supabase.from('outpasses')
-          .select('id, student_id, status, destination, purpose, leave_type, departure_time, return_time, created_at, profiles!outpasses_student_id_fkey(name, room_no)')
-          .or('status.eq.completed,status.eq.rejected,status.eq.expired,status.eq.Completed,status.eq.Rejected,status.eq.Expired');
+      var activeQuery = _supabase
+          .from('outpasses')
+          .select(
+            'id, student_id, status, destination, purpose, leave_type, departure_time, return_time, created_at, profiles!outpasses_student_id_fkey(name, room_no)',
+          )
+          .or(
+            'status.eq.pending,status.eq.approved,status.eq.Pending,status.eq.Approved',
+          );
+
+      var pastQuery = _supabase
+          .from('outpasses')
+          .select(
+            'id, student_id, status, destination, purpose, leave_type, departure_time, return_time, created_at, profiles!outpasses_student_id_fkey(name, room_no)',
+          )
+          .or(
+            'status.eq.completed,status.eq.rejected,status.eq.expired,status.eq.Completed,status.eq.Rejected,status.eq.Expired',
+          );
 
       if (!isAdmin) {
         activeQuery = activeQuery.eq('student_id', user.id);
@@ -156,9 +191,9 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
       final responses = await Future.wait([
         activeQuery.order('created_at', ascending: false),
         pastQuery.order('created_at', ascending: false).limit(50),
-      ]);
+      ]).timeout(const Duration(seconds: 15));
 
-      if (!mounted) return;
+      if (!mounted || _supabase.auth.currentUser?.id != user.id) return;
 
       final fetchedActive = List<Map<String, dynamic>>.from(responses[0]);
       final fetchedPast = List<Map<String, dynamic>>.from(responses[1]);
@@ -171,16 +206,18 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
       for (var op in fetchedActive) {
         final status = (op['status'] as String? ?? '').toLowerCase();
         final returnTimeStr = op['return_time'] as String?;
-        
+
         if (returnTimeStr != null) {
           final returnTime = DateTime.tryParse(returnTimeStr);
-          if (returnTime != null && (status == 'approved' || status == 'pending') && returnTime.isBefore(now)) {
+          if (returnTime != null &&
+              (status == 'approved' || status == 'pending') &&
+              returnTime.isBefore(now)) {
             // Pass expired locally, move it to history
             op['status'] = status == 'approved' ? 'completed' : 'expired';
             fetchedPast.insert(0, op);
-            
+
             // Expiry is enforced by the database, not by resident writes.
-            
+
             continue;
           }
         }
@@ -189,40 +226,65 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
       }
 
       fetchedPast.sort((a, b) {
-        final dateA = DateTime.tryParse(a['created_at'] ?? '') ?? DateTime(2000);
-        final dateB = DateTime.tryParse(b['created_at'] ?? '') ?? DateTime(2000);
+        final dateA =
+            DateTime.tryParse(a['created_at'] ?? '') ?? DateTime(2000);
+        final dateB =
+            DateTime.tryParse(b['created_at'] ?? '') ?? DateTime(2000);
         return dateB.compareTo(dateA); // Descending order
       });
 
       setState(() {
+        _profile = profileRes;
         _isAdmin = isAdmin;
         _activeOutpass = active;
         _allActiveOutpasses = allActive;
         _pastOutpasses = fetchedPast;
       });
+      _loadState.succeed();
       _setupRealtimeSubscription();
     } catch (e) {
-      debugPrint('Error fetching outpass data: $e');
-    } finally {
-      if (mounted) {
-        setState(() => _isLoading = false);
-      }
+      if (mounted) _loadState.fail(e);
     }
   }
 
-
   Future<void> _updateOutpassStatus(String outpassId, String newStatus) async {
-    if (!mounted || !_updatingPasses.add(outpassId)) return;
+    final userId = _supabase.auth.currentUser?.id;
+    if (mounted && userId == null) {
+      showAppFailure(
+        context,
+        const AppSessionExpiredException(),
+        fallback: 'Sign in to update an outpass.',
+      );
+      return;
+    }
+    if (!mounted ||
+        userId == null ||
+        !_loadState.hasLoaded ||
+        _loadState.error != null ||
+        _loadState.isLoading ||
+        _loadState.isRefreshing ||
+        _updatingPasses.isNotEmpty ||
+        !_updatingPasses.add(outpassId)) {
+      return;
+    }
     final originalActive = _activeOutpass;
     // OPTIMISTIC UI UPDATE
     // Instantly modify local lists without waiting for network
-    final originalAllActive = _allActiveOutpasses.map((pass) => Map<String, dynamic>.from(pass)).toList();
-    final originalPast = _pastOutpasses.map((pass) => Map<String, dynamic>.from(pass)).toList();
+    final originalAllActive = _allActiveOutpasses
+        .map((pass) => Map<String, dynamic>.from(pass))
+        .toList();
+    final originalPast = _pastOutpasses
+        .map((pass) => Map<String, dynamic>.from(pass))
+        .toList();
 
     setState(() {
-      final index = _allActiveOutpasses.indexWhere((o) => o['id'].toString() == outpassId);
+      final index = _allActiveOutpasses.indexWhere(
+        (o) => o['id'].toString() == outpassId,
+      );
       if (index != -1) {
-        final op = Map<String, dynamic>.from(_allActiveOutpasses.removeAt(index));
+        final op = Map<String, dynamic>.from(
+          _allActiveOutpasses.removeAt(index),
+        );
         op['status'] = newStatus;
         if (newStatus == 'rejected' || newStatus == 'completed') {
           _pastOutpasses.insert(0, op);
@@ -230,18 +292,29 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
           _allActiveOutpasses.insert(index, op);
         }
       }
-      _activeOutpass = _allActiveOutpasses.isEmpty ? null : _allActiveOutpasses.first;
+      _activeOutpass = _allActiveOutpasses.isEmpty
+          ? null
+          : _allActiveOutpasses.first;
     });
 
     try {
-      final userId = _supabase.auth.currentUser!.id;
-      await _supabase.from('outpasses').update({
-        'status': newStatus,
-        'approved_by': userId,
-      }).eq('id', outpassId).select('id').single();
-      
+      await _supabase
+          .from('outpasses')
+          .update({'status': newStatus, 'approved_by': userId})
+          .eq('id', outpassId)
+          .select('id')
+          .single()
+          .timeout(const Duration(seconds: 15));
+
       if (!mounted) return;
       HapticFeedback.lightImpact();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            newStatus == 'approved' ? 'Outpass approved.' : 'Outpass updated.',
+          ),
+        ),
+      );
     } catch (e) {
       // Revert if network call fails
       if (!mounted) return;
@@ -250,45 +323,68 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
         _pastOutpasses = originalPast;
         _activeOutpass = originalActive;
       });
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Error: $e')),
-      );
+      showActionFailure(context, e, fallback: 'Could not update this pass.');
     } finally {
       _updatingPasses.remove(outpassId);
+      if (mounted) await _fetchData();
     }
   }
 
   @override
   Widget build(BuildContext context) {
     return AnimatedContainer(
-      duration: const Duration(milliseconds: 350),
-      curve: Curves.easeInOut,
+      duration: AppMotion.durationOf(context, AppMotion.emphasized),
+      curve: AppMotion.move,
       color: ThemeColors.surface,
       child: Scaffold(
         backgroundColor: Colors.transparent,
-        body: _isLoading && _profile == null
-            ? Center(child: CircularProgressIndicator(color: ThemeColors.brand700))
-            : RefreshIndicator(
-                onRefresh: _fetchData,
-                color: ThemeColors.brand700,
-                backgroundColor: const Color(0xFF131514),
-                child: CustomScrollView(
-                  physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
-                  slivers: [
-                    SliverToBoxAdapter(
-                      child: _buildSegmentedControl(),
+        body: LoadStateView(
+          state: _loadState,
+          onRetry: _fetchData,
+          loadingLabel: 'Loading outpasses',
+          errorFallback: 'Could not load outpasses.',
+          child: Column(
+            children: [
+              MotionSwitcher(
+                animateSize: true,
+                retainOutgoing: false,
+                child: _updatingPasses.isNotEmpty || _isWithdrawing
+                    ? const MotionProgress(
+                        key: ValueKey('updating-pass'),
+                        child: LinearProgressIndicator(),
+                      )
+                    : const SizedBox.shrink(key: ValueKey('pass-idle')),
+              ),
+              Expanded(
+                child: RefreshIndicator(
+                  onRefresh: _fetchData,
+                  color: ThemeColors.brand700,
+                  backgroundColor: const Color(0xFF131514),
+                  child: CustomScrollView(
+                    physics: const AlwaysScrollableScrollPhysics(
+                      parent: BouncingScrollPhysics(),
                     ),
-                    ..._buildTabSlivers(),
-                    const SliverToBoxAdapter(child: SizedBox(height: 100)),
-                  ],
+                    slivers: [
+                      SliverToBoxAdapter(
+                        child: MotionEntrance(child: _buildSegmentedControl()),
+                      ),
+                      ..._buildTabSlivers(),
+                      const SliverToBoxAdapter(child: SizedBox(height: 100)),
+                    ],
+                  ),
                 ),
               ),
+            ],
+          ),
+        ),
       ),
     );
   }
 
   Widget _buildSegmentedControl() {
-    final activeCount = _isAdmin ? _allActiveOutpasses.length : (_activeOutpass != null ? 1 : 0);
+    final activeCount = _isAdmin
+        ? _allActiveOutpasses.length
+        : (_activeOutpass != null ? 1 : 0);
     final tabCount = _isAdmin ? 2 : 3;
     final visualIndex = (_isAdmin && _selectedTab == 2) ? 1 : _selectedTab;
     final isDark = ThemeColors.isDark;
@@ -297,8 +393,8 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
       color: ThemeColors.surface0,
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 350),
-        curve: Curves.easeInOut,
+        duration: AppMotion.durationOf(context, AppMotion.emphasized),
+        curve: AppMotion.move,
         height: 44,
         decoration: BoxDecoration(
           color: isDark ? const Color(0xFF141C18) : ThemeColors.surface100,
@@ -315,17 +411,17 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
             final tabWidth = constraints.maxWidth / tabCount;
             return Stack(
               children: [
-                // Sliding Active Indicator Pill with Spring Momentum
+                // Sliding indicator follows the shared emphasized motion.
                 AnimatedPositioned(
-                  duration: const Duration(milliseconds: 380),
-                  curve: Curves.easeOutBack,
+                  duration: AppMotion.durationOf(context, AppMotion.emphasized),
+                  curve: AppMotion.move,
                   left: (visualIndex * tabWidth) + 3,
                   top: 3,
                   bottom: 3,
                   width: tabWidth - 6,
                   child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 300),
-                    curve: Curves.easeOut,
+                    duration: AppMotion.durationOf(context, AppMotion.standard),
+                    curve: AppMotion.enter,
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(10),
                       gradient: isDark
@@ -344,7 +440,9 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                       ),
                       boxShadow: [
                         BoxShadow(
-                          color: Colors.black.withValues(alpha: isDark ? 0.45 : 0.08),
+                          color: Colors.black.withValues(
+                            alpha: isDark ? 0.45 : 0.08,
+                          ),
                           blurRadius: 8,
                           offset: const Offset(0, 2),
                         ),
@@ -377,7 +475,9 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                       title: 'Past History',
                       icon: Icons.history_rounded,
                       iconTurns: -0.25,
-                      badgeCount: _pastOutpasses.isNotEmpty ? _pastOutpasses.length : null,
+                      badgeCount: _pastOutpasses.isNotEmpty
+                          ? _pastOutpasses.length
+                          : null,
                     ),
                   ],
                 ),
@@ -403,125 +503,168 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
     return Expanded(
       child: Material(
         color: Colors.transparent,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(10),
-          splashColor: Colors.transparent,
-          highlightColor: Colors.transparent,
-          hoverColor: Colors.transparent,
-          onTap: () {
-            if (_selectedTab != index) {
-              HapticFeedback.selectionClick();
-              setState(() => _selectedTab = index);
-            }
-          },
-          child: AnimatedOpacity(
-            duration: const Duration(milliseconds: 250),
-            opacity: isActive ? 1.0 : 0.6,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 5),
-              child: Center(
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      // Animated Icon with Rotation & Spring Scale Pop
-                      AnimatedRotation(
-                        turns: isActive ? iconTurns : 0.0,
-                        duration: const Duration(milliseconds: 400),
-                        curve: Curves.easeOutBack,
-                        child: AnimatedScale(
-                          scale: isActive ? 1.08 : 0.95,
-                          duration: const Duration(milliseconds: 300),
-                          curve: Curves.easeOutBack,
-                          child: Icon(
-                            icon,
-                            size: 14,
-                            color: isActive ? ThemeColors.brand700 : ThemeColors.ink500,
+        child: MotionPress(
+          child: InkWell(
+            borderRadius: BorderRadius.circular(10),
+            splashColor: Colors.transparent,
+            highlightColor: Colors.transparent,
+            hoverColor: Colors.transparent,
+            onTap: () {
+              if (_selectedTab != index) {
+                HapticFeedback.selectionClick();
+                setState(() => _selectedTab = index);
+              }
+            },
+            child: AnimatedOpacity(
+              duration: AppMotion.durationOf(context, AppMotion.standard),
+              curve: AppMotion.enter,
+              opacity: isActive ? 1.0 : 0.6,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 5),
+                child: Center(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        // Coordinated icon rotation and scale.
+                        AnimatedRotation(
+                          turns: isActive ? iconTurns : 0.0,
+                          duration: AppMotion.durationOf(
+                            context,
+                            AppMotion.emphasized,
+                          ),
+                          curve: AppMotion.move,
+                          child: AnimatedScale(
+                            scale: isActive ? 1.08 : 0.95,
+                            duration: AppMotion.durationOf(
+                              context,
+                              AppMotion.standard,
+                            ),
+                            curve: AppMotion.move,
+                            child: Icon(
+                              icon,
+                              size: 14,
+                              color: isActive
+                                  ? ThemeColors.brand700
+                                  : ThemeColors.ink500,
+                            ),
                           ),
                         ),
-                      ),
-                      const SizedBox(width: 4),
-
-                      // Animated Label
-                      AnimatedDefaultTextStyle(
-                        duration: const Duration(milliseconds: 250),
-                        overflow: TextOverflow.ellipsis,
-                        maxLines: 1,
-                        style: TextStyle(
-                          fontFamily: 'Inter',
-                          fontSize: 11,
-                          fontWeight: isActive ? FontWeight.bold : FontWeight.w500,
-                          letterSpacing: -0.15,
-                          color: isActive
-                              ? (isDark ? Colors.white : ThemeColors.ink900)
-                              : ThemeColors.ink500,
-                        ),
-                        child: Text(title),
-                      ),
-
-                      // Live Dot or Badge Counter
-                      if (badgeCount != null) ...[
                         const SizedBox(width: 4),
-                        AnimatedContainer(
-                          duration: const Duration(milliseconds: 250),
-                          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                          constraints: const BoxConstraints(minWidth: 16, minHeight: 16),
-                          decoration: BoxDecoration(
+
+                        // Animated Label
+                        AnimatedDefaultTextStyle(
+                          duration: AppMotion.durationOf(
+                            context,
+                            AppMotion.standard,
+                          ),
+                          curve: AppMotion.enter,
+                          overflow: TextOverflow.ellipsis,
+                          maxLines: 1,
+                          style: TextStyle(
+                            fontFamily: 'Inter',
+                            fontSize: 11,
+                            fontWeight: isActive
+                                ? FontWeight.bold
+                                : FontWeight.w500,
+                            letterSpacing: -0.15,
                             color: isActive
-                                ? (isDark ? const Color(0xFF81C784) : ThemeColors.brand700)
-                                : (isDark ? const Color(0xFF1E2D25) : ThemeColors.mint100),
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(
-                              color: (isActive ? Colors.white : ThemeColors.brand700)
-                                  .withValues(alpha: 0.25),
-                              width: 0.8,
-                            ),
-                            boxShadow: isActive
-                                ? [
-                                    BoxShadow(
-                                      color: (isDark ? const Color(0xFF81C784) : ThemeColors.brand700)
-                                          .withValues(alpha: 0.25),
-                                      blurRadius: 4,
-                                      offset: const Offset(0, 1),
-                                    ),
-                                  ]
-                                : null,
+                                ? (isDark ? Colors.white : ThemeColors.ink900)
+                                : ThemeColors.ink500,
                           ),
-                          child: Center(
-                            child: Text(
-                              '$badgeCount',
-                              style: TextStyle(
-                                fontSize: 9.5,
-                                fontWeight: FontWeight.bold,
-                                color: isActive
-                                    ? (isDark ? const Color(0xFF0F1A13) : Colors.white)
-                                    : (isDark ? const Color(0xFF81C784) : ThemeColors.brand700),
-                                height: 1.1,
+                          child: Text(title),
+                        ),
+
+                        // Live Dot or Badge Counter
+                        if (badgeCount != null) ...[
+                          const SizedBox(width: 4),
+                          AnimatedContainer(
+                            duration: AppMotion.durationOf(
+                              context,
+                              AppMotion.standard,
+                            ),
+                            curve: AppMotion.enter,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 5,
+                              vertical: 1,
+                            ),
+                            constraints: const BoxConstraints(
+                              minWidth: 16,
+                              minHeight: 16,
+                            ),
+                            decoration: BoxDecoration(
+                              color: isActive
+                                  ? (isDark
+                                        ? const Color(0xFF81C784)
+                                        : ThemeColors.brand700)
+                                  : (isDark
+                                        ? const Color(0xFF1E2D25)
+                                        : ThemeColors.mint100),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color:
+                                    (isActive
+                                            ? Colors.white
+                                            : ThemeColors.brand700)
+                                        .withValues(alpha: 0.25),
+                                width: 0.8,
+                              ),
+                              boxShadow: isActive
+                                  ? [
+                                      BoxShadow(
+                                        color:
+                                            (isDark
+                                                    ? const Color(0xFF81C784)
+                                                    : ThemeColors.brand700)
+                                                .withValues(alpha: 0.25),
+                                        blurRadius: 4,
+                                        offset: const Offset(0, 1),
+                                      ),
+                                    ]
+                                  : null,
+                            ),
+                            child: Center(
+                              child: Text(
+                                '$badgeCount',
+                                style: TextStyle(
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.bold,
+                                  color: isActive
+                                      ? (isDark
+                                            ? const Color(0xFF0F1A13)
+                                            : Colors.white)
+                                      : (isDark
+                                            ? const Color(0xFF81C784)
+                                            : ThemeColors.brand700),
+                                  height: 1.1,
+                                ),
                               ),
                             ),
                           ),
-                        ),
-                      ] else if (showLiveDot) ...[
-                        const SizedBox(width: 4),
-                        Container(
-                          width: 5.5,
-                          height: 5.5,
-                          decoration: BoxDecoration(
-                            color: ThemeColors.brand700,
-                            shape: BoxShape.circle,
-                            boxShadow: [
-                              BoxShadow(
-                                color: ThemeColors.brand700.withValues(alpha: 0.6),
-                                blurRadius: 3,
-                                spreadRadius: 0.5,
-                              ),
-                            ],
+                        ] else if (showLiveDot) ...[
+                          const SizedBox(width: 4),
+                          Container(
+                            width: 5.5,
+                            height: 5.5,
+                            decoration: BoxDecoration(
+                              color: ThemeColors.brand700,
+                              shape: BoxShape.circle,
+                              boxShadow: [
+                                BoxShadow(
+                                  color: ThemeColors.brand700.withValues(
+                                    alpha: 0.6,
+                                  ),
+                                  blurRadius: 3,
+                                  spreadRadius: 0.5,
+                                ),
+                              ],
+                            ),
                           ),
-                        ),
+                        ],
                       ],
-                    ],
+                    ),
                   ),
                 ),
               ),
@@ -535,15 +678,23 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
   List<Widget> _buildTabSlivers() {
     if (_selectedTab == 0) {
       if (_isAdmin) {
-        return _buildOutpassSlivers(_allActiveOutpasses, 'ACTIVE PASSES', 'No students have active gate passes.');
+        return _buildOutpassSlivers(
+          _allActiveOutpasses,
+          'ACTIVE PASSES',
+          'No students have active gate passes.',
+        );
       } else {
         return [
           SliverToBoxAdapter(
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16.0),
-              child: _activeOutpass != null ? _buildActivePass() : _buildNoActivePass(),
+              child: MotionSwitcher(
+                child: _activeOutpass != null
+                    ? _buildActivePass()
+                    : _buildNoActivePass(),
+              ),
             ),
-          )
+          ),
         ];
       }
     } else if (_selectedTab == 1) {
@@ -551,24 +702,14 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
         SliverToBoxAdapter(
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16.0),
-            child: TweenAnimationBuilder<double>(
+            child: MotionEntrance(
               key: const ValueKey('new-outpass-tab'),
-              tween: Tween<double>(begin: 0.0, end: 1.0),
-              duration: const Duration(milliseconds: 350),
-              curve: Curves.easeOutCubic,
-              builder: (context, progress, child) {
-                return Transform.translate(
-                  offset: Offset(0, 18 * (1.0 - progress)),
-                  child: Opacity(
-                    opacity: progress.clamp(0.0, 1.0),
-                    child: child,
-                  ),
-                );
-              },
+              index: 1,
               child: NewOutpassRequestForm(
                 key: const ValueKey('new-outpass-form'),
                 profile: _profile,
                 activePass: _activeOutpass,
+                enabled: !_actionsBlocked,
                 onViewActivePass: () => setState(() => _selectedTab = 0),
                 onPassCancelled: _fetchData,
                 onSubmitted: () {
@@ -578,10 +719,14 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
               ),
             ),
           ),
-        )
+        ),
       ];
     } else {
-      return _buildOutpassSlivers(_pastOutpasses, 'PAST HISTORY', 'No past outpasses yet.');
+      return _buildOutpassSlivers(
+        _pastOutpasses,
+        'PAST HISTORY',
+        'No past outpasses yet.',
+      );
     }
   }
 
@@ -590,20 +735,9 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
     final roomNo = _profile?['room_no'] ?? '—';
     final studentName = _profile?['name'] ?? 'Resident';
 
-    return TweenAnimationBuilder<double>(
+    return MotionEntrance(
       key: const ValueKey('no-active-pass'),
-      tween: Tween<double>(begin: 0.0, end: 1.0),
-      duration: const Duration(milliseconds: 350),
-      curve: Curves.easeOutCubic,
-      builder: (context, progress, child) {
-        return Transform.translate(
-          offset: Offset(0, 18 * (1.0 - progress)),
-          child: Opacity(
-            opacity: progress.clamp(0.0, 1.0),
-            child: child,
-          ),
-        );
-      },
+      index: 1,
       child: Column(
         children: [
           // 1. Hero Empty State Card
@@ -615,12 +749,21 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
               children: [
                 // Top Status Beacon Pill
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 4,
+                  ),
                   decoration: BoxDecoration(
-                    color: isDark ? const Color(0xFF1E2D25) : ThemeColors.mint100,
+                    color: isDark
+                        ? const Color(0xFF1E2D25)
+                        : ThemeColors.mint100,
                     borderRadius: BorderRadius.circular(16),
                     border: Border.all(
-                      color: (isDark ? const Color(0xFF81C784) : ThemeColors.brand700).withValues(alpha: 0.3),
+                      color:
+                          (isDark
+                                  ? const Color(0xFF81C784)
+                                  : ThemeColors.brand700)
+                              .withValues(alpha: 0.3),
                       width: 1,
                     ),
                   ),
@@ -635,7 +778,9 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                           shape: BoxShape.circle,
                           boxShadow: [
                             BoxShadow(
-                              color: ThemeColors.brand700.withValues(alpha: 0.6),
+                              color: ThemeColors.brand700.withValues(
+                                alpha: 0.6,
+                              ),
                               blurRadius: 4,
                               spreadRadius: 1,
                             ),
@@ -676,7 +821,9 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                     ),
                     boxShadow: [
                       BoxShadow(
-                        color: ThemeColors.brand700.withValues(alpha: isDark ? 0.2 : 0.1),
+                        color: ThemeColors.brand700.withValues(
+                          alpha: isDark ? 0.2 : 0.1,
+                        ),
                         blurRadius: 16,
                         spreadRadius: 2,
                       ),
@@ -740,7 +887,11 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                       child: const Row(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          Icon(Icons.add_circle_outline_rounded, color: Colors.white, size: 18),
+                          Icon(
+                            Icons.add_circle_outline_rounded,
+                            color: Colors.white,
+                            size: 18,
+                          ),
                           SizedBox(width: 8),
                           Text(
                             'Request New Outpass',
@@ -751,7 +902,11 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                             ),
                           ),
                           SizedBox(width: 4),
-                          Icon(Icons.arrow_forward_rounded, color: Colors.white, size: 16),
+                          Icon(
+                            Icons.arrow_forward_rounded,
+                            color: Colors.white,
+                            size: 16,
+                          ),
                         ],
                       ),
                     ),
@@ -766,10 +921,14 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
           Container(
             padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
-              color: isDark ? const Color(0xFF141C18) : ThemeColors.surface100.withValues(alpha: 0.6),
+              color: isDark
+                  ? const Color(0xFF141C18)
+                  : ThemeColors.surface100.withValues(alpha: 0.6),
               borderRadius: BorderRadius.circular(16),
               border: Border.all(
-                color: isDark ? Colors.white.withValues(alpha: 0.06) : ThemeColors.borderCard,
+                color: isDark
+                    ? Colors.white.withValues(alpha: 0.06)
+                    : ThemeColors.borderCard,
               ),
             ),
             child: Column(
@@ -777,7 +936,11 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
               children: [
                 Row(
                   children: [
-                    Icon(Icons.info_outline_rounded, size: 16, color: ThemeColors.brand700),
+                    Icon(
+                      Icons.info_outline_rounded,
+                      size: 16,
+                      color: ThemeColors.brand700,
+                    ),
                     const SizedBox(width: 6),
                     Text(
                       'Hostel Exit Guidelines',
@@ -863,7 +1026,12 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
     final name = _profile?['name'] ?? 'Resident Student';
     final roomNo = _profile?['room_no'] ?? '—';
     final bedNo = _profile?['bed_no'] ?? '—';
-    final initials = name.split(' ').map((w) => w.isNotEmpty ? w[0] : '').take(2).join().toUpperCase();
+    final initials = name
+        .split(' ')
+        .map((w) => w.isNotEmpty ? w[0] : '')
+        .take(2)
+        .join()
+        .toUpperCase();
     final status = (op['status'] as String? ?? 'pending').toLowerCase();
     final isApproved = status == 'approved';
     final isPending = status == 'pending';
@@ -872,17 +1040,31 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
     final leaveType = op['leave_type'] as String? ?? 'Day Out';
 
     // Parse DateTime objects
-    final depDateTime = op['departure_time'] != null ? TimeService.parseIst(op['departure_time']) : null;
-    final retDateTime = op['return_time'] != null ? TimeService.parseIst(op['return_time']) : null;
+    final depDateTime = op['departure_time'] != null
+        ? TimeService.parseIst(op['departure_time'])
+        : null;
+    final retDateTime = op['return_time'] != null
+        ? TimeService.parseIst(op['return_time'])
+        : null;
 
-    final depDateStr = depDateTime != null ? _dayMonthFormat.format(depDateTime) : '—';
-    final depTimeStr = depDateTime != null ? _timeFormat.format(depDateTime) : '—';
-    final retDateStr = retDateTime != null ? _dayMonthFormat.format(retDateTime) : '—';
-    final retTimeStr = retDateTime != null ? _timeFormat.format(retDateTime) : '—';
+    final depDateStr = depDateTime != null
+        ? _dayMonthFormat.format(depDateTime)
+        : '—';
+    final depTimeStr = depDateTime != null
+        ? _timeFormat.format(depDateTime)
+        : '—';
+    final retDateStr = retDateTime != null
+        ? _dayMonthFormat.format(retDateTime)
+        : '—';
+    final retTimeStr = retDateTime != null
+        ? _timeFormat.format(retDateTime)
+        : '—';
 
     // Duration computation
     String durationStr = '—';
-    if (depDateTime != null && retDateTime != null && retDateTime.isAfter(depDateTime)) {
+    if (depDateTime != null &&
+        retDateTime != null &&
+        retDateTime.isAfter(depDateTime)) {
       final diff = retDateTime.difference(depDateTime);
       final h = diff.inHours;
       final m = diff.inMinutes % 60;
@@ -890,7 +1072,7 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
     }
 
     // Token ID
-    final outpassId = op['id']?.toString().substring(0, 8).toUpperCase() ?? '00000000';
+    final outpassId = shortOutpassId(op['id']);
     final token = '#OUT-$outpassId';
 
     // Live Curfew Status & Timeline computation
@@ -898,7 +1080,9 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
     String curfewHeadline = '';
     String curfewSubtitle = '';
     String statusBadgeText = isApproved ? 'APPROVED' : 'UNDER REVIEW';
-    Color curfewStatusColor = isApproved ? ThemeColors.brand700 : ThemeColors.statusWarning;
+    Color curfewStatusColor = isApproved
+        ? ThemeColors.brand700
+        : ThemeColors.statusWarning;
     double? progressRatio;
 
     if (isApproved) {
@@ -917,7 +1101,9 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
         final m = diff.inMinutes % 60;
         curfewHeadline = h > 0 ? 'Curfew in ${h}h ${m}m' : 'Curfew in ${m}m';
         curfewSubtitle = 'Return to hostel by $retTimeStr (Gate 1)';
-        curfewStatusColor = h <= 1 ? const Color(0xFFF59E0B) : (isDark ? const Color(0xFF81C784) : ThemeColors.brand700);
+        curfewStatusColor = h <= 1
+            ? const Color(0xFFF59E0B)
+            : (isDark ? const Color(0xFF81C784) : ThemeColors.brand700);
         statusBadgeText = 'ACTIVE • OUTSIDE';
 
         if (depDateTime != null && retDateTime.isAfter(depDateTime)) {
@@ -931,7 +1117,8 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
         final diff = now.difference(retDateTime);
         final h = diff.inHours;
         final m = diff.inMinutes % 60;
-        curfewHeadline = 'Curfew Exceeded by ${h > 0 ? "${h}h ${m}m" : "${m}m"}';
+        curfewHeadline =
+            'Curfew Exceeded by ${h > 0 ? "${h}h ${m}m" : "${m}m"}';
         curfewSubtitle = 'Report to Gate 1 security & warden desk immediately';
         curfewStatusColor = ThemeColors.statusDanger;
         statusBadgeText = 'OVERDUE';
@@ -949,20 +1136,9 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
       statusBadgeText = 'PENDING';
     }
 
-    return TweenAnimationBuilder<double>(
+    return MotionEntrance(
       key: const ValueKey('active-pass'),
-      tween: Tween<double>(begin: 0.0, end: 1.0),
-      duration: const Duration(milliseconds: 380),
-      curve: Curves.easeOutCubic,
-      builder: (context, progress, child) {
-        return Transform.translate(
-          offset: Offset(0, 18 * (1.0 - progress)),
-          child: Opacity(
-            opacity: progress.clamp(0.0, 1.0),
-            child: child,
-          ),
-        );
-      },
+      index: 1,
       child: Column(
         children: [
           // 1. TOP LIVE STATUS & CURFEW HERO CARD
@@ -979,7 +1155,9 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
               ),
               boxShadow: [
                 BoxShadow(
-                  color: curfewStatusColor.withValues(alpha: isDark ? 0.2 : 0.08),
+                  color: curfewStatusColor.withValues(
+                    alpha: isDark ? 0.2 : 0.08,
+                  ),
                   blurRadius: 10,
                   offset: const Offset(0, 2),
                 ),
@@ -1021,7 +1199,10 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                       ],
                     ),
                     Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2.5),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 2.5,
+                      ),
                       decoration: BoxDecoration(
                         color: curfewStatusColor.withValues(alpha: 0.18),
                         borderRadius: BorderRadius.circular(10),
@@ -1049,7 +1230,9 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                     curfewSubtitle,
                     style: TextStyle(
                       fontSize: 11.5,
-                      color: isDark ? const Color(0xFFB0C4B8) : ThemeColors.ink500,
+                      color: isDark
+                          ? const Color(0xFFB0C4B8)
+                          : ThemeColors.ink500,
                     ),
                   ),
                 ),
@@ -1059,13 +1242,17 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                     padding: const EdgeInsets.only(left: 16),
                     child: ClipRRect(
                       borderRadius: BorderRadius.circular(4),
-                      child: LinearProgressIndicator(
-                        value: progressRatio,
-                        backgroundColor: isDark
-                            ? Colors.white.withValues(alpha: 0.08)
-                            : Colors.black.withValues(alpha: 0.06),
-                        valueColor: AlwaysStoppedAnimation<Color>(curfewStatusColor),
-                        minHeight: 4,
+                      child: MotionProgress(
+                        child: LinearProgressIndicator(
+                          value: progressRatio,
+                          backgroundColor: isDark
+                              ? Colors.white.withValues(alpha: 0.08)
+                              : Colors.black.withValues(alpha: 0.06),
+                          valueColor: AlwaysStoppedAnimation<Color>(
+                            curfewStatusColor,
+                          ),
+                          minHeight: 4,
+                        ),
                       ),
                     ),
                   ),
@@ -1082,7 +1269,9 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
               color: isDark ? const Color(0xFF141C18) : Colors.white,
               borderRadius: BorderRadius.circular(18),
               border: Border.all(
-                color: isDark ? Colors.white.withValues(alpha: 0.08) : ThemeColors.borderCard,
+                color: isDark
+                    ? Colors.white.withValues(alpha: 0.08)
+                    : ThemeColors.borderCard,
               ),
               boxShadow: [
                 BoxShadow(
@@ -1103,7 +1292,9 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                           ? [const Color(0xFF1C2721), const Color(0xFF141E19)]
                           : [const Color(0xFF2C4F46), const Color(0xFF3B675C)],
                     ),
-                    borderRadius: const BorderRadius.vertical(top: Radius.circular(17)),
+                    borderRadius: const BorderRadius.vertical(
+                      top: Radius.circular(17),
+                    ),
                   ),
                   child: Column(
                     children: [
@@ -1112,7 +1303,11 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                         children: [
                           Row(
                             children: [
-                              Icon(Icons.confirmation_number_outlined, color: Colors.white.withValues(alpha: 0.85), size: 14),
+                              Icon(
+                                Icons.confirmation_number_outlined,
+                                color: Colors.white.withValues(alpha: 0.85),
+                                size: 14,
+                              ),
                               const SizedBox(width: 6),
                               Text(
                                 "SABARI'S NEST RESIDENCE",
@@ -1126,7 +1321,10 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                             ],
                           ),
                           Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2.5),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 2.5,
+                            ),
                             decoration: BoxDecoration(
                               color: Colors.white.withValues(alpha: 0.18),
                               borderRadius: BorderRadius.circular(10),
@@ -1177,7 +1375,10 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                               HapticFeedback.selectionClick();
                             },
                             child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 9,
+                                vertical: 4.5,
+                              ),
                               decoration: BoxDecoration(
                                 color: Colors.white.withValues(alpha: 0.18),
                                 borderRadius: BorderRadius.circular(12),
@@ -1198,7 +1399,11 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                                     ),
                                   ),
                                   const SizedBox(width: 4),
-                                  const Icon(Icons.copy_rounded, color: Colors.white, size: 11),
+                                  const Icon(
+                                    Icons.copy_rounded,
+                                    color: Colors.white,
+                                    size: 11,
+                                  ),
                                 ],
                               ),
                             ),
@@ -1211,18 +1416,32 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
 
                 // Resident Profile Strip
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 12,
+                  ),
                   decoration: BoxDecoration(
-                    color: isDark ? const Color(0xFF18221D) : ThemeColors.surface50,
+                    color: isDark
+                        ? const Color(0xFF18221D)
+                        : ThemeColors.surface50,
                   ),
                   child: Row(
                     children: [
                       CircleAvatar(
                         radius: 17,
                         backgroundColor: ThemeColors.brand100,
-                        backgroundImage: _profile?['avatar_url'] != null ? NetworkImage(_profile!['avatar_url']) : null,
+                        backgroundImage: _profile?['avatar_url'] != null
+                            ? NetworkImage(_profile!['avatar_url'])
+                            : null,
                         child: _profile?['avatar_url'] == null
-                            ? Text(initials, style: TextStyle(color: ThemeColors.brand700, fontSize: 12, fontWeight: FontWeight.bold))
+                            ? Text(
+                                initials,
+                                style: TextStyle(
+                                  color: ThemeColors.brand700,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              )
                             : null,
                       ),
                       const SizedBox(width: 10),
@@ -1243,21 +1462,35 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                             const SizedBox(height: 1),
                             Text(
                               'Room $roomNo • Bed $bedNo • Resident',
-                              style: TextStyle(color: ThemeColors.ink500, fontSize: 11),
+                              style: TextStyle(
+                                color: ThemeColors.ink500,
+                                fontSize: 11,
+                              ),
                             ),
                           ],
                         ),
                       ),
                       Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 3,
+                        ),
                         decoration: BoxDecoration(
-                          color: (isDark ? const Color(0xFF81C784) : ThemeColors.brand700).withValues(alpha: 0.12),
+                          color:
+                              (isDark
+                                      ? const Color(0xFF81C784)
+                                      : ThemeColors.brand700)
+                                  .withValues(alpha: 0.12),
                           borderRadius: BorderRadius.circular(8),
                         ),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Icon(Icons.shield_outlined, size: 12, color: ThemeColors.brand700),
+                            Icon(
+                              Icons.shield_outlined,
+                              size: 12,
+                              color: ThemeColors.brand700,
+                            ),
                             const SizedBox(width: 4),
                             Text(
                               'Verified',
@@ -1282,7 +1515,9 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                       height: 22,
                       decoration: BoxDecoration(
                         color: ThemeColors.surface,
-                        borderRadius: const BorderRadius.horizontal(right: Radius.circular(11)),
+                        borderRadius: const BorderRadius.horizontal(
+                          right: Radius.circular(11),
+                        ),
                       ),
                     ),
                     Expanded(child: CustomPaint(painter: _dashedLinePainter)),
@@ -1291,7 +1526,9 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                       height: 22,
                       decoration: BoxDecoration(
                         color: ThemeColors.surface,
-                        borderRadius: const BorderRadius.horizontal(left: Radius.circular(11)),
+                        borderRadius: const BorderRadius.horizontal(
+                          left: Radius.circular(11),
+                        ),
                       ),
                     ),
                   ],
@@ -1312,7 +1549,11 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                               children: [
                                 Row(
                                   children: [
-                                    Icon(Icons.flight_takeoff_rounded, size: 14, color: ThemeColors.brand700),
+                                    Icon(
+                                      Icons.flight_takeoff_rounded,
+                                      size: 14,
+                                      color: ThemeColors.brand700,
+                                    ),
                                     const SizedBox(width: 4),
                                     Text(
                                       'DEPARTURE',
@@ -1350,19 +1591,32 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                           Column(
                             children: [
                               Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 3,
+                                ),
                                 decoration: BoxDecoration(
-                                  color: isDark ? const Color(0xFF1E2D25) : ThemeColors.mint100,
+                                  color: isDark
+                                      ? const Color(0xFF1E2D25)
+                                      : ThemeColors.mint100,
                                   borderRadius: BorderRadius.circular(10),
                                   border: Border.all(
-                                    color: (isDark ? const Color(0xFF81C784) : ThemeColors.brand700).withValues(alpha: 0.25),
+                                    color:
+                                        (isDark
+                                                ? const Color(0xFF81C784)
+                                                : ThemeColors.brand700)
+                                            .withValues(alpha: 0.25),
                                     width: 1,
                                   ),
                                 ),
                                 child: Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
-                                    Icon(Icons.timelapse_rounded, size: 12, color: ThemeColors.brand700),
+                                    Icon(
+                                      Icons.timelapse_rounded,
+                                      size: 12,
+                                      color: ThemeColors.brand700,
+                                    ),
                                     const SizedBox(width: 4),
                                     Text(
                                       durationStr,
@@ -1378,9 +1632,21 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                               const SizedBox(height: 4),
                               Row(
                                 children: [
-                                  Container(width: 16, height: 1, color: ThemeColors.borderCard),
-                                  Icon(Icons.arrow_forward_rounded, size: 11, color: ThemeColors.ink300),
-                                  Container(width: 16, height: 1, color: ThemeColors.borderCard),
+                                  Container(
+                                    width: 16,
+                                    height: 1,
+                                    color: ThemeColors.borderCard,
+                                  ),
+                                  Icon(
+                                    Icons.arrow_forward_rounded,
+                                    size: 11,
+                                    color: ThemeColors.ink300,
+                                  ),
+                                  Container(
+                                    width: 16,
+                                    height: 1,
+                                    color: ThemeColors.borderCard,
+                                  ),
                                 ],
                               ),
                             ],
@@ -1394,7 +1660,11 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                                 Row(
                                   mainAxisAlignment: MainAxisAlignment.end,
                                   children: [
-                                    const Icon(Icons.flight_land_rounded, size: 14, color: Color(0xFFF59E0B)),
+                                    const Icon(
+                                      Icons.flight_land_rounded,
+                                      size: 14,
+                                      color: Color(0xFFF59E0B),
+                                    ),
                                     const SizedBox(width: 4),
                                     Text(
                                       'RETURN CURFEW',
@@ -1436,10 +1706,14 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                       Container(
                         padding: const EdgeInsets.all(12),
                         decoration: BoxDecoration(
-                          color: isDark ? const Color(0xFF19221E) : ThemeColors.surface100.withValues(alpha: 0.7),
+                          color: isDark
+                              ? const Color(0xFF19221E)
+                              : ThemeColors.surface100.withValues(alpha: 0.7),
                           borderRadius: BorderRadius.circular(12),
                           border: Border.all(
-                            color: isDark ? Colors.white.withValues(alpha: 0.05) : ThemeColors.borderCard,
+                            color: isDark
+                                ? Colors.white.withValues(alpha: 0.05)
+                                : ThemeColors.borderCard,
                           ),
                         ),
                         child: Column(
@@ -1450,15 +1724,22 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                                   width: 26,
                                   height: 26,
                                   decoration: BoxDecoration(
-                                    color: ThemeColors.brand700.withValues(alpha: 0.12),
+                                    color: ThemeColors.brand700.withValues(
+                                      alpha: 0.12,
+                                    ),
                                     shape: BoxShape.circle,
                                   ),
-                                  child: Icon(Icons.location_on_rounded, size: 14, color: ThemeColors.brand700),
+                                  child: Icon(
+                                    Icons.location_on_rounded,
+                                    size: 14,
+                                    color: ThemeColors.brand700,
+                                  ),
                                 ),
                                 const SizedBox(width: 8),
                                 Expanded(
                                   child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
                                     children: [
                                       Text(
                                         'DESTINATION',
@@ -1486,10 +1767,14 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                             ),
                             if (purpose.isNotEmpty) ...[
                               Padding(
-                                padding: const EdgeInsets.symmetric(vertical: 8),
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 8,
+                                ),
                                 child: Divider(
                                   height: 1,
-                                  color: isDark ? Colors.white.withValues(alpha: 0.05) : ThemeColors.borderCard,
+                                  color: isDark
+                                      ? Colors.white.withValues(alpha: 0.05)
+                                      : ThemeColors.borderCard,
                                 ),
                               ),
                               Row(
@@ -1498,15 +1783,21 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                                     width: 26,
                                     height: 26,
                                     decoration: BoxDecoration(
-                                      color: const Color(0xFFF59E0B).withValues(alpha: 0.12),
+                                      color: const Color(0xFFF59E0B)
+                                          .withValues(alpha: 0.12),
                                       shape: BoxShape.circle,
                                     ),
-                                    child: const Icon(Icons.edit_note_rounded, size: 14, color: Color(0xFFF59E0B)),
+                                    child: const Icon(
+                                      Icons.edit_note_rounded,
+                                      size: 14,
+                                      color: Color(0xFFF59E0B),
+                                    ),
                                   ),
                                   const SizedBox(width: 8),
                                   Expanded(
                                     child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
                                       children: [
                                         Text(
                                           'PURPOSE / REASON',
@@ -1542,10 +1833,14 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                       Container(
                         padding: const EdgeInsets.all(12),
                         decoration: BoxDecoration(
-                          color: isDark ? const Color(0xFF0F1512) : const Color(0xFFF4F6F5),
+                          color: isDark
+                              ? const Color(0xFF0F1512)
+                              : const Color(0xFFF4F6F5),
                           borderRadius: BorderRadius.circular(12),
                           border: Border.all(
-                            color: isDark ? Colors.white.withValues(alpha: 0.06) : ThemeColors.borderCard,
+                            color: isDark
+                                ? Colors.white.withValues(alpha: 0.06)
+                                : ThemeColors.borderCard,
                           ),
                         ),
                         child: Column(
@@ -1555,7 +1850,11 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                               children: [
                                 Row(
                                   children: [
-                                    Icon(Icons.qr_code_scanner_rounded, size: 13, color: ThemeColors.brand700),
+                                    Icon(
+                                      Icons.qr_code_scanner_rounded,
+                                      size: 13,
+                                      color: ThemeColors.brand700,
+                                    ),
                                     const SizedBox(width: 5),
                                     Text(
                                       'GATE SCANNER CODE',
@@ -1563,7 +1862,9 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                                         fontSize: 9.5,
                                         fontWeight: FontWeight.bold,
                                         letterSpacing: 0.8,
-                                        color: isDark ? const Color(0xFF81C784) : ThemeColors.brand700,
+                                        color: isDark
+                                            ? const Color(0xFF81C784)
+                                            : ThemeColors.brand700,
                                       ),
                                     ),
                                   ],
@@ -1587,7 +1888,9 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                               width: double.infinity,
                               child: CustomPaint(
                                 painter: BarcodeCustomPainter(
-                                  color: isDark ? Colors.white.withValues(alpha: 0.85) : Colors.black87,
+                                  color: isDark
+                                      ? Colors.white.withValues(alpha: 0.85)
+                                      : Colors.black87,
                                 ),
                               ),
                             ),
@@ -1628,7 +1931,9 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
           // 3. ACTION BUTTONS & SAFETY SHORTCUTS
           if (isPending) ...[
             BouncingButton(
-              onTap: () => _confirmWithdrawPass(op['id'].toString()),
+              onTap: _actionsBlocked
+                  ? null
+                  : () => _confirmWithdrawPass(op['id'].toString()),
               child: Container(
                 width: double.infinity,
                 padding: const EdgeInsets.symmetric(vertical: 12),
@@ -1642,7 +1947,11 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    Icon(Icons.cancel_outlined, size: 16, color: ThemeColors.statusDanger),
+                    Icon(
+                      Icons.cancel_outlined,
+                      size: 16,
+                      color: ThemeColors.statusDanger,
+                    ),
                     const SizedBox(width: 8),
                     Text(
                       'Cancel & Withdraw Request',
@@ -1657,12 +1966,18 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
               ),
             ),
             const SizedBox(height: 8),
-            TextButton.icon(
-              onPressed: () => _showHostelHelpSheet(context),
-              icon: Icon(Icons.support_agent_rounded, size: 15, color: ThemeColors.ink500),
-              label: Text(
-                'Need Urgent Approval? Contact Warden',
-                style: TextStyle(fontSize: 12, color: ThemeColors.ink500),
+            MotionPress(
+              child: TextButton.icon(
+                onPressed: () => _showHostelHelpSheet(context),
+                icon: Icon(
+                  Icons.support_agent_rounded,
+                  size: 15,
+                  color: ThemeColors.ink500,
+                ),
+                label: Text(
+                  'Need Urgent Approval? Contact Warden',
+                  style: TextStyle(fontSize: 12, color: ThemeColors.ink500),
+                ),
               ),
             ),
           ] else ...[
@@ -1690,7 +2005,11 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                       child: const Row(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          Icon(Icons.copy_rounded, color: Colors.white, size: 16),
+                          Icon(
+                            Icons.copy_rounded,
+                            color: Colors.white,
+                            size: 16,
+                          ),
                           SizedBox(width: 6),
                           Text(
                             'Copy Token',
@@ -1712,16 +2031,24 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                     child: Container(
                       height: 46,
                       decoration: BoxDecoration(
-                        color: isDark ? const Color(0xFF1E2822) : ThemeColors.surface100,
+                        color: isDark
+                            ? const Color(0xFF1E2822)
+                            : ThemeColors.surface100,
                         borderRadius: BorderRadius.circular(12),
                         border: Border.all(
-                          color: isDark ? Colors.white.withValues(alpha: 0.08) : ThemeColors.borderCard,
+                          color: isDark
+                              ? Colors.white.withValues(alpha: 0.08)
+                              : ThemeColors.borderCard,
                         ),
                       ),
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          Icon(Icons.support_agent_rounded, size: 16, color: ThemeColors.brand700),
+                          Icon(
+                            Icons.support_agent_rounded,
+                            size: 16,
+                            color: ThemeColors.brand700,
+                          ),
                           const SizedBox(width: 6),
                           Text(
                             'Hostel Helpline',
@@ -1746,7 +2073,7 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
 
   void _showHostelHelpSheet(BuildContext context) {
     final isDark = ThemeColors.isDark;
-    showModalBottomSheet(
+    showMotionBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
@@ -1756,7 +2083,9 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
             color: isDark ? const Color(0xFF161F1A) : Colors.white,
             borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
             border: Border.all(
-              color: isDark ? Colors.white.withValues(alpha: 0.08) : ThemeColors.borderCard,
+              color: isDark
+                  ? Colors.white.withValues(alpha: 0.08)
+                  : ThemeColors.borderCard,
             ),
           ),
           padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
@@ -1785,7 +2114,11 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                       color: ThemeColors.brand700.withValues(alpha: 0.15),
                       shape: BoxShape.circle,
                     ),
-                    child: Icon(Icons.support_agent_rounded, color: ThemeColors.brand700, size: 20),
+                    child: Icon(
+                      Icons.support_agent_rounded,
+                      color: ThemeColors.brand700,
+                      size: 20,
+                    ),
                   ),
                   const SizedBox(width: 12),
                   Column(
@@ -1801,7 +2134,10 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                       ),
                       Text(
                         'Sabari\'s Nest Campus Support',
-                        style: TextStyle(fontSize: 12, color: ThemeColors.ink500),
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: ThemeColors.ink500,
+                        ),
                       ),
                     ],
                   ),
@@ -1833,7 +2169,9 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
               Container(
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
-                  color: isDark ? const Color(0xFF231C13) : const Color(0xFFFEF3C7),
+                  color: isDark
+                      ? const Color(0xFF231C13)
+                      : const Color(0xFFFEF3C7),
                   borderRadius: BorderRadius.circular(12),
                   border: Border.all(
                     color: const Color(0xFFF59E0B).withValues(alpha: 0.3),
@@ -1842,7 +2180,11 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Icon(Icons.warning_amber_rounded, color: Color(0xFFF59E0B), size: 18),
+                    const Icon(
+                      Icons.warning_amber_rounded,
+                      color: Color(0xFFF59E0B),
+                      size: 18,
+                    ),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
@@ -1850,7 +2192,9 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                         style: TextStyle(
                           fontSize: 11.5,
                           height: 1.4,
-                          color: isDark ? const Color(0xFFFCD34D) : const Color(0xFF92400E),
+                          color: isDark
+                              ? const Color(0xFFFCD34D)
+                              : const Color(0xFF92400E),
                           fontWeight: FontWeight.w500,
                         ),
                       ),
@@ -1878,7 +2222,9 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
         color: isDark ? const Color(0xFF1E2822) : ThemeColors.surface100,
         borderRadius: BorderRadius.circular(14),
         border: Border.all(
-          color: isDark ? Colors.white.withValues(alpha: 0.06) : ThemeColors.borderCard,
+          color: isDark
+              ? Colors.white.withValues(alpha: 0.06)
+              : ThemeColors.borderCard,
         ),
       ),
       child: Row(
@@ -1928,7 +2274,11 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Icon(Icons.phone_rounded, size: 12, color: Colors.white),
+                  const Icon(
+                    Icons.phone_rounded,
+                    size: 12,
+                    color: Colors.white,
+                  ),
                   const SizedBox(width: 4),
                   Text(
                     phone,
@@ -1948,62 +2298,127 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
   }
 
   Future<void> _confirmWithdrawPass(String passId) async {
-    final confirmed = await showDialog<bool>(
+    if (!mounted ||
+        _isWithdrawing ||
+        _updatingPasses.isNotEmpty ||
+        !_loadState.hasLoaded ||
+        _loadState.error != null ||
+        _loadState.isLoading ||
+        _loadState.isRefreshing) {
+      return;
+    }
+    final userId = _supabase.auth.currentUser?.id;
+    if (userId == null) {
+      showAppFailure(
+        context,
+        const AppSessionExpiredException(),
+        fallback: 'Sign in to withdraw an outpass.',
+      );
+      return;
+    }
+    final confirmed = await showMotionDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: ThemeColors.isDark ? const Color(0xFF1C2721) : Colors.white,
+        backgroundColor: ThemeColors.isDark
+            ? const Color(0xFF1C2721)
+            : Colors.white,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         title: Text(
           'Withdraw Request?',
-          style: TextStyle(color: ThemeColors.ink900, fontWeight: FontWeight.bold),
+          style: TextStyle(
+            color: ThemeColors.ink900,
+            fontWeight: FontWeight.bold,
+          ),
         ),
         content: Text(
           'Are you sure you want to cancel this pending outpass request? You will be able to submit a new request immediately.',
           style: TextStyle(color: ThemeColors.ink500, fontSize: 13),
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: Text('Keep It', style: TextStyle(color: ThemeColors.ink500)),
-          ),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: ThemeColors.statusDanger,
-              foregroundColor: Colors.white,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+          MotionPress(
+            child: TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: Text(
+                'Keep It',
+                style: TextStyle(color: ThemeColors.ink500),
+              ),
             ),
-            child: const Text('Withdraw', style: TextStyle(fontWeight: FontWeight.bold)),
+          ),
+          MotionPress(
+            child: ElevatedButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: ThemeColors.statusDanger,
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(8),
+                ),
+              ),
+              child: const Text(
+                'Withdraw',
+                style: TextStyle(fontWeight: FontWeight.bold),
+              ),
+            ),
           ),
         ],
       ),
     );
 
-    if (confirmed == true && mounted) {
+    if (confirmed == true &&
+        mounted &&
+        _supabase.auth.currentUser?.id == userId &&
+        _updatingPasses.add(passId)) {
       try {
-        setState(() => _isLoading = true);
-        await _supabase.from('outpasses').update({'status': 'rejected'}).eq('id', passId).select('id').single();
+        setState(() => _isWithdrawing = true);
+        await withdrawPendingOutpass(
+          _supabase,
+          passId: passId,
+          residentId: userId,
+        );
         HapticFeedback.lightImpact();
         if (!mounted) return;
-        _fetchData();
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Outpass request withdrawn.')),
+        );
+        await _fetchData();
       } catch (e) {
         if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error withdrawing request: $e')),
+        showActionFailure(
+          context,
+          e,
+          fallback: 'Could not withdraw this request.',
         );
       } finally {
-        if (mounted) setState(() => _isLoading = false);
+        _updatingPasses.remove(passId);
+        if (mounted) setState(() => _isWithdrawing = false);
       }
     }
   }
 
-
-  List<Widget> _buildOutpassSlivers(List<Map<String, dynamic>> list, String title, String emptyMsg, {int? limit}) {
+  List<Widget> _buildOutpassSlivers(
+    List<Map<String, dynamic>> list,
+    String title,
+    String emptyMsg, {
+    int? limit,
+  }) {
     if (list.isEmpty) {
       return [
+        SliverPadding(
+          key: ValueKey('outpass-list-$title'),
+          padding: const EdgeInsets.symmetric(horizontal: 16.0),
+          sliver: MotionSliverList<Map<String, dynamic>>(
+            key: ValueKey('outpass-rows-$title'),
+            items: const [],
+            itemKey: (op) => op['id'] ?? op,
+            itemBuilder: (_, _, _) => const SizedBox.shrink(),
+          ),
+        ),
         SliverToBoxAdapter(
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 16.0),
+            padding: const EdgeInsets.symmetric(
+              horizontal: 16.0,
+              vertical: 16.0,
+            ),
             child: FrostedGlassCard(
               useBlur: false,
               padding: const EdgeInsets.symmetric(vertical: 36, horizontal: 24),
@@ -2015,20 +2430,37 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                     width: 54,
                     height: 54,
                     decoration: BoxDecoration(
-                      color: ThemeColors.isDark ? const Color(0xFF161F1A) : ThemeColors.mint100,
+                      color: ThemeColors.isDark
+                          ? const Color(0xFF161F1A)
+                          : ThemeColors.mint100,
                       shape: BoxShape.circle,
                     ),
-                    child: Icon(Icons.history_toggle_off_rounded, size: 26, color: ThemeColors.brand700),
+                    child: Icon(
+                      Icons.history_toggle_off_rounded,
+                      size: 26,
+                      color: ThemeColors.brand700,
+                    ),
                   ),
                   const SizedBox(height: 14),
-                  Text('No Records Found', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: ThemeColors.ink900)),
+                  Text(
+                    'No Records Found',
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.bold,
+                      color: ThemeColors.ink900,
+                    ),
+                  ),
                   const SizedBox(height: 4),
-                  Text(emptyMsg, style: TextStyle(color: ThemeColors.ink500, fontSize: 13), textAlign: TextAlign.center),
+                  Text(
+                    emptyMsg,
+                    style: TextStyle(color: ThemeColors.ink500, fontSize: 13),
+                    textAlign: TextAlign.center,
+                  ),
                 ],
               ),
             ),
           ),
-        )
+        ),
       ];
     }
 
@@ -2070,47 +2502,67 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
         ),
       ),
       SliverPadding(
+        key: ValueKey('outpass-list-$title'),
         padding: const EdgeInsets.symmetric(horizontal: 16.0),
-        sliver: SliverList(
-          delegate: SliverChildBuilderDelegate(
-            (context, index) {
-              final op = displayList[index];
-              final status = (op['status'] as String? ?? 'pending').toLowerCase();
+        sliver: MotionSliverList<Map<String, dynamic>>(
+          key: ValueKey('outpass-rows-$title'),
+          items: displayList,
+          itemKey: (op) => op['id'] ?? op,
+          itemBuilder: (context, op, index) {
+            final status = (op['status'] as String? ?? 'pending').toLowerCase();
 
-              Widget? actions;
-              if (_isAdmin && status == 'pending' && op['id'] != null) {
-                final fullId = op['id'].toString();
-                actions = Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    TextButton(
-                      onPressed: () => _updateOutpassStatus(fullId, 'rejected'),
-                      child: Text('Reject', style: TextStyle(color: ThemeColors.statusDanger, fontWeight: FontWeight.bold)),
+            Widget? actions;
+            if (_isAdmin && status == 'pending' && op['id'] != null) {
+              final fullId = op['id'].toString();
+              actions = Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  MotionPress(
+                    enabled: !_actionsBlocked,
+                    child: TextButton(
+                      onPressed: _actionsBlocked
+                          ? null
+                          : () => _updateOutpassStatus(fullId, 'rejected'),
+                      child: Text(
+                        'Reject',
+                        style: TextStyle(
+                          color: ThemeColors.statusDanger,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
                     ),
-                    const SizedBox(width: 8),
-                    ElevatedButton(
-                      onPressed: () => _updateOutpassStatus(fullId, 'approved'),
+                  ),
+                  const SizedBox(width: 8),
+                  MotionPress(
+                    enabled: !_actionsBlocked,
+                    child: ElevatedButton(
+                      onPressed: _actionsBlocked
+                          ? null
+                          : () => _updateOutpassStatus(fullId, 'approved'),
                       style: ElevatedButton.styleFrom(
                         backgroundColor: ThemeColors.brand700,
                         foregroundColor: Colors.white,
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
                         elevation: 0,
                       ),
-                      child: const Text('Approve', style: TextStyle(fontWeight: FontWeight.bold)),
+                      child: const Text(
+                        'Approve',
+                        style: TextStyle(fontWeight: FontWeight.bold),
+                      ),
                     ),
-                  ],
-                );
-              }
-
-              return OutpassHistoryCard(
-                key: ValueKey(op['id'] ?? index),
-                outpass: op,
-                index: index,
-                actions: actions,
+                  ),
+                ],
               );
-            },
-            childCount: displayList.length,
-          ),
+            }
+
+            return OutpassHistoryCard(
+              key: ValueKey(op['id'] ?? index),
+              outpass: op,
+              actions: actions,
+            );
+          },
         ),
       ),
     ];
@@ -2119,15 +2571,9 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
 
 class OutpassHistoryCard extends StatefulWidget {
   final Map<String, dynamic> outpass;
-  final int index;
   final Widget? actions;
 
-  const OutpassHistoryCard({
-    super.key,
-    required this.outpass,
-    required this.index,
-    this.actions,
-  });
+  const OutpassHistoryCard({super.key, required this.outpass, this.actions});
 
   @override
   State<OutpassHistoryCard> createState() => _OutpassHistoryCardState();
@@ -2150,14 +2596,26 @@ class _OutpassHistoryCardState extends State<OutpassHistoryCard> {
     // Dates & Times
     final depRaw = op['departure_time'];
     final retRaw = op['return_time'];
-    final depParsed = depRaw != null ? TimeService.parseIst(depRaw.toString()) : null;
-    final retParsed = retRaw != null ? TimeService.parseIst(retRaw.toString()) : null;
-    final depDate = depParsed != null ? _StudentOutpassScreenState._dateFormat.format(depParsed) : '—';
-    final depTime = depParsed != null ? _StudentOutpassScreenState._timeFormat.format(depParsed) : '—';
-    final retDate = retParsed != null ? _StudentOutpassScreenState._dateFormat.format(retParsed) : '—';
-    final retTime = retParsed != null ? _StudentOutpassScreenState._timeFormat.format(retParsed) : '—';
+    final depParsed = depRaw != null
+        ? TimeService.parseIst(depRaw.toString())
+        : null;
+    final retParsed = retRaw != null
+        ? TimeService.parseIst(retRaw.toString())
+        : null;
+    final depDate = depParsed != null
+        ? _StudentOutpassScreenState._dateFormat.format(depParsed)
+        : '—';
+    final depTime = depParsed != null
+        ? _StudentOutpassScreenState._timeFormat.format(depParsed)
+        : '—';
+    final retDate = retParsed != null
+        ? _StudentOutpassScreenState._dateFormat.format(retParsed)
+        : '—';
+    final retTime = retParsed != null
+        ? _StudentOutpassScreenState._timeFormat.format(retParsed)
+        : '—';
 
-    final outpassId = op['id']?.toString().substring(0, 8).toUpperCase() ?? '00000000';
+    final outpassId = shortOutpassId(op['id']);
     final token = '#OUT-$outpassId';
 
     // Status config with vibrant badges
@@ -2192,24 +2650,13 @@ class _OutpassHistoryCardState extends State<OutpassHistoryCard> {
         statusIcon = Icons.hourglass_top_rounded;
     }
 
-    return TweenAnimationBuilder<double>(
-      tween: Tween<double>(begin: 0.0, end: 1.0),
-      duration: Duration(milliseconds: 320 + (widget.index * 60).clamp(0, 360)),
-      curve: Curves.easeOutCubic,
-      builder: (context, progress, child) {
-        return Transform.translate(
-          offset: Offset(0, 20 * (1.0 - progress)),
-          child: Opacity(
-            opacity: progress.clamp(0.0, 1.0),
-            child: child,
-          ),
-        );
-      },
-      child: FrostedGlassCard(
-        useBlur: false,
-        padding: EdgeInsets.zero,
-        margin: const EdgeInsets.only(bottom: 12),
-        borderRadius: 16,
+    return FrostedGlassCard(
+      useBlur: false,
+      padding: EdgeInsets.zero,
+      margin: const EdgeInsets.only(bottom: 12),
+      borderRadius: 16,
+      child: MotionPress(
+        enabled: widget.actions == null,
         child: InkWell(
           borderRadius: BorderRadius.circular(16),
           onTap: () {
@@ -2270,7 +2717,10 @@ class _OutpassHistoryCardState extends State<OutpassHistoryCard> {
                                 ),
                                 Text(
                                   ' • ',
-                                  style: TextStyle(color: ThemeColors.ink500, fontSize: 11),
+                                  style: TextStyle(
+                                    color: ThemeColors.ink500,
+                                    fontSize: 11,
+                                  ),
                                 ),
                               ],
                               Text(
@@ -2290,7 +2740,10 @@ class _OutpassHistoryCardState extends State<OutpassHistoryCard> {
 
                     // Status Badge Chip
                     Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3.5),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 9,
+                        vertical: 3.5,
+                      ),
                       decoration: BoxDecoration(
                         color: statusBg,
                         borderRadius: BorderRadius.circular(20),
@@ -2336,7 +2789,10 @@ class _OutpassHistoryCardState extends State<OutpassHistoryCard> {
 
                 // Middle Box: Travel Schedule
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
                   decoration: BoxDecoration(
                     color: isDark
                         ? Colors.white.withValues(alpha: 0.03)
@@ -2357,22 +2813,37 @@ class _OutpassHistoryCardState extends State<OutpassHistoryCard> {
                           children: [
                             Row(
                               children: [
-                                Icon(Icons.arrow_upward_rounded, size: 12, color: ThemeColors.brand700),
+                                Icon(
+                                  Icons.arrow_upward_rounded,
+                                  size: 12,
+                                  color: ThemeColors.brand700,
+                                ),
                                 const SizedBox(width: 4),
                                 Text(
                                   'Departure',
-                                  style: TextStyle(fontSize: 10.5, color: ThemeColors.ink500, fontWeight: FontWeight.w500),
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    color: ThemeColors.ink500,
+                                    fontWeight: FontWeight.w500,
+                                  ),
                                 ),
                               ],
                             ),
                             const SizedBox(height: 3),
                             Text(
                               depDate,
-                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: ThemeColors.ink900),
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                                color: ThemeColors.ink900,
+                              ),
                             ),
                             Text(
                               depTime,
-                              style: TextStyle(fontSize: 11, color: ThemeColors.ink500),
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: ThemeColors.ink500,
+                              ),
                             ),
                           ],
                         ),
@@ -2382,7 +2853,9 @@ class _OutpassHistoryCardState extends State<OutpassHistoryCard> {
                       Container(
                         padding: const EdgeInsets.all(6),
                         decoration: BoxDecoration(
-                          color: isDark ? const Color(0xFF1E2823) : ThemeColors.mint100,
+                          color: isDark
+                              ? const Color(0xFF1E2823)
+                              : ThemeColors.mint100,
                           shape: BoxShape.circle,
                         ),
                         child: Icon(
@@ -2402,20 +2875,35 @@ class _OutpassHistoryCardState extends State<OutpassHistoryCard> {
                               children: [
                                 Text(
                                   'Return',
-                                  style: TextStyle(fontSize: 10.5, color: ThemeColors.ink500, fontWeight: FontWeight.w500),
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    color: ThemeColors.ink500,
+                                    fontWeight: FontWeight.w500,
+                                  ),
                                 ),
                                 const SizedBox(width: 4),
-                                Icon(Icons.arrow_downward_rounded, size: 12, color: ThemeColors.statusWarning),
+                                Icon(
+                                  Icons.arrow_downward_rounded,
+                                  size: 12,
+                                  color: ThemeColors.statusWarning,
+                                ),
                               ],
                             ),
                             const SizedBox(height: 3),
                             Text(
                               retDate,
-                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: ThemeColors.ink900),
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                                color: ThemeColors.ink900,
+                              ),
                             ),
                             Text(
                               retTime,
-                              style: TextStyle(fontSize: 11, color: ThemeColors.ink500),
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: ThemeColors.ink500,
+                              ),
                             ),
                           ],
                         ),
@@ -2426,15 +2914,17 @@ class _OutpassHistoryCardState extends State<OutpassHistoryCard> {
 
                 // Expandable Details Section with AnimatedSize
                 AnimatedSize(
-                  duration: const Duration(milliseconds: 280),
-                  curve: Curves.easeOutCubic,
+                  duration: AppMotion.durationOf(context, AppMotion.standard),
+                  curve: AppMotion.enter,
                   child: _isExpanded
                       ? Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             const SizedBox(height: 12),
                             Divider(
-                              color: isDark ? Colors.white.withValues(alpha: 0.08) : ThemeColors.borderCard,
+                              color: isDark
+                                  ? Colors.white.withValues(alpha: 0.08)
+                                  : ThemeColors.borderCard,
                               height: 1,
                             ),
                             const SizedBox(height: 12),
@@ -2457,7 +2947,9 @@ class _OutpassHistoryCardState extends State<OutpassHistoryCard> {
                                     icon: Icons.info_outline_rounded,
                                     iconColor: ThemeColors.accentYellow,
                                     label: 'Purpose',
-                                    value: purpose.isNotEmpty ? purpose : 'Not specified',
+                                    value: purpose.isNotEmpty
+                                        ? purpose
+                                        : 'Not specified',
                                   ),
                                 ),
                               ],
@@ -2485,18 +2977,29 @@ class _OutpassHistoryCardState extends State<OutpassHistoryCard> {
                         HapticFeedback.lightImpact();
                       },
                       child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3.5,
+                        ),
                         decoration: BoxDecoration(
-                          color: isDark ? const Color(0xFF141C18) : ThemeColors.surface100,
+                          color: isDark
+                              ? const Color(0xFF141C18)
+                              : ThemeColors.surface100,
                           borderRadius: BorderRadius.circular(6),
                           border: Border.all(
-                            color: isDark ? Colors.white.withValues(alpha: 0.08) : Colors.black.withValues(alpha: 0.04),
+                            color: isDark
+                                ? Colors.white.withValues(alpha: 0.08)
+                                : Colors.black.withValues(alpha: 0.04),
                           ),
                         ),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Icon(Icons.confirmation_number_outlined, size: 11, color: ThemeColors.brand700),
+                            Icon(
+                              Icons.confirmation_number_outlined,
+                              size: 11,
+                              color: ThemeColors.brand700,
+                            ),
                             const SizedBox(width: 5),
                             Text(
                               token,
@@ -2508,7 +3011,11 @@ class _OutpassHistoryCardState extends State<OutpassHistoryCard> {
                               ),
                             ),
                             const SizedBox(width: 4),
-                            Icon(Icons.copy_rounded, size: 10, color: ThemeColors.ink500),
+                            Icon(
+                              Icons.copy_rounded,
+                              size: 10,
+                              color: ThemeColors.ink500,
+                            ),
                           ],
                         ),
                       ),
@@ -2529,8 +3036,11 @@ class _OutpassHistoryCardState extends State<OutpassHistoryCard> {
                         const SizedBox(width: 2),
                         AnimatedRotation(
                           turns: _isExpanded ? 0.5 : 0.0,
-                          duration: const Duration(milliseconds: 280),
-                          curve: Curves.easeOutBack,
+                          duration: AppMotion.durationOf(
+                            context,
+                            AppMotion.standard,
+                          ),
+                          curve: AppMotion.move,
                           child: Icon(
                             Icons.keyboard_arrow_down_rounded,
                             size: 16,
@@ -2558,7 +3068,9 @@ class _OutpassHistoryCardState extends State<OutpassHistoryCard> {
     return Container(
       padding: const EdgeInsets.all(8),
       decoration: BoxDecoration(
-        color: ThemeColors.isDark ? const Color(0xFF161F1A) : ThemeColors.surface50,
+        color: ThemeColors.isDark
+            ? const Color(0xFF161F1A)
+            : ThemeColors.surface50,
         borderRadius: BorderRadius.circular(10),
       ),
       child: Column(
@@ -2570,14 +3082,22 @@ class _OutpassHistoryCardState extends State<OutpassHistoryCard> {
               const SizedBox(width: 4),
               Text(
                 label,
-                style: TextStyle(fontSize: 10.5, color: ThemeColors.ink500, fontWeight: FontWeight.w500),
+                style: TextStyle(
+                  fontSize: 10.5,
+                  color: ThemeColors.ink500,
+                  fontWeight: FontWeight.w500,
+                ),
               ),
             ],
           ),
           const SizedBox(height: 3),
           Text(
             value,
-            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: ThemeColors.ink900),
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: ThemeColors.ink900,
+            ),
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
           ),
@@ -2585,7 +3105,6 @@ class _OutpassHistoryCardState extends State<OutpassHistoryCard> {
       ),
     );
   }
-
 }
 
 class DashedLinePainter extends CustomPainter {
@@ -2595,12 +3114,16 @@ class DashedLinePainter extends CustomPainter {
       ..color = ThemeColors.borderCard
       ..strokeWidth = 2
       ..style = PaintingStyle.stroke;
-      
+
     double dashWidth = 5;
     double dashSpace = 3;
     double startX = 0;
     while (startX < size.width) {
-      canvas.drawLine(Offset(startX, size.height / 2), Offset(startX + dashWidth, size.height / 2), paint);
+      canvas.drawLine(
+        Offset(startX, size.height / 2),
+        Offset(startX + dashWidth, size.height / 2),
+        paint,
+      );
       startX += dashWidth + dashSpace;
     }
   }
@@ -2621,9 +3144,66 @@ class BarcodeCustomPainter extends CustomPainter {
 
     // Pattern of relative bar widths and gaps for realistic barcode
     const pattern = [
-      3, 1, 2, 2, 4, 1, 2, 3, 1, 4, 2, 1, 3, 2, 1, 2, 4, 1, 2, 3,
-      1, 2, 3, 4, 1, 2, 1, 3, 2, 4, 1, 2, 3, 1, 2, 4, 2, 1, 3, 2,
-      4, 1, 2, 1, 3, 2, 1, 4, 2, 3, 1, 2, 1, 4, 3, 2, 1, 2, 4, 1,
+      3,
+      1,
+      2,
+      2,
+      4,
+      1,
+      2,
+      3,
+      1,
+      4,
+      2,
+      1,
+      3,
+      2,
+      1,
+      2,
+      4,
+      1,
+      2,
+      3,
+      1,
+      2,
+      3,
+      4,
+      1,
+      2,
+      1,
+      3,
+      2,
+      4,
+      1,
+      2,
+      3,
+      1,
+      2,
+      4,
+      2,
+      1,
+      3,
+      2,
+      4,
+      1,
+      2,
+      1,
+      3,
+      2,
+      1,
+      4,
+      2,
+      3,
+      1,
+      2,
+      1,
+      4,
+      3,
+      2,
+      1,
+      2,
+      4,
+      1,
     ];
 
     double totalUnits = 0;
@@ -2652,7 +3232,8 @@ class BarcodeCustomPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant BarcodeCustomPainter oldDelegate) => oldDelegate.color != color;
+  bool shouldRepaint(covariant BarcodeCustomPainter oldDelegate) =>
+      oldDelegate.color != color;
 }
 
 class NewOutpassRequestForm extends StatefulWidget {
@@ -2661,6 +3242,7 @@ class NewOutpassRequestForm extends StatefulWidget {
   final VoidCallback? onViewActivePass;
   final VoidCallback? onPassCancelled;
   final VoidCallback onSubmitted;
+  final bool enabled;
 
   const NewOutpassRequestForm({
     super.key,
@@ -2669,6 +3251,7 @@ class NewOutpassRequestForm extends StatefulWidget {
     this.onViewActivePass,
     this.onPassCancelled,
     required this.onSubmitted,
+    this.enabled = true,
   });
 
   @override
@@ -2785,7 +3368,10 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
           _returnTime = const TimeOfDay(hour: 21, minute: 0);
         } else {
           final nextHour = (now.minute > 30) ? (now.hour + 1) % 24 : now.hour;
-          _departureTime = TimeOfDay(hour: nextHour < 8 ? 8 : nextHour, minute: (now.minute > 30) ? 0 : 30);
+          _departureTime = TimeOfDay(
+            hour: nextHour < 8 ? 8 : nextHour,
+            minute: (now.minute > 30) ? 0 : 30,
+          );
           _returnDate = _departureDate;
           _returnTime = const TimeOfDay(hour: 21, minute: 0);
         }
@@ -2818,13 +3404,22 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
         _departureDate = DateTime(now.year, now.month, now.day);
         _departureTime = TimeOfDay(hour: now.hour, minute: now.minute);
         final emergencyReturn = now.add(const Duration(hours: 4));
-        _returnDate = DateTime.utc(emergencyReturn.year, emergencyReturn.month, emergencyReturn.day);
-        _returnTime = TimeOfDay(hour: emergencyReturn.hour, minute: emergencyReturn.minute);
+        _returnDate = DateTime.utc(
+          emergencyReturn.year,
+          emergencyReturn.month,
+          emergencyReturn.day,
+        );
+        _returnTime = TimeOfDay(
+          hour: emergencyReturn.hour,
+          minute: emergencyReturn.minute,
+        );
         break;
 
       case 'Late Curfew':
         _departureDate = DateTime(now.year, now.month, now.day);
-        if (now.hour >= 19) _departureDate = _departureDate!.add(const Duration(days: 1));
+        if (now.hour >= 19) {
+          _departureDate = _departureDate!.add(const Duration(days: 1));
+        }
         _departureTime = const TimeOfDay(hour: 19, minute: 0);
         _returnDate = _departureDate;
         _returnTime = const TimeOfDay(hour: 22, minute: 30);
@@ -2839,17 +3434,26 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
   }
 
   String _calculateDuration() {
-    if (_departureDate == null || _departureTime == null || _returnDate == null || _returnTime == null) {
+    if (_departureDate == null ||
+        _departureTime == null ||
+        _returnDate == null ||
+        _returnTime == null) {
       return '—';
     }
 
     final dep = DateTime(
-      _departureDate!.year, _departureDate!.month, _departureDate!.day,
-      _departureTime!.hour, _departureTime!.minute,
+      _departureDate!.year,
+      _departureDate!.month,
+      _departureDate!.day,
+      _departureTime!.hour,
+      _departureTime!.minute,
     );
     final ret = DateTime(
-      _returnDate!.year, _returnDate!.month, _returnDate!.day,
-      _returnTime!.hour, _returnTime!.minute,
+      _returnDate!.year,
+      _returnDate!.month,
+      _returnDate!.day,
+      _returnTime!.hour,
+      _returnTime!.minute,
     );
 
     if (ret.isBefore(dep)) return 'Invalid';
@@ -2871,15 +3475,22 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
   }
 
   Future<void> _pickDate({required bool isDeparture}) async {
+    if (_isLoading || !widget.enabled) return;
     HapticFeedback.selectionClick();
     final now = TimeService.now();
-    final initialDate = isDeparture ? (_departureDate ?? now) : (_returnDate ?? _departureDate ?? now);
+    final initialDate = isDeparture
+        ? (_departureDate ?? now)
+        : (_returnDate ?? _departureDate ?? now);
     final firstDate = now.subtract(const Duration(days: 1));
     final lastDate = now.add(const Duration(days: 45));
 
     final picked = await showDatePicker(
       context: context,
-      initialDate: initialDate.isBefore(firstDate) ? firstDate : initialDate,
+      initialDate: initialDate.isBefore(firstDate)
+          ? firstDate
+          : initialDate.isAfter(lastDate)
+          ? lastDate
+          : initialDate,
       firstDate: firstDate,
       lastDate: lastDate,
       builder: (context, child) => Theme(
@@ -2917,6 +3528,7 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
   }
 
   Future<void> _pickTime({required bool isDeparture}) async {
+    if (_isLoading || !widget.enabled) return;
     HapticFeedback.selectionClick();
     final initialTime = isDeparture
         ? (_departureTime ?? TimeOfDay.now())
@@ -2957,8 +3569,16 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
   }
 
   Future<void> _submitOutpass() async {
+    if (!mounted || _isLoading || !widget.enabled) return;
     final user = _supabase.auth.currentUser;
-    if (user == null || _isLoading) return;
+    if (user == null) {
+      showAppFailure(
+        context,
+        const AppSessionExpiredException(),
+        fallback: 'Sign in to submit an outpass.',
+      );
+      return;
+    }
 
     final purpose = _purposeController.text.trim();
     final leaveType = _leaveType;
@@ -2974,7 +3594,10 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
       return;
     }
 
-    if (_departureDate == null || _departureTime == null || _returnDate == null || _returnTime == null) {
+    if (_departureDate == null ||
+        _departureTime == null ||
+        _returnDate == null ||
+        _returnTime == null) {
       HapticFeedback.heavyImpact();
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -2986,16 +3609,23 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
     }
 
     final departure = TimeService.utcFromIst(
-      _departureDate!.year, _departureDate!.month, _departureDate!.day,
-      _departureTime!.hour, _departureTime!.minute,
+      _departureDate!.year,
+      _departureDate!.month,
+      _departureDate!.day,
+      _departureTime!.hour,
+      _departureTime!.minute,
     );
     final returnDt = TimeService.utcFromIst(
-      _returnDate!.year, _returnDate!.month, _returnDate!.day,
-      _returnTime!.hour, _returnTime!.minute,
+      _returnDate!.year,
+      _returnDate!.month,
+      _returnDate!.day,
+      _returnTime!.hour,
+      _returnTime!.minute,
     );
 
     final nowUtc = TimeService.nowUtc();
-    if (!returnDt.isAfter(departure) || !returnDt.isAfter(nowUtc) ||
+    if (!returnDt.isAfter(departure) ||
+        !returnDt.isAfter(nowUtc) ||
         departure.isBefore(nowUtc.subtract(const Duration(minutes: 1)))) {
       HapticFeedback.heavyImpact();
       ScaffoldMessenger.of(context).showSnackBar(
@@ -3019,6 +3649,7 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
     });
 
     try {
+      FocusScope.of(context).unfocus();
       setState(() => _isLoading = true);
       HapticFeedback.mediumImpact();
 
@@ -3027,16 +3658,21 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
           .from('outpasses')
           .select('id, status')
           .eq('student_id', user.id)
-          .or('status.eq.pending,status.eq.approved,status.eq.Pending,status.eq.Approved')
+          .or(
+            'status.eq.pending,status.eq.approved,status.eq.Pending,status.eq.Approved',
+          )
           .gt('return_time', nowUtc.toIso8601String())
-          .limit(1);
+          .limit(1)
+          .timeout(const Duration(seconds: 15));
 
       if (activeCheck.isNotEmpty) {
         HapticFeedback.heavyImpact();
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: const Text('You already have an active outpass. Only one pass is allowed at a time.'),
+            content: const Text(
+              'You already have an active outpass. Only one pass is allowed at a time.',
+            ),
             backgroundColor: ThemeColors.statusDanger,
             behavior: SnackBarBehavior.floating,
           ),
@@ -3045,20 +3681,28 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
         return;
       }
 
-      await _supabase.from('outpasses').insert({
-        'student_id': user.id,
-        'leave_type': leaveType,
-        'destination': destination,
-        'purpose': purpose,
-        'departure_time': departure.toIso8601String(),
-        'return_time': returnDt.toIso8601String(),
-        'status': 'pending',
-        'qr_code_data': qrPayload,
-      });
+      if (!mounted || _supabase.auth.currentUser?.id != user.id) return;
+      await _supabase
+          .from('outpasses')
+          .insert({
+            'student_id': user.id,
+            'leave_type': leaveType,
+            'destination': destination,
+            'purpose': purpose,
+            'departure_time': departure.toIso8601String(),
+            'return_time': returnDt.toIso8601String(),
+            'status': 'pending',
+            'qr_code_data': qrPayload,
+          })
+          .timeout(const Duration(seconds: 15));
 
       if (!mounted) return;
       _destinationController.clear();
       _purposeController.clear();
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Outpass request submitted.')),
+      );
 
       widget.onSubmitted();
 
@@ -3066,61 +3710,94 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
       HapticFeedback.lightImpact();
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Failed to submit: $e'),
-          backgroundColor: ThemeColors.statusDanger,
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
+      showActionFailure(context, e, fallback: 'Could not submit your outpass.');
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
   }
 
   Future<void> _confirmWithdrawPass(String passId) async {
-    final confirmed = await showDialog<bool>(
+    if (!mounted || _isLoading || !widget.enabled) return;
+    final userId = _supabase.auth.currentUser?.id;
+    if (userId == null) {
+      showAppFailure(
+        context,
+        const AppSessionExpiredException(),
+        fallback: 'Sign in to withdraw an outpass.',
+      );
+      return;
+    }
+    final confirmed = await showMotionDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: ThemeColors.isDark ? const Color(0xFF1C2721) : Colors.white,
+        backgroundColor: ThemeColors.isDark
+            ? const Color(0xFF1C2721)
+            : Colors.white,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         title: Text(
           'Withdraw Request?',
-          style: TextStyle(color: ThemeColors.ink900, fontWeight: FontWeight.bold),
+          style: TextStyle(
+            color: ThemeColors.ink900,
+            fontWeight: FontWeight.bold,
+          ),
         ),
         content: Text(
           'Are you sure you want to cancel this pending outpass request? You will be able to submit a new request immediately.',
           style: TextStyle(color: ThemeColors.ink500, fontSize: 13),
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: Text('Keep It', style: TextStyle(color: ThemeColors.ink500)),
-          ),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: ThemeColors.statusDanger,
-              foregroundColor: Colors.white,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+          MotionPress(
+            child: TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: Text(
+                'Keep It',
+                style: TextStyle(color: ThemeColors.ink500),
+              ),
             ),
-            child: const Text('Withdraw', style: TextStyle(fontWeight: FontWeight.bold)),
+          ),
+          MotionPress(
+            child: ElevatedButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: ThemeColors.statusDanger,
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(8),
+                ),
+              ),
+              child: const Text(
+                'Withdraw',
+                style: TextStyle(fontWeight: FontWeight.bold),
+              ),
+            ),
           ),
         ],
       ),
     );
 
-    if (confirmed == true && mounted) {
+    if (confirmed == true &&
+        mounted &&
+        !_isLoading &&
+        _supabase.auth.currentUser?.id == userId) {
       try {
         setState(() => _isLoading = true);
-        await _supabase.from('outpasses').update({'status': 'rejected'}).eq('id', passId).select('id').single();
+        await withdrawPendingOutpass(
+          _supabase,
+          passId: passId,
+          residentId: userId,
+        );
         HapticFeedback.lightImpact();
         if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Outpass request withdrawn.')),
+        );
         widget.onPassCancelled?.call();
       } catch (e) {
         if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error withdrawing request: $e')),
+        showActionFailure(
+          context,
+          e,
+          fallback: 'Could not withdraw this request.',
         );
       } finally {
         if (mounted) setState(() => _isLoading = false);
@@ -3128,19 +3805,30 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
     }
   }
 
-  Widget _buildActivePassBlockedState(bool isDark, Map<String, dynamic> activePass) {
+  Widget _buildActivePassBlockedState(
+    bool isDark,
+    Map<String, dynamic> activePass,
+  ) {
     final status = (activePass['status'] as String? ?? 'pending').toLowerCase();
     final destination = activePass['destination'] as String? ?? '—';
     final leaveType = activePass['leave_type'] as String? ?? 'Day Out';
-    final outpassId = activePass['id']?.toString().substring(0, 8).toUpperCase() ?? '00000000';
+    final outpassId = shortOutpassId(activePass['id']);
     final token = '#OUT-$outpassId';
 
     final depRaw = activePass['departure_time'];
     final retRaw = activePass['return_time'];
-    final depParsed = depRaw != null ? TimeService.parseIst(depRaw.toString()) : null;
-    final retParsed = retRaw != null ? TimeService.parseIst(retRaw.toString()) : null;
-    final depStr = depParsed != null ? _shortDateFormatter.format(depParsed) : '—';
-    final retStr = retParsed != null ? _shortDateFormatter.format(retParsed) : '—';
+    final depParsed = depRaw != null
+        ? TimeService.parseIst(depRaw.toString())
+        : null;
+    final retParsed = retRaw != null
+        ? TimeService.parseIst(retRaw.toString())
+        : null;
+    final depStr = depParsed != null
+        ? _shortDateFormatter.format(depParsed)
+        : '—';
+    final retStr = retParsed != null
+        ? _shortDateFormatter.format(retParsed)
+        : '—';
 
     final isPending = status == 'pending';
 
@@ -3163,7 +3851,9 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
               ),
             ),
             child: Icon(
-              isPending ? Icons.hourglass_top_rounded : Icons.lock_clock_rounded,
+              isPending
+                  ? Icons.hourglass_top_rounded
+                  : Icons.lock_clock_rounded,
               size: 28,
               color: ThemeColors.brand700,
             ),
@@ -3195,7 +3885,9 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
               color: isDark ? const Color(0xFF141C18) : ThemeColors.surface50,
               borderRadius: BorderRadius.circular(14),
               border: Border.all(
-                color: isDark ? Colors.white.withValues(alpha: 0.08) : ThemeColors.borderCard,
+                color: isDark
+                    ? Colors.white.withValues(alpha: 0.08)
+                    : ThemeColors.borderCard,
               ),
             ),
             child: Column(
@@ -3204,9 +3896,14 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 3,
+                      ),
                       decoration: BoxDecoration(
-                        color: isDark ? const Color(0xFF26332C) : ThemeColors.surface100,
+                        color: isDark
+                            ? const Color(0xFF26332C)
+                            : ThemeColors.surface100,
                         borderRadius: BorderRadius.circular(6),
                       ),
                       child: Text(
@@ -3220,11 +3917,18 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
                       ),
                     ),
                     Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 3,
+                      ),
                       decoration: BoxDecoration(
                         color: isPending
-                            ? (isDark ? const Color(0xFF332A1C) : ThemeColors.warningBg)
-                            : (isDark ? const Color(0xFF1E2D25) : ThemeColors.mint100),
+                            ? (isDark
+                                  ? const Color(0xFF332A1C)
+                                  : ThemeColors.warningBg)
+                            : (isDark
+                                  ? const Color(0xFF1E2D25)
+                                  : ThemeColors.mint100),
                         borderRadius: BorderRadius.circular(10),
                       ),
                       child: Row(
@@ -3233,7 +3937,9 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
                             width: 6,
                             height: 6,
                             decoration: BoxDecoration(
-                              color: isPending ? ThemeColors.statusWarning : ThemeColors.brand700,
+                              color: isPending
+                                  ? ThemeColors.statusWarning
+                                  : ThemeColors.brand700,
                               shape: BoxShape.circle,
                             ),
                           ),
@@ -3243,7 +3949,9 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
                             style: TextStyle(
                               fontSize: 10.5,
                               fontWeight: FontWeight.bold,
-                              color: isPending ? ThemeColors.statusWarning : ThemeColors.brand700,
+                              color: isPending
+                                  ? ThemeColors.statusWarning
+                                  : ThemeColors.brand700,
                             ),
                           ),
                         ],
@@ -3254,7 +3962,11 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
                 const SizedBox(height: 12),
                 Row(
                   children: [
-                    Icon(Icons.location_on_rounded, size: 14, color: ThemeColors.brand700),
+                    Icon(
+                      Icons.location_on_rounded,
+                      size: 14,
+                      color: ThemeColors.brand700,
+                    ),
                     const SizedBox(width: 6),
                     Expanded(
                       child: Text(
@@ -3281,7 +3993,11 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
                 const SizedBox(height: 6),
                 Row(
                   children: [
-                    Icon(Icons.schedule_rounded, size: 14, color: ThemeColors.ink500),
+                    Icon(
+                      Icons.schedule_rounded,
+                      size: 14,
+                      color: ThemeColors.ink500,
+                    ),
                     const SizedBox(width: 6),
                     Text(
                       '$depStr ➔ $retStr',
@@ -3331,15 +4047,23 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
           ),
           if (isPending) ...[
             const SizedBox(height: 12),
-            TextButton.icon(
-              onPressed: () => _confirmWithdrawPass(activePass['id'].toString()),
-              icon: Icon(Icons.cancel_outlined, size: 16, color: ThemeColors.statusDanger),
-              label: Text(
-                'Cancel & Withdraw Request',
-                style: TextStyle(
+            MotionPress(
+              child: TextButton.icon(
+                onPressed: _isLoading || !widget.enabled
+                    ? null
+                    : () => _confirmWithdrawPass(activePass['id'].toString()),
+                icon: Icon(
+                  Icons.cancel_outlined,
+                  size: 16,
                   color: ThemeColors.statusDanger,
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
+                ),
+                label: Text(
+                  'Cancel & Withdraw Request',
+                  style: TextStyle(
+                    color: ThemeColors.statusDanger,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ),
             ),
@@ -3355,20 +4079,27 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
 
     // Guard: If student already has an active pass, show blocked state card
     if (widget.activePass != null) {
-      return _buildActivePassBlockedState(isDark, widget.activePass!);
+      return Column(
+        children: [
+          if (_isLoading)
+            const MotionProgress(child: LinearProgressIndicator()),
+          _buildActivePassBlockedState(isDark, widget.activePass!),
+        ],
+      );
     }
 
-    final studentName = widget.profile?['name'] as String? ?? 'Resident Student';
+    final studentName =
+        widget.profile?['name'] as String? ?? 'Resident Student';
     final roomNo = widget.profile?['room_no'] as String? ?? '—';
     final destinationText = _destinationController.text.trim();
     final durationStr = _calculateDuration();
     final isDurationValid = durationStr != 'Invalid';
 
-    return Column(
+    return AbsorbPointer(
+      absorbing: _isLoading || !widget.enabled,
+      child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-
-
           // Main Form Card
           FrostedGlassCard(
             useBlur: false,
@@ -3443,18 +4174,29 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
           const SizedBox(height: 18),
 
           // 2. Live Gate Pass Ticket Preview
-          _buildLiveTicketPreview(isDark, studentName, roomNo, destinationText),
+          MotionEntrance(
+            index: 2,
+            child: _buildLiveTicketPreview(
+              isDark,
+              studentName,
+              roomNo,
+              destinationText,
+            ),
+          ),
 
           const SizedBox(height: 20),
 
           // 3. Submit Request Button
-          _buildSubmitButton(isDark, destinationText),
+          MotionEntrance(
+            index: 3,
+            child: _buildSubmitButton(isDark, destinationText),
+          ),
 
           const SizedBox(height: 32),
         ],
-      );
+      ),
+    );
   }
-
 
   Widget _buildSectionTitle({
     required IconData icon,
@@ -3483,7 +4225,9 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
             decoration: BoxDecoration(
-              color: (badgeColor ?? ThemeColors.brand700).withValues(alpha: 0.12),
+              color: (badgeColor ?? ThemeColors.brand700).withValues(
+                alpha: 0.12,
+              ),
               borderRadius: BorderRadius.circular(8),
             ),
             child: Text(
@@ -3511,18 +4255,24 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
               setState(() => _applySmartDefaults(meta.title));
             },
             child: AnimatedContainer(
-              duration: const Duration(milliseconds: 250),
-              curve: Curves.easeOut,
+              duration: AppMotion.durationOf(context, AppMotion.standard),
+              curve: AppMotion.enter,
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
               decoration: BoxDecoration(
                 color: isSelected
-                    ? (isDark ? meta.color.withValues(alpha: 0.18) : meta.color.withValues(alpha: 0.1))
-                    : (isDark ? const Color(0xFF141C18) : ThemeColors.surface50),
+                    ? (isDark
+                          ? meta.color.withValues(alpha: 0.18)
+                          : meta.color.withValues(alpha: 0.1))
+                    : (isDark
+                          ? const Color(0xFF141C18)
+                          : ThemeColors.surface50),
                 borderRadius: BorderRadius.circular(14),
                 border: Border.all(
                   color: isSelected
                       ? meta.color.withValues(alpha: 0.8)
-                      : (isDark ? Colors.white.withValues(alpha: 0.06) : ThemeColors.borderCard),
+                      : (isDark
+                            ? Colors.white.withValues(alpha: 0.06)
+                            : ThemeColors.borderCard),
                   width: isSelected ? 1.4 : 1.0,
                 ),
                 boxShadow: isSelected
@@ -3537,16 +4287,18 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
               ),
               child: Row(
                 children: [
-                  // Icon Circle with Spring Scale
+                  // Coordinated selection scale.
                   AnimatedScale(
                     scale: isSelected ? 1.1 : 1.0,
-                    duration: const Duration(milliseconds: 250),
-                    curve: Curves.easeOutBack,
+                    duration: AppMotion.durationOf(context, AppMotion.standard),
+                    curve: AppMotion.move,
                     child: Container(
                       width: 36,
                       height: 36,
                       decoration: BoxDecoration(
-                        color: meta.color.withValues(alpha: isSelected ? 0.25 : 0.12),
+                        color: meta.color.withValues(
+                          alpha: isSelected ? 0.25 : 0.12,
+                        ),
                         shape: BoxShape.circle,
                       ),
                       child: Icon(meta.icon, size: 18, color: meta.color),
@@ -3563,8 +4315,12 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
                           meta.title,
                           style: TextStyle(
                             fontSize: 13.5,
-                            fontWeight: isSelected ? FontWeight.bold : FontWeight.w600,
-                            color: isSelected ? ThemeColors.ink900 : ThemeColors.ink700,
+                            fontWeight: isSelected
+                                ? FontWeight.bold
+                                : FontWeight.w600,
+                            color: isSelected
+                                ? ThemeColors.ink900
+                                : ThemeColors.ink700,
                           ),
                         ),
                         const SizedBox(height: 1),
@@ -3573,7 +4329,9 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
                           style: TextStyle(
                             fontSize: 11,
                             color: isSelected ? meta.color : ThemeColors.ink500,
-                            fontWeight: isSelected ? FontWeight.w500 : FontWeight.normal,
+                            fontWeight: isSelected
+                                ? FontWeight.w500
+                                : FontWeight.normal,
                           ),
                         ),
                       ],
@@ -3582,7 +4340,8 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
 
                   // Radio Check Indicator
                   AnimatedContainer(
-                    duration: const Duration(milliseconds: 250),
+                    duration: AppMotion.durationOf(context, AppMotion.standard),
+                    curve: AppMotion.enter,
                     width: 20,
                     height: 20,
                     decoration: BoxDecoration(
@@ -3609,35 +4368,49 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
   Widget _buildDestinationField(bool isDark) {
     return TextField(
       controller: _destinationController,
+      enabled: !_isLoading && widget.enabled,
       style: TextStyle(color: ThemeColors.ink900, fontSize: 14),
       decoration: InputDecoration(
         hintText: 'e.g. Phoenix Marketcity, Home, Apollo Hospital...',
         hintStyle: TextStyle(color: ThemeColors.ink300, fontSize: 13),
-        prefixIcon: Icon(Icons.pin_drop_rounded, color: ThemeColors.brand700, size: 20),
+        prefixIcon: Icon(
+          Icons.pin_drop_rounded,
+          color: ThemeColors.brand700,
+          size: 20,
+        ),
         suffixIcon: _destinationController.text.isNotEmpty
-            ? IconButton(
-                icon: const Icon(Icons.clear_rounded, size: 18),
-                color: ThemeColors.ink500,
-                onPressed: () {
-                  HapticFeedback.lightImpact();
-                  if (!mounted) return;
-      _destinationController.clear();
-                },
+            ? MotionPress(
+                child: IconButton(
+                  icon: const Icon(Icons.clear_rounded, size: 18),
+                  color: ThemeColors.ink500,
+                  onPressed: () {
+                    HapticFeedback.lightImpact();
+                    if (!mounted) return;
+                    _destinationController.clear();
+                  },
+                ),
               )
             : null,
         filled: true,
         fillColor: isDark ? const Color(0xFF141C18) : ThemeColors.surface50,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 14,
+          vertical: 12,
+        ),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
           borderSide: BorderSide(
-            color: isDark ? Colors.white.withValues(alpha: 0.08) : ThemeColors.borderCard,
+            color: isDark
+                ? Colors.white.withValues(alpha: 0.08)
+                : ThemeColors.borderCard,
           ),
         ),
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
           borderSide: BorderSide(
-            color: isDark ? Colors.white.withValues(alpha: 0.08) : ThemeColors.borderCard,
+            color: isDark
+                ? Colors.white.withValues(alpha: 0.08)
+                : ThemeColors.borderCard,
           ),
         ),
         focusedBorder: OutlineInputBorder(
@@ -3654,7 +4427,9 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
       physics: const BouncingScrollPhysics(),
       child: Row(
         children: _quickDestinations.map((dest) {
-          final isCurrent = _destinationController.text.trim().toLowerCase() == dest['name'].toString().toLowerCase();
+          final isCurrent =
+              _destinationController.text.trim().toLowerCase() ==
+              dest['name'].toString().toLowerCase();
           return Padding(
             padding: const EdgeInsets.only(right: 6),
             child: BouncingButton(
@@ -3663,17 +4438,25 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
                 _destinationController.text = dest['name'] as String;
               },
               child: AnimatedContainer(
-                duration: const Duration(milliseconds: 200),
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                duration: AppMotion.durationOf(context, AppMotion.micro),
+                curve: AppMotion.enter,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 6,
+                ),
                 decoration: BoxDecoration(
                   color: isCurrent
                       ? ThemeColors.brand700
-                      : (isDark ? const Color(0xFF1A2420) : ThemeColors.surface100),
+                      : (isDark
+                            ? const Color(0xFF1A2420)
+                            : ThemeColors.surface100),
                   borderRadius: BorderRadius.circular(10),
                   border: Border.all(
                     color: isCurrent
                         ? ThemeColors.brand700
-                        : (isDark ? Colors.white.withValues(alpha: 0.06) : ThemeColors.borderCard),
+                        : (isDark
+                              ? Colors.white.withValues(alpha: 0.06)
+                              : ThemeColors.borderCard),
                   ),
                 ),
                 child: Row(
@@ -3703,10 +4486,18 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
     );
   }
 
-  Widget _buildItineraryCard(bool isDark, String durationStr, bool isDurationValid) {
-    final depDateStr = _departureDate != null ? _shortDateFormatter.format(_departureDate!) : 'Select Date';
+  Widget _buildItineraryCard(
+    bool isDark,
+    String durationStr,
+    bool isDurationValid,
+  ) {
+    final depDateStr = _departureDate != null
+        ? _shortDateFormatter.format(_departureDate!)
+        : 'Select Date';
     final depTimeStr = _formatTimeOfDay(_departureTime);
-    final retDateStr = _returnDate != null ? _shortDateFormatter.format(_returnDate!) : 'Select Date';
+    final retDateStr = _returnDate != null
+        ? _shortDateFormatter.format(_returnDate!)
+        : 'Select Date';
     final retTimeStr = _formatTimeOfDay(_returnTime);
 
     return Container(
@@ -3716,7 +4507,9 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
           color: isDurationValid
-              ? (isDark ? Colors.white.withValues(alpha: 0.08) : ThemeColors.borderCard)
+              ? (isDark
+                    ? Colors.white.withValues(alpha: 0.08)
+                    : ThemeColors.borderCard)
               : ThemeColors.statusDanger.withValues(alpha: 0.5),
         ),
       ),
@@ -3742,7 +4535,9 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
             child: Divider(
               height: 1,
               thickness: 1,
-              color: isDark ? Colors.white.withValues(alpha: 0.06) : ThemeColors.borderCard,
+              color: isDark
+                  ? Colors.white.withValues(alpha: 0.06)
+                  : ThemeColors.borderCard,
             ),
           ),
 
@@ -3766,12 +4561,16 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8.5),
             decoration: BoxDecoration(
               color: isDurationValid
-                  ? (isDark ? const Color(0xFF1B2820) : ThemeColors.mint100.withValues(alpha: 0.6))
+                  ? (isDark
+                        ? const Color(0xFF1B2820)
+                        : ThemeColors.mint100.withValues(alpha: 0.6))
                   : ThemeColors.statusDanger.withValues(alpha: 0.12),
               borderRadius: BorderRadius.circular(10),
               border: Border.all(
                 color: isDurationValid
-                    ? (isDark ? const Color(0xFF81C784).withValues(alpha: 0.25) : ThemeColors.brand700.withValues(alpha: 0.2))
+                    ? (isDark
+                          ? const Color(0xFF81C784).withValues(alpha: 0.25)
+                          : ThemeColors.brand700.withValues(alpha: 0.2))
                     : ThemeColors.statusDanger.withValues(alpha: 0.3),
                 width: 1,
               ),
@@ -3783,10 +4582,14 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Icon(
-                      isDurationValid ? Icons.timelapse_rounded : Icons.warning_amber_rounded,
+                      isDurationValid
+                          ? Icons.timelapse_rounded
+                          : Icons.warning_amber_rounded,
                       size: 15,
                       color: isDurationValid
-                          ? (isDark ? const Color(0xFF81C784) : ThemeColors.brand700)
+                          ? (isDark
+                                ? const Color(0xFF81C784)
+                                : ThemeColors.brand700)
                           : ThemeColors.statusDanger,
                     ),
                     const SizedBox(width: 8),
@@ -3795,7 +4598,9 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
                       style: TextStyle(
                         fontSize: 11.5,
                         fontWeight: FontWeight.w600,
-                        color: isDark ? const Color(0xFFB0C4B8) : ThemeColors.ink500,
+                        color: isDark
+                            ? const Color(0xFFB0C4B8)
+                            : ThemeColors.ink500,
                       ),
                     ),
                   ],
@@ -3803,20 +4608,29 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
                 const SizedBox(width: 8),
                 Flexible(
                   child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2.5),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 2.5,
+                    ),
                     decoration: BoxDecoration(
                       color: isDurationValid
-                          ? (isDark ? const Color(0xFF263D30) : ThemeColors.brand700.withValues(alpha: 0.12))
+                          ? (isDark
+                                ? const Color(0xFF263D30)
+                                : ThemeColors.brand700.withValues(alpha: 0.12))
                           : ThemeColors.statusDanger.withValues(alpha: 0.2),
                       borderRadius: BorderRadius.circular(6),
                     ),
                     child: Text(
-                      isDurationValid ? durationStr : 'Return must be after departure',
+                      isDurationValid
+                          ? durationStr
+                          : 'Return must be after departure',
                       style: TextStyle(
                         fontSize: 11.5,
                         fontWeight: FontWeight.bold,
                         color: isDurationValid
-                            ? (isDark ? const Color(0xFF81C784) : ThemeColors.brand700)
+                            ? (isDark
+                                  ? const Color(0xFF81C784)
+                                  : ThemeColors.brand700)
                             : ThemeColors.statusDanger,
                       ),
                       maxLines: 1,
@@ -3875,7 +4689,9 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
               decoration: BoxDecoration(
-                color: isDark ? const Color(0xFF1E2822) : ThemeColors.surface100,
+                color: isDark
+                    ? const Color(0xFF1E2822)
+                    : ThemeColors.surface100,
                 borderRadius: BorderRadius.circular(6),
               ),
               child: Text(
@@ -3900,17 +4716,26 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
               child: BouncingButton(
                 onTap: onDateTap,
                 child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8.5),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8.5,
+                  ),
                   decoration: BoxDecoration(
                     color: isDark ? const Color(0xFF1C2721) : Colors.white,
                     borderRadius: BorderRadius.circular(10),
                     border: Border.all(
-                      color: isDark ? Colors.white.withValues(alpha: 0.08) : ThemeColors.borderCard,
+                      color: isDark
+                          ? Colors.white.withValues(alpha: 0.08)
+                          : ThemeColors.borderCard,
                     ),
                   ),
                   child: Row(
                     children: [
-                      Icon(Icons.calendar_today_rounded, size: 13, color: iconColor),
+                      Icon(
+                        Icons.calendar_today_rounded,
+                        size: 13,
+                        color: iconColor,
+                      ),
                       const SizedBox(width: 6),
                       Expanded(
                         child: Text(
@@ -3937,17 +4762,26 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
               child: BouncingButton(
                 onTap: onTimeTap,
                 child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8.5),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8.5,
+                  ),
                   decoration: BoxDecoration(
                     color: isDark ? const Color(0xFF1C2721) : Colors.white,
                     borderRadius: BorderRadius.circular(10),
                     border: Border.all(
-                      color: isDark ? Colors.white.withValues(alpha: 0.08) : ThemeColors.borderCard,
+                      color: isDark
+                          ? Colors.white.withValues(alpha: 0.08)
+                          : ThemeColors.borderCard,
                     ),
                   ),
                   child: Row(
                     children: [
-                      Icon(Icons.access_time_rounded, size: 13, color: iconColor),
+                      Icon(
+                        Icons.access_time_rounded,
+                        size: 13,
+                        color: iconColor,
+                      ),
                       const SizedBox(width: 6),
                       Expanded(
                         child: Text(
@@ -3982,11 +4816,19 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
             final now = TimeService.now();
             // Round up to the next 15-minute slot (rolls the hour over correctly).
             final extra = (15 - now.minute % 15) % 15;
-            final start = DateTime.utc(now.year, now.month, now.day, now.hour, now.minute)
-                .add(Duration(minutes: extra));
+            final start = DateTime.utc(
+              now.year,
+              now.month,
+              now.day,
+              now.hour,
+              now.minute,
+            ).add(Duration(minutes: extra));
             setState(() {
               _departureDate = DateTime(start.year, start.month, start.day);
-              _departureTime = TimeOfDay(hour: start.hour, minute: start.minute);
+              _departureTime = TimeOfDay(
+                hour: start.hour,
+                minute: start.minute,
+              );
               _returnDate = _departureDate;
               _returnTime = const TimeOfDay(hour: 21, minute: 0);
             });
@@ -3997,9 +4839,9 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
             setState(() {
               _departureDate = DateTime(now.year, now.month, now.day);
               if (now.hour > 18 || (now.hour == 18 && now.minute >= 30)) {
-          _departureDate = _departureDate!.add(const Duration(days: 1));
-        }
-        _departureTime = const TimeOfDay(hour: 18, minute: 30);
+                _departureDate = _departureDate!.add(const Duration(days: 1));
+              }
+              _departureTime = const TimeOfDay(hour: 18, minute: 30);
               _returnDate = _departureDate!.add(const Duration(days: 1));
               _returnTime = const TimeOfDay(hour: 8, minute: 0);
             });
@@ -4031,10 +4873,14 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
         decoration: BoxDecoration(
-          color: ThemeColors.isDark ? const Color(0xFF1A2420) : ThemeColors.surface100,
+          color: ThemeColors.isDark
+              ? const Color(0xFF1A2420)
+              : ThemeColors.surface100,
           borderRadius: BorderRadius.circular(8),
           border: Border.all(
-            color: ThemeColors.isDark ? Colors.white.withValues(alpha: 0.06) : ThemeColors.borderCard,
+            color: ThemeColors.isDark
+                ? Colors.white.withValues(alpha: 0.06)
+                : ThemeColors.borderCard,
           ),
         ),
         child: Text(
@@ -4052,6 +4898,7 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
   Widget _buildPurposeField(bool isDark) {
     return TextField(
       controller: _purposeController,
+      enabled: !_isLoading && widget.enabled,
       maxLines: 2,
       style: TextStyle(color: ThemeColors.ink900, fontSize: 13.5),
       decoration: InputDecoration(
@@ -4059,21 +4906,32 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
         hintStyle: TextStyle(color: ThemeColors.ink300, fontSize: 12.5),
         prefixIcon: Padding(
           padding: const EdgeInsets.only(bottom: 24),
-          child: Icon(Icons.edit_note_rounded, color: ThemeColors.brand700, size: 22),
+          child: Icon(
+            Icons.edit_note_rounded,
+            color: ThemeColors.brand700,
+            size: 22,
+          ),
         ),
         filled: true,
         fillColor: isDark ? const Color(0xFF141C18) : ThemeColors.surface50,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 14,
+          vertical: 12,
+        ),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
           borderSide: BorderSide(
-            color: isDark ? Colors.white.withValues(alpha: 0.08) : ThemeColors.borderCard,
+            color: isDark
+                ? Colors.white.withValues(alpha: 0.08)
+                : ThemeColors.borderCard,
           ),
         ),
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
           borderSide: BorderSide(
-            color: isDark ? Colors.white.withValues(alpha: 0.08) : ThemeColors.borderCard,
+            color: isDark
+                ? Colors.white.withValues(alpha: 0.08)
+                : ThemeColors.borderCard,
           ),
         ),
         focusedBorder: OutlineInputBorder(
@@ -4105,7 +4963,9 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
               border: Border.all(
                 color: isCurrent
                     ? ThemeColors.brand700
-                    : (isDark ? Colors.white.withValues(alpha: 0.06) : ThemeColors.borderCard),
+                    : (isDark
+                          ? Colors.white.withValues(alpha: 0.06)
+                          : ThemeColors.borderCard),
               ),
             ),
             child: Text(
@@ -4122,10 +4982,19 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
     );
   }
 
-  Widget _buildLiveTicketPreview(bool isDark, String name, String roomNo, String destination) {
-    final depDateStr = _departureDate != null ? _shortDateFormatter.format(_departureDate!) : '—';
+  Widget _buildLiveTicketPreview(
+    bool isDark,
+    String name,
+    String roomNo,
+    String destination,
+  ) {
+    final depDateStr = _departureDate != null
+        ? _shortDateFormatter.format(_departureDate!)
+        : '—';
     final depTimeStr = _formatTimeOfDay(_departureTime);
-    final retDateStr = _returnDate != null ? _shortDateFormatter.format(_returnDate!) : '—';
+    final retDateStr = _returnDate != null
+        ? _shortDateFormatter.format(_returnDate!)
+        : '—';
     final retTimeStr = _formatTimeOfDay(_returnTime);
 
     return Container(
@@ -4133,7 +5002,9 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
         color: isDark ? const Color(0xFF141C18) : Colors.white,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
-          color: isDark ? Colors.white.withValues(alpha: 0.08) : ThemeColors.borderCard,
+          color: isDark
+              ? Colors.white.withValues(alpha: 0.08)
+              : ThemeColors.borderCard,
         ),
         boxShadow: [
           BoxShadow(
@@ -4150,14 +5021,20 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
             decoration: BoxDecoration(
               color: isDark ? const Color(0xFF1C2721) : const Color(0xFF3A655B),
-              borderRadius: const BorderRadius.vertical(top: Radius.circular(15)),
+              borderRadius: const BorderRadius.vertical(
+                top: Radius.circular(15),
+              ),
             ),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Row(
                   children: [
-                    Icon(Icons.confirmation_number_outlined, color: Colors.white, size: 15),
+                    Icon(
+                      Icons.confirmation_number_outlined,
+                      color: Colors.white,
+                      size: 15,
+                    ),
                     const SizedBox(width: 6),
                     Text(
                       'GATE PASS PREVIEW • DRAFT',
@@ -4171,7 +5048,10 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
                   ],
                 ),
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 7,
+                    vertical: 2,
+                  ),
                   decoration: BoxDecoration(
                     color: Colors.white.withValues(alpha: 0.2),
                     borderRadius: BorderRadius.circular(12),
@@ -4210,24 +5090,47 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
                         ),
                         Text(
                           'Room $roomNo • Hostelite',
-                          style: TextStyle(fontSize: 11, color: ThemeColors.ink500),
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: ThemeColors.ink500,
+                          ),
                         ),
                       ],
                     ),
                     Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 3,
+                      ),
                       decoration: BoxDecoration(
-                        color: isDark ? const Color(0xFF332A1C) : ThemeColors.warningBg,
+                        color: isDark
+                            ? const Color(0xFF332A1C)
+                            : ThemeColors.warningBg,
                         borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: ThemeColors.statusWarning.withValues(alpha: 0.3)),
+                        border: Border.all(
+                          color: ThemeColors.statusWarning.withValues(
+                            alpha: 0.3,
+                          ),
+                        ),
                       ),
                       child: Row(
                         children: [
-                          Container(width: 5, height: 5, decoration: BoxDecoration(color: ThemeColors.statusWarning, shape: BoxShape.circle)),
+                          Container(
+                            width: 5,
+                            height: 5,
+                            decoration: BoxDecoration(
+                              color: ThemeColors.statusWarning,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
                           const SizedBox(width: 4),
                           Text(
                             'Draft / Pending',
-                            style: TextStyle(color: ThemeColors.statusWarning, fontSize: 10, fontWeight: FontWeight.bold),
+                            style: TextStyle(
+                              color: ThemeColors.statusWarning,
+                              fontSize: 10,
+                              fontWeight: FontWeight.bold,
+                            ),
                           ),
                         ],
                       ),
@@ -4239,11 +5142,19 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
                 // Route Row
                 Row(
                   children: [
-                    Icon(Icons.radio_button_checked, size: 13, color: ThemeColors.brand700),
+                    Icon(
+                      Icons.radio_button_checked,
+                      size: 13,
+                      color: ThemeColors.brand700,
+                    ),
                     const SizedBox(width: 5),
                     Text(
                       'Hostel Gate',
-                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: ThemeColors.ink700),
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: ThemeColors.ink700,
+                      ),
                     ),
                     Expanded(
                       child: Padding(
@@ -4251,7 +5162,11 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
                         child: CustomPaint(painter: _dashedPainter),
                       ),
                     ),
-                    Icon(Icons.location_on, size: 13, color: const Color(0xFFEF4444)),
+                    Icon(
+                      Icons.location_on,
+                      size: 13,
+                      color: const Color(0xFFEF4444),
+                    ),
                     const SizedBox(width: 5),
                     Flexible(
                       child: Text(
@@ -4259,7 +5174,9 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
                         style: TextStyle(
                           fontSize: 11.5,
                           fontWeight: FontWeight.bold,
-                          color: destination.isEmpty ? ThemeColors.ink300 : ThemeColors.ink900,
+                          color: destination.isEmpty
+                              ? ThemeColors.ink300
+                              : ThemeColors.ink900,
                         ),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
@@ -4276,7 +5193,10 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
                     Flexible(
                       child: Text(
                         'Out: $depDateStr • $depTimeStr',
-                        style: TextStyle(fontSize: 11, color: ThemeColors.ink500),
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: ThemeColors.ink500,
+                        ),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -4285,7 +5205,11 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
                     Flexible(
                       child: Text(
                         'In: $retDateStr • $retTimeStr',
-                        style: TextStyle(fontSize: 11, color: ThemeColors.tertiary, fontWeight: FontWeight.bold),
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: ThemeColors.tertiary,
+                          fontWeight: FontWeight.bold,
+                        ),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         textAlign: TextAlign.right,
@@ -4305,7 +5229,9 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
                 height: 18,
                 decoration: BoxDecoration(
                   color: ThemeColors.surface0,
-                  borderRadius: const BorderRadius.horizontal(right: Radius.circular(10)),
+                  borderRadius: const BorderRadius.horizontal(
+                    right: Radius.circular(10),
+                  ),
                 ),
               ),
               Expanded(child: CustomPaint(painter: _dashedPainter)),
@@ -4314,7 +5240,9 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
                 height: 18,
                 decoration: BoxDecoration(
                   color: ThemeColors.surface0,
-                  borderRadius: const BorderRadius.horizontal(left: Radius.circular(10)),
+                  borderRadius: const BorderRadius.horizontal(
+                    left: Radius.circular(10),
+                  ),
                 ),
               ),
             ],
@@ -4349,7 +5277,7 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
 
   Widget _buildSubmitButton(bool isDark, String destination) {
     return BouncingButton(
-      onTap: _isLoading ? null : _submitOutpass,
+      onTap: _isLoading || !widget.enabled ? null : _submitOutpass,
       child: Container(
         width: double.infinity,
         height: 52,
@@ -4362,7 +5290,8 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
           borderRadius: BorderRadius.circular(14),
           boxShadow: [
             BoxShadow(
-              color: (isDark ? const Color(0xFF4CAF50) : ThemeColors.brand700).withValues(alpha: 0.35),
+              color: (isDark ? const Color(0xFF4CAF50) : ThemeColors.brand700)
+                  .withValues(alpha: 0.35),
               blurRadius: 10,
               offset: const Offset(0, 3),
             ),
@@ -4373,7 +5302,12 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
               ? const SizedBox(
                   height: 22,
                   width: 22,
-                  child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2.2),
+                  child: MotionProgress(
+                    child: CircularProgressIndicator(
+                      color: Colors.white,
+                      strokeWidth: 2.2,
+                    ),
+                  ),
                 )
               : Row(
                   mainAxisAlignment: MainAxisAlignment.center,
@@ -4396,4 +5330,3 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
     );
   }
 }
-

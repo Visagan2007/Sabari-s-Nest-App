@@ -112,8 +112,10 @@ class ReceiptCard extends StatelessWidget {
                 child: BouncingButton(
                   onTap: onOpen,
                   child: Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 4,
+                    ),
                     decoration: BoxDecoration(
                       color: p.isDark ? const Color(0xFF223328) : p.mint100,
                       borderRadius: BorderRadius.circular(6),

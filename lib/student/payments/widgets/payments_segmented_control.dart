@@ -1,4 +1,8 @@
 import 'package:flutter/material.dart';
+
+import '../../../core/motion.dart';
+import '../../../shared/bouncing_button.dart';
+
 import 'package:flutter/services.dart';
 
 import '../payments_models.dart';
@@ -41,10 +45,10 @@ class PaymentsSegmentedControl extends StatelessWidget {
           ),
           child: Stack(
             children: [
-              // Sliding active pill with spring overshoot.
+              // Sliding selection follows the shared emphasized curve.
               AnimatedAlign(
-                duration: const Duration(milliseconds: 380),
-                curve: Curves.easeOutBack,
+                duration: AppMotion.durationOf(context, AppMotion.emphasized),
+                curve: AppMotion.move,
                 alignment: selectedIndex == 0
                     ? Alignment.centerLeft
                     : Alignment.centerRight,
@@ -95,7 +99,9 @@ class PaymentsSegmentedControl extends StatelessWidget {
                     onTap: () => _select(0),
                     badge: data == null
                         ? null
-                        : (data.hasDues ? Money.format(data.totalDue) : 'Cleared'),
+                        : (data.hasDues
+                              ? Money.format(data.totalDue)
+                              : 'Cleared'),
                     isDanger: data?.hasDues ?? false,
                     isSuccess: data != null && !data.hasDues,
                   ),
@@ -156,11 +162,11 @@ class _SegmentTab extends StatelessWidget {
         button: true,
         selected: isActive,
         label: title,
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
+        child: BouncingButton(
           onTap: onTap,
           child: AnimatedOpacity(
-            duration: const Duration(milliseconds: 250),
+            duration: AppMotion.durationOf(context, AppMotion.standard),
+            curve: AppMotion.enter,
             opacity: isActive ? 1.0 : 0.6,
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 5),
@@ -172,12 +178,18 @@ class _SegmentTab extends StatelessWidget {
                     children: [
                       AnimatedRotation(
                         turns: isActive ? iconTurns : 0.0,
-                        duration: const Duration(milliseconds: 400),
-                        curve: Curves.easeOutBack,
+                        duration: AppMotion.durationOf(
+                          context,
+                          AppMotion.emphasized,
+                        ),
+                        curve: AppMotion.move,
                         child: AnimatedScale(
                           scale: isActive ? 1.08 : 0.95,
-                          duration: const Duration(milliseconds: 300),
-                          curve: Curves.easeOutBack,
+                          duration: AppMotion.durationOf(
+                            context,
+                            AppMotion.standard,
+                          ),
+                          curve: AppMotion.move,
                           child: Icon(
                             icon,
                             size: 14,
@@ -192,8 +204,9 @@ class _SegmentTab extends StatelessWidget {
                         style: TextStyle(
                           fontFamily: 'Inter',
                           fontSize: 11.5,
-                          fontWeight:
-                              isActive ? FontWeight.bold : FontWeight.w500,
+                          fontWeight: isActive
+                              ? FontWeight.bold
+                              : FontWeight.w500,
                           letterSpacing: -0.15,
                           color: isActive
                               ? (p.isDark ? Colors.white : p.ink900)
@@ -254,7 +267,8 @@ class _Badge extends StatelessWidget {
     }
 
     return AnimatedContainer(
-      duration: const Duration(milliseconds: 250),
+      duration: AppMotion.durationOf(context, AppMotion.standard),
+      curve: AppMotion.enter,
       padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
       constraints: const BoxConstraints(minWidth: 16, minHeight: 16),
       decoration: BoxDecoration(

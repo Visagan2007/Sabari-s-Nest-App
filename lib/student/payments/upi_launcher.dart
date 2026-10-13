@@ -33,15 +33,30 @@ class UpiPaymentRequest {
   final String? reference;
 
   String get query {
+    if (!amount.isFinite || amount <= 0) {
+      throw ArgumentError.value(
+        amount,
+        'amount',
+        'Must be finite and positive.',
+      );
+    }
+    final amountText = amount.toStringAsFixed(2);
+    if (num.parse(amountText) <= 0) {
+      throw ArgumentError.value(
+        amount,
+        'amount',
+        'Must be at least one paise.',
+      );
+    }
     // Encode with %20 (not '+', which some UPI apps render literally) and keep
     // '@' readable in the VPA — a few apps fail to decode '%40' in `pa`.
     String enc(String v) => Uri.encodeComponent(v).replaceAll('%40', '@');
-    final note = this.note.length > 50 ? this.note.substring(0, 50) : this.note;
+    final note = String.fromCharCodes(this.note.runes.take(50));
     final mc = HostelPaymentConfig.merchantCode;
     final params = <String, String>{
       'pa': HostelPaymentConfig.upiId,
       'pn': HostelPaymentConfig.payeeName,
-      'am': amount.toStringAsFixed(2),
+      'am': amountText,
       'cu': 'INR',
       'tn': note,
       'mc': ?mc,
@@ -106,6 +121,8 @@ abstract final class UpiLauncher {
       // "universal links only", which rejects custom schemes like `upi://`.
       return await launchUrl(uri, mode: LaunchMode.externalApplication);
     } on PlatformException {
+      return false;
+    } on MissingPluginException {
       return false;
     }
   }

@@ -1,0 +1,625 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+
+import '../core/motion.dart';
+
+import 'app_connectivity.dart';
+import 'app_failure.dart';
+import 'load_state.dart';
+import 'onesignal_manager.dart';
+
+/// Supplies local session recovery without coupling screen widgets to Auth.
+class AppSessionActions extends InheritedWidget {
+  const AppSessionActions({
+    super.key,
+    required this.onSignInAgain,
+    this.onSessionExpired,
+    required super.child,
+  });
+
+  final Future<void> Function() onSignInAgain;
+  final VoidCallback? onSessionExpired;
+
+  static AppSessionActions? maybeOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<AppSessionActions>();
+
+  @override
+  bool updateShouldNotify(AppSessionActions oldWidget) =>
+      oldWidget.onSignInAgain != onSignInAgain ||
+      oldWidget.onSessionExpired != onSessionExpired;
+}
+
+/// A bounded screen body. A refresh keeps its successful snapshot visible.
+class LoadStateView extends StatelessWidget {
+  const LoadStateView({
+    super.key,
+    required this.state,
+    required this.onRetry,
+    required this.child,
+    this.empty,
+    this.showCachedBanner = true,
+    this.loadingLabel = 'Loading…',
+    this.errorFallback =
+        'We could not load this information. Please try again.',
+  });
+
+  final LoadStateController state;
+  final Future<void> Function() onRetry;
+  final Widget child;
+  final Widget? empty;
+
+  /// Disable for wrapper reads that do not describe the visible screen's data.
+  final bool showCachedBanner;
+  final String loadingLabel;
+  final String errorFallback;
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: state,
+    builder: (context, _) {
+      if (!state.hasLoaded) {
+        if (state.error case final error?) {
+          return MotionSwitcher(
+            retainOutgoing: false,
+            child: AppFailureView(
+              key: const ValueKey('load-failure'),
+              error: error,
+              onRetry: onRetry,
+              fallback: errorFallback,
+            ),
+          );
+        }
+        return MotionSwitcher(
+          child: AppLoadingState(
+            key: const ValueKey('loading'),
+            label: loadingLabel,
+            slow: state.isSlow,
+          ),
+        );
+      }
+      return MotionSwitcher(
+        retainOutgoing: state.error == null && !state.wasEmpty,
+        child: Column(
+          key: ValueKey(state.wasEmpty && empty != null ? 'empty' : 'content'),
+          children: [
+            if (showCachedBanner)
+              LoadStateBanner(
+                state: state,
+                onRetry: onRetry,
+                errorFallback: errorFallback,
+              ),
+            Expanded(child: state.wasEmpty && empty != null ? empty! : child),
+          ],
+        ),
+      );
+    },
+  );
+}
+
+/// Cached-data recovery feedback; background refreshes keep the layout stable.
+class LoadStateBanner extends StatelessWidget {
+  const LoadStateBanner({
+    super.key,
+    required this.state,
+    required this.onRetry,
+    this.errorFallback =
+        'We could not refresh this information. Please try again.',
+  });
+
+  final LoadStateController state;
+  final Future<void> Function() onRetry;
+  final String errorFallback;
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: state,
+    builder: (context, _) {
+      if (!state.hasLoaded || state.isRefreshing) {
+        return const SizedBox.shrink();
+      }
+      final offline = AppConnectivityScope.maybeOf(context)?.isOffline ?? false;
+      final failure = state.error == null
+          ? null
+          : AppFailure.from(
+              state.error!,
+              offline: offline,
+              fallback: errorFallback,
+            );
+      // The app-wide connectivity notice already explains a known outage.
+      // Nested reads must not repeat that notice for each cached snapshot.
+      if (offline && (failure == null || failure.isConnectionFailure)) {
+        return const SizedBox.shrink();
+      }
+      if (!state.isStale && failure == null) {
+        return const SizedBox.shrink();
+      }
+      final updated = state.lastUpdated;
+      final timestamp = updated == null
+          ? ''
+          : ' Last updated ${TimeOfDay.fromDateTime(updated.toLocal()).format(context)}.';
+      final label = failure == null
+          ? (updated == null
+                ? 'Refresh to update this information.'
+                : timestamp.trim())
+          : '${failure.title}. ${failure.message} Showing saved data.$timestamp';
+      final colors = Theme.of(context).colorScheme;
+      final action = _GuardedButton(
+        label: failure == null ? 'Refresh' : 'Retry',
+        enabled: !state.isLoading,
+        onPressed: onRetry,
+        style: TextButton.styleFrom(
+          foregroundColor: colors.onSurface,
+          minimumSize: const Size(48, 48),
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+        ),
+      );
+      final message = Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: Icon(
+              offline ? Icons.wifi_off : Icons.update,
+              size: failure == null ? 16 : 20,
+              color: colors.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              label,
+              style: TextStyle(
+                color: failure == null
+                    ? colors.onSurfaceVariant
+                    : colors.onSurface,
+                fontSize: failure == null ? 12 : 13,
+                height: 1.35,
+              ),
+            ),
+          ),
+        ],
+      );
+      return Material(
+        color: failure == null
+            ? Colors.transparent
+            : colors.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(12),
+        child: Semantics(
+          liveRegion: failure != null,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: (MediaQuery.sizeOf(context).height * .4).clamp(
+                96.0,
+                400.0,
+              ),
+            ),
+            child: SingleChildScrollView(
+              child: Padding(
+                padding: EdgeInsetsDirectional.fromSTEB(
+                  12,
+                  failure == null ? 0 : 8,
+                  4,
+                  failure == null ? 0 : 8,
+                ),
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    if (constraints.maxWidth >= 260 &&
+                        MediaQuery.textScalerOf(context).scale(13) <= 20) {
+                      return Row(
+                        children: [
+                          Expanded(child: message),
+                          const SizedBox(width: 4),
+                          action,
+                        ],
+                      );
+                    }
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        message,
+                        Align(
+                          alignment: AlignmentDirectional.centerEnd,
+                          child: action,
+                        ),
+                      ],
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    },
+  );
+}
+
+/// A dashboard with independent reads needs one cached-data notice.
+class GroupedLoadStateBanner extends StatelessWidget {
+  const GroupedLoadStateBanner({
+    super.key,
+    required this.states,
+    required this.onRetry,
+    this.errorFallback =
+        'We could not refresh the dashboard. Please try again.',
+  });
+
+  final List<LoadStateController> states;
+  final Future<void> Function() onRetry;
+  final String errorFallback;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge(states),
+    builder: (context, _) {
+      final offline = AppConnectivityScope.maybeOf(context)?.isOffline ?? false;
+      LoadStateController? candidate;
+      for (final state in states) {
+        if (!state.hasLoaded ||
+            state.isRefreshing ||
+            (!state.isStale && state.error == null)) {
+          continue;
+        }
+        if (offline &&
+            (state.error == null ||
+                AppFailure.from(
+                  state.error!,
+                  offline: true,
+                  fallback: errorFallback,
+                ).isConnectionFailure)) {
+          continue;
+        }
+        final current = candidate;
+        if (current == null ||
+            (state.error != null && current.error == null) ||
+            ((state.error != null) == (current.error != null) &&
+                (state.lastUpdated?.microsecondsSinceEpoch ?? 0) <
+                    (current.lastUpdated?.microsecondsSinceEpoch ?? 0))) {
+          candidate = state;
+        }
+      }
+      if (candidate == null) return const SizedBox.shrink();
+      return MotionEntrance(
+        child: LoadStateBanner(
+          state: candidate,
+          onRetry: onRetry,
+          errorFallback: errorFallback,
+        ),
+      );
+    },
+  );
+}
+
+class AppLoadingState extends StatelessWidget {
+  const AppLoadingState({
+    super.key,
+    this.label = 'Loading…',
+    this.slow = false,
+  });
+
+  final String label;
+  final bool slow;
+
+  @override
+  Widget build(BuildContext context) => _StateBody(
+    children: [
+      const MotionProgress(child: CircularProgressIndicator()),
+      const SizedBox(height: 20),
+      Text(label, textAlign: TextAlign.center),
+      if (slow) ...[
+        const SizedBox(height: 12),
+        Semantics(
+          liveRegion: true,
+          child: const Text(
+            'This is taking longer than expected. You can wait, or check your connection.',
+            textAlign: TextAlign.center,
+          ),
+        ),
+      ],
+    ],
+  );
+}
+
+/// Optional push permission is explained in settings; it never blocks use.
+class NotificationPermissionNotice extends StatelessWidget {
+  const NotificationPermissionNotice({super.key});
+
+  @override
+  Widget build(BuildContext context) => AnimatedSize(
+    duration: AppMotion.durationOf(context, AppMotion.standard),
+    curve: AppMotion.move,
+    alignment: Alignment.topCenter,
+    child: ValueListenableBuilder<bool?>(
+      valueListenable: OneSignalManager().permissionGranted,
+      builder: (context, granted, _) => granted != false
+          ? const SizedBox.shrink()
+          : Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('Notifications are disabled'),
+                  const SizedBox(height: 8),
+                  const Text(
+                    'To receive hostel updates, allow notifications for Sabari’s Nest in your device Settings. You can continue using the app without notifications.',
+                  ),
+                  _GuardedButton(
+                    label: 'Enable notifications',
+                    onPressed: () async {
+                      final result = await OneSignalManager()
+                          .requestPermission();
+                      if (result == null && context.mounted) {
+                        showAppFailure(
+                          context,
+                          StateError('Push permission unavailable'),
+                          fallback: 'We could not open notification settings. Open your device Settings and allow notifications for Sabari’s Nest.',
+                        );
+                      }
+                    },
+                  ),
+                ],
+              ),
+            ),
+    ),
+  );
+}
+
+class AppEmptyState extends StatelessWidget {
+  const AppEmptyState({
+    super.key,
+    required this.title,
+    this.message,
+    this.icon = Icons.inbox_outlined,
+    this.onAction,
+    this.actionLabel = 'Refresh',
+  });
+
+  final String title;
+  final String? message;
+  final IconData icon;
+  final Future<void> Function()? onAction;
+  final String actionLabel;
+
+  @override
+  Widget build(BuildContext context) => _StateBody(
+    children: [
+      Icon(icon, size: 40),
+      const SizedBox(height: 16),
+      Text(
+        title,
+        style: Theme.of(context).textTheme.titleLarge,
+        textAlign: TextAlign.center,
+      ),
+      if (message != null) ...[
+        const SizedBox(height: 12),
+        Text(message!, textAlign: TextAlign.center),
+      ],
+      if (onAction != null) ...[
+        const SizedBox(height: 16),
+        _GuardedButton(label: actionLabel, onPressed: onAction!),
+      ],
+    ],
+  );
+}
+
+class AppFailureView extends StatelessWidget {
+  const AppFailureView({
+    super.key,
+    required this.error,
+    this.onRetry,
+    this.fallback = 'We could not load this information. Please try again.',
+  });
+
+  final Object error;
+  final Future<void> Function()? onRetry;
+  final String fallback;
+
+  @override
+  Widget build(BuildContext context) {
+    final failure = AppFailure.from(
+      error,
+      offline: AppConnectivityScope.maybeOf(context)?.isOffline ?? false,
+      fallback: fallback,
+    );
+    final sessionActions = AppSessionActions.maybeOf(context);
+    if (failure.requiresSignIn && sessionActions?.onSessionExpired != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (context.mounted) sessionActions!.onSessionExpired!();
+      });
+    }
+    return _StateBody(
+      children: [
+        Icon(switch (failure.kind) {
+          FailureKind.offline || FailureKind.connection => Icons.wifi_off,
+          FailureKind.sessionExpired => Icons.lock_clock_outlined,
+          FailureKind.permission ||
+          FailureKind.devicePermission => Icons.lock_outline,
+          _ => Icons.error_outline,
+        }, size: 40),
+        const SizedBox(height: 16),
+        Semantics(
+          liveRegion: true,
+          child: Text(
+            failure.title,
+            style: Theme.of(context).textTheme.titleLarge,
+            textAlign: TextAlign.center,
+          ),
+        ),
+        const SizedBox(height: 12),
+        Text(failure.message, textAlign: TextAlign.center),
+        const SizedBox(height: 16),
+        if (failure.requiresSignIn && sessionActions != null)
+          _GuardedButton(
+            label: 'Sign in again',
+            onPressed: sessionActions.onSignInAgain,
+          )
+        else if (failure.canRetry && onRetry != null)
+          _GuardedButton(label: 'Retry', onPressed: onRetry!),
+      ],
+    );
+  }
+}
+
+class _StateBody extends StatelessWidget {
+  const _StateBody({required this.children});
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) => SingleChildScrollView(
+      physics: const AlwaysScrollableScrollPhysics(),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          minHeight: constraints.hasBoundedHeight ? constraints.maxHeight : 0,
+        ),
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 460),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (var index = 0; index < children.length; index++)
+                    children[index] is SizedBox
+                        ? children[index]
+                        : MotionEntrance(
+                            index: index ~/ 2,
+                            child: children[index],
+                          ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+/// Local guard also covers retry callbacks that do not immediately rebuild.
+class _GuardedButton extends StatefulWidget {
+  const _GuardedButton({
+    required this.label,
+    required this.onPressed,
+    this.enabled = true,
+    this.style,
+  });
+  final String label;
+  final Future<void> Function() onPressed;
+  final bool enabled;
+  final ButtonStyle? style;
+
+  @override
+  State<_GuardedButton> createState() => _GuardedButtonState();
+}
+
+class _GuardedButtonState extends State<_GuardedButton> {
+  bool _busy = false;
+  Future<void> _run() async {
+    if (_busy || !widget.enabled) return;
+    setState(() => _busy = true);
+    try {
+      await widget.onPressed();
+    } catch (error) {
+      if (mounted) showAppFailure(context, error);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => MotionPress(
+    child: TextButton(
+      style:
+          widget.style ?? TextButton.styleFrom(minimumSize: const Size(48, 48)),
+      onPressed: widget.enabled && !_busy ? _run : null,
+      child: MotionSwitcher(
+        retainOutgoing: false,
+        child: _busy
+            ? const SizedBox(
+                width: 18,
+                height: 18,
+                child: MotionProgress(
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+              )
+            : Text(widget.label),
+      ),
+    ),
+  );
+}
+
+void showAppFailure(
+  BuildContext context,
+  Object error, {
+  String fallback = 'Something went wrong. Please try again.',
+}) {
+  if (!context.mounted) return;
+  final failure = AppFailure.from(
+    error,
+    offline: AppConnectivityScope.maybeOf(context)?.isOffline ?? false,
+    fallback: fallback,
+  );
+  if (failure.kind == FailureKind.devicePermission ||
+      failure.kind == FailureKind.permission) {
+    unawaited(
+      showMotionDialog<void>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(failure.title),
+          content: Text(failure.message),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('OK'),
+            ),
+          ],
+        ),
+      ),
+    );
+    return;
+  }
+  final recover = AppSessionActions.maybeOf(context)?.onSignInAgain;
+  if (failure.requiresSignIn) {
+    AppSessionActions.maybeOf(context)?.onSessionExpired?.call();
+  }
+  ScaffoldMessenger.of(context).showSnackBar(
+    SnackBar(
+      content: Text('${failure.title}. ${failure.message}'),
+      action: failure.requiresSignIn && recover != null
+          ? SnackBarAction(
+              label: 'Sign in',
+              onPressed: () => unawaited(recover()),
+            )
+          : null,
+    ),
+  );
+}
+
+/// A transport failure can arrive after a write committed on the server.
+/// Explain the uncertain result and require a read before another attempt.
+void showActionFailure(
+  BuildContext context,
+  Object error, {
+  String fallback = 'We could not complete this action. Please try again.',
+}) {
+  if (!context.mounted) return;
+  final failure = AppFailure.from(
+    error,
+    offline: AppConnectivityScope.maybeOf(context)?.isOffline ?? false,
+    fallback: fallback,
+  );
+  if (failure.isConnectionFailure) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text(
+          'Could not confirm the result. Check your connection and refresh before trying again.',
+        ),
+      ),
+    );
+  } else {
+    showAppFailure(context, error, fallback: fallback);
+  }
+}

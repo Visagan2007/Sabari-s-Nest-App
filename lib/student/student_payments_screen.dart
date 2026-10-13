@@ -1,8 +1,12 @@
 import 'package:flutter/material.dart';
+
+import '../core/motion.dart';
+
 import 'package:flutter/services.dart';
 
 import '../main.dart';
 import '../shared/time_service.dart';
+import '../shared/app_state_widgets.dart';
 import 'payments/payment_config.dart';
 import 'payments/payments_controller.dart';
 import 'payments/payments_models.dart';
@@ -32,11 +36,15 @@ class StudentPaymentsScreen extends StatefulWidget {
 
 class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
   final PaymentsController _controller = PaymentsController();
-  final Listenable _themeChanges =
-      Listenable.merge([appThemeMode, isBlackAndWhiteTheme]);
+  final Listenable _themeChanges = Listenable.merge([
+    appThemeMode,
+    isBlackAndWhiteTheme,
+  ]);
   late final AppLifecycleListener _lifecycle;
 
   int _selectedTab = 0;
+  bool _launchingPayment = false;
+  bool _paymentSheetOpen = false;
 
   @override
   void initState() {
@@ -67,26 +75,53 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
     );
   }
 
-  void _openPaymentSheet(PaymentsSnapshot data, {bool showQr = false}) {
-    if (!data.hasDues) return;
+  Future<void> _openPaymentSheet(
+    PaymentsSnapshot data, {
+    bool showQr = false,
+  }) async {
+    if (_paymentSheetOpen || !data.hasDues || !mounted) return;
+    _paymentSheetOpen = true;
     HapticFeedback.mediumImpact();
     final now = TimeService.now();
-    PaymentMethodSheet.show(
-      context,
-      billingLabel: data.billingLabel(now),
-      request: _requestFor(data, now),
-      showQr: showQr,
-      onSelect: (app) => _payWith(app, data),
-    );
+    try {
+      await PaymentMethodSheet.show(
+        context,
+        billingLabel: data.billingLabel(now),
+        request: _requestFor(data, now),
+        showQr: showQr,
+        onSelect: (app) => _payWith(app, data),
+      );
+    } finally {
+      _paymentSheetOpen = false;
+    }
   }
 
   Future<void> _payWith(UpiApp app, PaymentsSnapshot data) async {
-    if (!data.hasDues) return;
+    if (_launchingPayment || !mounted || !_controller.loadState.hasLoaded) {
+      return;
+    }
+    final currentData = _controller.data ?? data;
+    if (!currentData.hasDues) return;
+    setState(() => _launchingPayment = true);
     HapticFeedback.selectionClick();
-    final result = await UpiLauncher.launch(
-      app,
-      _requestFor(data, TimeService.now()),
-    );
+    UpiLaunchResult result;
+    try {
+      result = await UpiLauncher.launch(
+        app,
+        _requestFor(currentData, TimeService.now()),
+      );
+    } catch (error) {
+      if (mounted) {
+        showAppFailure(
+          context,
+          error,
+          fallback: "Couldn't open the payment app. Please try again.",
+        );
+      }
+      return;
+    } finally {
+      if (mounted) setState(() => _launchingPayment = false);
+    }
     if (!mounted) return;
 
     switch (result) {
@@ -98,9 +133,9 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
         );
       case UpiLaunchResult.appNotFound:
         showPaymentSnack(context, 'No UPI app found — scan the QR instead.');
-        _openPaymentSheet(data, showQr: true);
+        _openPaymentSheet(currentData, showQr: true);
       case UpiLaunchResult.unsupportedPlatform:
-        _openPaymentSheet(data, showQr: true);
+        _openPaymentSheet(currentData, showQr: true);
     }
   }
 
@@ -139,8 +174,9 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
         return PaymentsTheme(
           palette: palette,
           child: Scaffold(
-            backgroundColor: palette.surface,
+            backgroundColor: Colors.transparent,
             body: SafeArea(
+              bottom: false,
               child: ListenableBuilder(
                 listenable: _controller,
                 builder: (context, _) => _buildBody(context),
@@ -155,63 +191,72 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
   Widget _buildBody(BuildContext context) {
     final p = PaymentsTheme.of(context);
     final data = _controller.data;
-    final error = _controller.error;
     final now = TimeService.now();
 
-    return Column(
-      children: [
-        PaymentsSegmentedControl(
-          selectedIndex: _selectedTab,
-          snapshot: data,
-          onChanged: (index) => setState(() => _selectedTab = index),
-        ),
-        if (data != null && error != null)
-          _StaleDataBanner(onRetry: _controller.refresh),
-        Expanded(
-          child: data == null
-              ? (error == null
-                    ? Center(child: CircularProgressIndicator(color: p.brand))
-                    : _LoadErrorView(onRetry: _controller.refresh))
-              : RefreshIndicator(
-                  onRefresh: _controller.refresh,
-                  color: p.brand,
-                  backgroundColor: p.surface0,
-                  child: KeyedSubtree(
-                    key: ValueKey(_selectedTab),
-                    child: TweenAnimationBuilder<double>(
-                      tween: Tween<double>(begin: 0.0, end: 1.0),
-                      duration: const Duration(milliseconds: 350),
-                      curve: Curves.easeOutCubic,
-                      builder: (context, progress, child) {
-                        return Transform.translate(
-                          offset: Offset(0, 18 * (1.0 - progress)),
-                          child: Opacity(
-                            opacity: progress.clamp(0.0, 1.0),
-                            child: child,
-                          ),
-                        );
-                      },
-                      child: _selectedTab == 0
-                          ? _DuesTab(
-                              key: const ValueKey('dues'),
-                              snapshot: data,
-                              now: now,
-                              onPay: () => _openPaymentSheet(data),
-                              onPayWith: (app) => _payWith(app, data),
-                              onShare: () => _shareWithParent(data),
-                              onOpenReceipt: (inv) => _openReceipt(inv, data.profile),
-                            )
-                          : HistoryTab(
-                              key: const ValueKey('history'),
-                              snapshot: data,
-                              now: now,
-                              onOpenReceipt: (inv) => _openReceipt(inv, data.profile),
-                            ),
+    return LoadStateView(
+      state: _controller.loadState,
+      onRetry: _controller.refresh,
+      loadingLabel: 'Loading payments…',
+      child: Column(
+        children: [
+          MotionEntrance(
+            child: PaymentsSegmentedControl(
+              selectedIndex: _selectedTab,
+              snapshot: data,
+              onChanged: (index) => setState(() => _selectedTab = index),
+            ),
+          ),
+          MotionSwitcher(
+            animateSize: true,
+            retainOutgoing: false,
+            child: _launchingPayment
+                ? const Column(
+                    key: ValueKey('launching-payment'),
+                    children: [
+                      MotionProgress(child: LinearProgressIndicator()),
+                      Padding(
+                        padding: EdgeInsets.all(8),
+                        child: Text('Opening payment app…'),
+                      ),
+                    ],
+                  )
+                : const SizedBox.shrink(key: ValueKey('payment-idle')),
+          ),
+          Expanded(
+            child: data == null
+                ? const SizedBox.shrink()
+                : RefreshIndicator(
+                    onRefresh: _controller.refresh,
+                    color: p.brand,
+                    backgroundColor: p.surface0,
+                    child: MotionSwitcher(
+                      child: AbsorbPointer(
+                        key: ValueKey(_selectedTab),
+                        absorbing: _launchingPayment,
+                        child: _selectedTab == 0
+                            ? _DuesTab(
+                                key: const ValueKey('dues'),
+                                snapshot: data,
+                                now: now,
+                                onPay: () => _openPaymentSheet(data),
+                                onPayWith: (app) => _payWith(app, data),
+                                onShare: () => _shareWithParent(data),
+                                onOpenReceipt: (inv) =>
+                                    _openReceipt(inv, data.profile),
+                              )
+                            : HistoryTab(
+                                key: const ValueKey('history'),
+                                snapshot: data,
+                                now: now,
+                                onOpenReceipt: (inv) =>
+                                    _openReceipt(inv, data.profile),
+                              ),
+                      ),
                     ),
                   ),
-                ),
-        ),
-      ],
+          ),
+        ],
+      ),
     );
   }
 }
@@ -239,117 +284,47 @@ class _DuesTab extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final primary = snapshot.primaryInvoice;
+    final bottomPadding = (MediaQuery.paddingOf(context).bottom + 16)
+        .clamp(100.0, double.infinity)
+        .toDouble();
 
     return ListView(
       key: const PageStorageKey('payments-dues'),
       physics: const AlwaysScrollableScrollPhysics(
         parent: BouncingScrollPhysics(),
       ),
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 100),
+      padding: EdgeInsets.fromLTRB(16, 12, 16, bottomPadding),
       children: [
-        HeroStatementCard(
-          snapshot: snapshot,
-          now: now,
-          onPay: onPay,
-          onShare: onShare,
-          onViewInvoice: primary == null ? null : () => onOpenReceipt(primary),
-        ),
-        const SizedBox(height: 16),
-        SecurityDepositCard(profile: snapshot.profile),
-        const SizedBox(height: 16),
-        UPISection(enabled: snapshot.hasDues, onPay: onPayWith),
-        const SizedBox(height: 16),
-        const AutopayCard(),
-        const SizedBox(height: 16),
-        BankTransferCard(profile: snapshot.profile),
-      ],
-    );
-  }
-}
-
-
-class _StaleDataBanner extends StatelessWidget {
-  const _StaleDataBanner({required this.onRetry});
-
-  final VoidCallback onRetry;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = PaymentsTheme.of(context);
-    return Material(
-      color: p.isDark ? const Color(0xFF332A1C) : const Color(0xFFFEF7E8),
-      child: InkWell(
-        onTap: onRetry,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-          child: Row(
-            children: [
-              Icon(Icons.cloud_off_rounded, size: 16, color: p.warning),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  "Couldn't sync — showing last loaded balance.",
-                  style: TextStyle(fontSize: 12, color: p.ink700),
-                ),
-              ),
-              Text(
-                'Retry',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.bold,
-                  color: p.brand,
-                ),
-              ),
-            ],
+        MotionEntrance(
+          index: 1,
+          child: HeroStatementCard(
+            snapshot: snapshot,
+            now: now,
+            onPay: onPay,
+            onShare: onShare,
+            onViewInvoice: primary == null
+                ? null
+                : () => onOpenReceipt(primary),
           ),
         ),
-      ),
-    );
-  }
-}
-
-/// Shown when the first load fails. The old screen swallowed the error and
-/// rendered "₹0 · All Cleared · Account in Good Standing" instead.
-class _LoadErrorView extends StatelessWidget {
-  const _LoadErrorView({required this.onRetry});
-
-  final VoidCallback onRetry;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = PaymentsTheme.of(context);
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(32),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.cloud_off_rounded, size: 48, color: p.ink300),
-            const SizedBox(height: 12),
-            Text(
-              "Couldn't load your payments",
-              style: TextStyle(
-                fontWeight: FontWeight.bold,
-                fontSize: 15,
-                color: p.ink900,
-              ),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              'Check your connection and try again. Your balance has not changed.',
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 12, color: p.ink500),
-            ),
-            const SizedBox(height: 16),
-            FilledButton.icon(
-              onPressed: onRetry,
-              icon: const Icon(Icons.refresh_rounded, size: 18),
-              label: const Text('Retry'),
-              style: FilledButton.styleFrom(backgroundColor: p.brand),
-            ),
-          ],
+        const SizedBox(height: 16),
+        MotionEntrance(
+          index: 2,
+          child: SecurityDepositCard(profile: snapshot.profile),
         ),
-      ),
+        const SizedBox(height: 16),
+        MotionEntrance(
+          index: 3,
+          child: UPISection(enabled: snapshot.hasDues, onPay: onPayWith),
+        ),
+        const SizedBox(height: 16),
+        MotionEntrance(index: 4, child: const AutopayCard()),
+        const SizedBox(height: 16),
+        MotionEntrance(
+          index: 5,
+          child: BankTransferCard(profile: snapshot.profile),
+        ),
+      ],
     );
   }
 }

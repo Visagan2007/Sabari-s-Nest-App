@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../../../core/motion.dart';
+
 import '../../../shared/bouncing_button.dart';
 import '../upi_launcher.dart';
 import 'payments_theme.dart';
@@ -42,7 +44,10 @@ class UPISection extends StatelessWidget {
                   borderRadius: BorderRadius.circular(6),
                 ),
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 7,
+                    vertical: 2,
+                  ),
                   child: Text(
                     enabled ? '0% Surcharge' : 'Nothing due',
                     style: TextStyle(
@@ -56,7 +61,9 @@ class UPISection extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 14),
-          Opacity(
+          AnimatedOpacity(
+            duration: AppMotion.durationOf(context, AppMotion.micro),
+            curve: AppMotion.enter,
             opacity: enabled ? 1 : 0.45,
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceAround,
@@ -136,7 +143,9 @@ class _UpiPill extends StatelessWidget {
                 border: Border.all(color: p.border),
                 boxShadow: [
                   BoxShadow(
-                    color: Colors.black.withValues(alpha: p.isDark ? 0.3 : 0.04),
+                    color: Colors.black.withValues(
+                      alpha: p.isDark ? 0.3 : 0.04,
+                    ),
                     blurRadius: 6,
                     offset: const Offset(0, 2),
                   ),
@@ -146,6 +155,7 @@ class _UpiPill extends StatelessWidget {
                   ? fallback
                   : Image.asset(
                       asset!,
+                      frameBuilder: MotionImage.frameBuilder,
                       fit: BoxFit.contain,
                       cacheWidth: cacheWidth,
                       errorBuilder: (_, _, _) => fallback,

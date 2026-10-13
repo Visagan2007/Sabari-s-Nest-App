@@ -1,5 +1,10 @@
 import 'package:flutter/material.dart';
+
+import '../../../core/motion.dart';
+
 import 'package:flutter/services.dart';
+
+import '../../../shared/app_state_widgets.dart';
 
 import '../../../main.dart';
 
@@ -156,7 +161,9 @@ class StatusPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return DecoratedBox(
+    return AnimatedContainer(
+      duration: AppMotion.durationOf(context, AppMotion.micro),
+      curve: AppMotion.enter,
       decoration: BoxDecoration(
         color: color.withValues(alpha: 0.13),
         borderRadius: BorderRadius.circular(4),
@@ -197,7 +204,22 @@ Future<void> copyWithFeedback(
   String text,
   String label,
 ) async {
-  await Clipboard.setData(ClipboardData(text: text));
-  HapticFeedback.selectionClick();
-  if (context.mounted) showPaymentSnack(context, '$label copied');
+  try {
+    await Clipboard.setData(ClipboardData(text: text));
+    if (!context.mounted) return;
+    HapticFeedback.selectionClick();
+    showPaymentSnack(context, '$label copied');
+  } on PlatformException catch (error) {
+    if (context.mounted) {
+      showAppFailure(
+        context,
+        error,
+        fallback: "Couldn't copy $label. Please try again.",
+      );
+    }
+  } on MissingPluginException {
+    if (context.mounted) {
+      showPaymentSnack(context, 'Clipboard is unavailable on this device.');
+    }
+  }
 }

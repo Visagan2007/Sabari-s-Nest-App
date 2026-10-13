@@ -37,10 +37,16 @@ abstract final class PaymentDates {
   static final DateFormat full = DateFormat('dd MMM yyyy');
 }
 
-num _num(Object? v) => v is num ? v : (num.tryParse('${v ?? ''}') ?? 0);
+num _num(Object? v) => _numOrNull(v) ?? 0;
 
-num? _numOrNull(Object? v) =>
-    v == null ? null : (v is num ? v : num.tryParse('$v'));
+num? _numOrNull(Object? v) {
+  if (v == null) return null;
+  final value = v is num ? v : (v is String ? num.tryParse(v.trim()) : null);
+  if (value == null || !value.isFinite || value < 0) {
+    throw const FormatException('Invalid payment amount.');
+  }
+  return value;
+}
 
 /// Parses Postgres `date` / `timestamptz` strings. `timestamptz` arrives in
 /// UTC, so convert to local time — otherwise receipts issued late evening IST
@@ -152,9 +158,11 @@ class RentInvoice {
   }
 
   String get receiptNumber {
-    final compact = id.replaceAll('-', '');
+    // This value is also a PDF filename, so never retain path separators or
+    // control characters supplied by a malformed external identifier.
+    final compact = id.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '');
     final short = compact.length >= 8 ? compact.substring(0, 8) : compact;
-    return 'INV-${short.toUpperCase()}';
+    return 'INV-${short.isEmpty ? 'UNKNOWN' : short.toUpperCase()}';
   }
 }
 
@@ -266,8 +274,8 @@ class PaymentsSnapshot {
     return PaymentsSnapshot._(
       invoices: List.unmodifiable(invoices),
       profile: profile,
-      totalDue: totalDue ?? due,
-      totalPaid: totalPaid ?? settled,
+      totalDue: _num(totalDue ?? due),
+      totalPaid: _num(totalPaid ?? settled),
       paid: List.unmodifiable(paid),
       unpaid: List.unmodifiable(unpaid),
       oldestUnpaid: oldest,
@@ -284,13 +292,17 @@ class PaymentsSnapshot {
   factory PaymentsSnapshot.fromSummaryJson(Map<String, dynamic> json) {
     final rawInvoices = json['invoices'];
     final profile = json['profile'];
+    if (rawInvoices is! List ||
+        rawInvoices.any((row) => row is! Map || row['amount_due'] == null)) {
+      throw const FormatException('Invalid payment summary.');
+    }
+    if (profile != null && profile is! Map) {
+      throw const FormatException('Invalid resident profile.');
+    }
     return PaymentsSnapshot.compute(
-      invoices: rawInvoices is List
-          ? rawInvoices
-                .whereType<Map>()
-                .map((m) => RentInvoice.fromJson(Map<String, dynamic>.from(m)))
-                .toList()
-          : const [],
+      invoices: rawInvoices
+          .map((m) => RentInvoice.fromJson(Map<String, dynamic>.from(m as Map)))
+          .toList(growable: false),
       profile: ResidentProfile.fromJson(
         profile is Map ? Map<String, dynamic>.from(profile) : null,
       ),
@@ -335,12 +347,19 @@ class PaymentsSnapshot {
 
   DueStatus dueStatus(DateTime now) {
     if (!hasDues) return const DueStatus(DueTone.cleared, 'All Cleared ✨');
-    final due = oldestUnpaid?.dueDate;
+    final invoice = oldestUnpaid;
+    final due = invoice?.dueDate;
     if (due == null) {
+      if (invoice?.status == InvoiceStatus.overdue) {
+        return const DueStatus(DueTone.overdue, 'Overdue');
+      }
       return const DueStatus(DueTone.noDueDate, 'Payment Pending');
     }
     final diff = _daysBetween(now, due);
     if (diff < 0) return DueStatus(DueTone.overdue, 'Overdue by ${-diff}d');
+    if (invoice?.status == InvoiceStatus.overdue) {
+      return const DueStatus(DueTone.overdue, 'Overdue');
+    }
     if (diff == 0) return const DueStatus(DueTone.dueToday, 'Due Today');
     return DueStatus(
       DueTone.upcoming,

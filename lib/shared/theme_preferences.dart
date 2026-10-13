@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'app_error_handler.dart';
+
 class ThemePreferences {
   static const _storageKey = 'app_theme_mode';
   SharedPreferences? _preferences;
@@ -15,7 +17,7 @@ class ThemePreferences {
         _ => ThemeMode.system,
       };
     } catch (error) {
-      debugPrint('Unable to load theme preference: $error');
+      reportAppError(error, source: 'Load theme preference');
       return ThemeMode.system;
     }
   }
@@ -29,7 +31,7 @@ class ThemePreferences {
         debugPrint('Unable to save theme preference');
       }
     } catch (error) {
-      debugPrint('Unable to save theme preference: $error');
+      reportAppError(error, source: 'Save theme preference');
     }
   }
 }

@@ -1,4 +1,7 @@
 import 'package:flutter/material.dart';
+
+import '../../../core/motion.dart';
+
 import 'package:flutter/services.dart';
 
 import '../../../shared/bouncing_button.dart';
@@ -50,6 +53,9 @@ class _HistoryTabState extends State<HistoryTab> {
   @override
   Widget build(BuildContext context) {
     final items = _itemsFor(_filter);
+    final bottomPadding = (MediaQuery.paddingOf(context).bottom + 16)
+        .clamp(100.0, double.infinity)
+        .toDouble();
 
     return CustomScrollView(
       key: const PageStorageKey('payments-history'),
@@ -60,54 +66,70 @@ class _HistoryTabState extends State<HistoryTab> {
         SliverPadding(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
           sliver: SliverToBoxAdapter(
-            child: _StatsRibbon(snapshot: widget.snapshot),
+            child: MotionEntrance(
+              child: _StatsRibbon(snapshot: widget.snapshot),
+            ),
           ),
         ),
         SliverPadding(
           padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
           sliver: SliverToBoxAdapter(
-            child: Wrap(
-              runSpacing: 8,
-              children: [
-                for (final f in HistoryFilter.values)
-                  Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: _FilterChip(
-                      label: '${f.label} (${_itemsFor(f).length})',
-                      selected: f == _filter,
-                      onTap: () {
-                        if (f == _filter) return;
-                        HapticFeedback.selectionClick();
-                        setState(() => _filter = f);
-                      },
+            child: MotionEntrance(
+              index: 1,
+              child: Wrap(
+                runSpacing: 8,
+                children: [
+                  for (final f in HistoryFilter.values)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: _FilterChip(
+                        label: '${f.label} (${_itemsFor(f).length})',
+                        selected: f == _filter,
+                        onTap: () {
+                          if (f == _filter) return;
+                          HapticFeedback.selectionClick();
+                          setState(() => _filter = f);
+                        },
+                      ),
                     ),
-                  ),
-              ],
+                ],
+              ),
             ),
           ),
         ),
-        if (items.isEmpty)
-          const SliverPadding(
-            padding: EdgeInsets.fromLTRB(16, 14, 16, 100),
-            sliver: SliverToBoxAdapter(child: _EmptyState()),
-          )
-        else
-          SliverPadding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 100),
-            sliver: SliverList.separated(
-              itemCount: items.length,
-              separatorBuilder: (_, _) => const SizedBox(height: 10),
-              itemBuilder: (context, index) {
-                final invoice = items[index];
-                return ReceiptCard(
-                  key: ValueKey(invoice.id),
-                  invoice: invoice,
-                  now: widget.now,
-                  onOpen: () => widget.onOpenReceipt(invoice),
-                );
-              },
-            ),
+        SliverPadding(
+          padding: EdgeInsets.fromLTRB(16, 0, 16, bottomPadding),
+          sliver: SliverMainAxisGroup(
+            slivers: [
+              SliverToBoxAdapter(
+                child: MotionSwitcher(
+                  animateSize: true,
+                  child: items.isEmpty
+                      ? const Padding(
+                          key: ValueKey('empty-receipts'),
+                          padding: EdgeInsets.only(top: 14),
+                          child: _EmptyState(),
+                        )
+                      : const SizedBox.shrink(key: ValueKey('has-receipts')),
+                ),
+              ),
+              MotionSliverList<RentInvoice>(
+                items: items,
+                itemKey: (invoice) => invoice.id,
+                itemBuilder: (context, invoice, index) => Padding(
+                  padding: EdgeInsets.only(
+                    bottom: index < items.length - 1 ? 10 : 0,
+                  ),
+                  child: ReceiptCard(
+                    invoice: invoice,
+                    now: widget.now,
+                    onOpen: () => widget.onOpenReceipt(invoice),
+                  ),
+                ),
+              ),
+            ],
           ),
+        ),
       ],
     );
   }
@@ -223,7 +245,8 @@ class _FilterChip extends StatelessWidget {
       child: BouncingButton(
         onTap: onTap,
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 200),
+          duration: AppMotion.durationOf(context, AppMotion.micro),
+          curve: AppMotion.enter,
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6.5),
           decoration: BoxDecoration(
             color: selected

@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'payments_models.dart';
+import '../../shared/app_failure.dart';
 
 /// Data access for the student payments screen.
 ///
@@ -20,7 +21,14 @@ class PaymentsRepository {
   /// refresh.
   bool _rpcMissing = false;
 
-  Future<PaymentsSnapshot> fetch(String userId) async {
+  Future<PaymentsSnapshot> fetch(String userId) {
+    if (_client.auth.currentUser?.id != userId) {
+      return Future.error(const AppSessionExpiredException());
+    }
+    return _fetch(userId).timeout(const Duration(seconds: 15));
+  }
+
+  Future<PaymentsSnapshot> _fetch(String userId) async {
     if (!_rpcMissing) {
       try {
         final res = await _client.rpc(_rpcName);
@@ -32,7 +40,9 @@ class PaymentsRepository {
       } on PostgrestException catch (e) {
         if (!_isMissingFunction(e)) rethrow;
         _rpcMissing = true;
-        debugPrint('[payments] $_rpcName not deployed; using table reads.');
+        if (kDebugMode) {
+          debugPrint('[payments] $_rpcName not deployed; using table reads.');
+        }
       }
     }
     return _fetchDirect(userId);
@@ -68,7 +78,12 @@ class PaymentsRepository {
     final profile = results[1] as Map<String, dynamic>?;
 
     final invoices = rawLedger
-        .map((e) => RentInvoice.fromJson(Map<String, dynamic>.from(e as Map)))
+        .map((e) {
+          if (e is! Map || e['amount_due'] == null) {
+            throw const FormatException('Invalid rent invoice.');
+          }
+          return RentInvoice.fromJson(Map<String, dynamic>.from(e));
+        })
         .toList(growable: false);
 
     return PaymentsSnapshot.compute(

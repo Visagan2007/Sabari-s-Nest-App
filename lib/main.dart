@@ -1,7 +1,8 @@
 import 'dart:async';
 
+import 'core/motion.dart';
+
 import 'package:flutter/material.dart';
-import 'package:flutter/cupertino.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'student/student_dashboard.dart';
@@ -12,9 +13,20 @@ import 'shared/onesignal_manager.dart';
 import 'shared/account_role.dart';
 import 'shared/theme_preferences.dart';
 import 'shared/startup_gate.dart';
+import 'shared/app_error_handler.dart';
+import 'shared/external_uri.dart';
+import 'shared/secure_auth_storage.dart';
+import 'shared/app_connectivity.dart';
+import 'shared/app_failure.dart';
+import 'shared/app_state_widgets.dart';
+import 'shared/auth_session_state.dart';
+import 'shared/load_state.dart';
+
+import 'package:flutter/foundation.dart' show kIsWeb;
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  installAppErrorHandlers();
 
   // Only local preferences precede the first frame, so the saved theme is
   // applied before drawing. Network and notification work must not hold it up.
@@ -41,9 +53,21 @@ Future<void> _initializeAccountServices() async {
   );
 
   try {
+    final accountUri = parseHttpsUri(supabaseUrl);
+    if (accountUri == null || supabaseAnonKey.isEmpty) {
+      throw StateError('Account configuration is unavailable.');
+    }
     await Supabase.initialize(
       url: supabaseUrl,
       publishableKey: supabaseAnonKey,
+      debug: false,
+      authOptions: FlutterAuthClientOptions(
+        localStorage: kIsWeb
+            ? null
+            : SecureAuthStorage(
+                sessionKey: 'sb-${accountUri.host.split('.').first}-auth-token',
+              ),
+      ),
     );
   } catch (error) {
     // Supabase can mark its singleton initialized before auth storage finishes.
@@ -51,7 +75,7 @@ Future<void> _initializeAccountServices() async {
     try {
       await Supabase.instance.dispose();
     } catch (cleanupError) {
-      debugPrint('Could not reset account initialization: $cleanupError');
+      reportAppError(cleanupError, source: 'Account initialization cleanup');
     }
     rethrow;
   }
@@ -60,14 +84,18 @@ Future<void> _initializeAccountServices() async {
 void _initializeBackgroundServices() {
   unawaited(TimeService.init());
   unawaited(
-    OneSignalManager().initialize('f38e6d7c-22d3-4f98-959a-e529419b6829'),
+    OneSignalManager().initialize(
+      const String.fromEnvironment(
+        'ONESIGNAL_APP_ID',
+        defaultValue: 'f38e6d7c-22d3-4f98-959a-e529419b6829',
+      ),
+    ),
   );
 }
 
 class AppColors {
   static const Color surface = Color(0xFFFCF9F8);
   static const Color surface0 = Color(0xFFFFFFFF);
-  static const Color surfaceContainerLow = Color(0xFFF6F3F2);
   static const Color surfaceContainer = Color(0xFFF0EDED);
   static const Color surface50 = Color(0xFFF8FAF9);
   static const Color surface100 = Color(0xFFF1F5F3);
@@ -79,7 +107,6 @@ class AppColors {
   static const Color mint500 = Color(0xFF83BBAE);
   static const Color mint100 = Color(0xFFE8F3F0);
 
-  static const Color pink400 = Color(0xFFF5B3B5);
   static const Color pink100 = Color(0xFFFCE8E9);
   static const Color statusDanger = Color(0xFFC76565);
   static const Color statusWarning = Color(0xFFD59B27);
@@ -87,7 +114,6 @@ class AppColors {
 
   static const Color accentYellow = Color(0xFFE5A92A);
   static const Color statusInfo = Color(0xFF5B8FA8);
-  static const Color secondary = Color(0xFF30685D);
   static const Color tertiary = Color(0xFF67383B);
   static const Color borderCard = Color(0xFFE6ECE9);
 
@@ -99,14 +125,18 @@ class AppColors {
 
 // Global Theme Variables (used across multiple files)
 final ValueNotifier<bool> isBlackAndWhiteTheme = ValueNotifier<bool>(
-  WidgetsBinding.instance.platformDispatcher.platformBrightness == Brightness.dark,
+  WidgetsBinding.instance.platformDispatcher.platformBrightness ==
+      Brightness.dark,
 );
-final ValueNotifier<ThemeMode> appThemeMode = ValueNotifier<ThemeMode>(ThemeMode.system);
+final ValueNotifier<ThemeMode> appThemeMode = ValueNotifier<ThemeMode>(
+  ThemeMode.system,
+);
 final ThemePreferences _themePreferences = ThemePreferences();
 
 void updateTheme() {
   if (appThemeMode.value == ThemeMode.system) {
-    final brightness = WidgetsBinding.instance.platformDispatcher.platformBrightness;
+    final brightness =
+        WidgetsBinding.instance.platformDispatcher.platformBrightness;
     isBlackAndWhiteTheme.value = brightness == Brightness.dark;
   } else {
     isBlackAndWhiteTheme.value = appThemeMode.value == ThemeMode.dark;
@@ -114,6 +144,7 @@ void updateTheme() {
 }
 
 final GlobalKey<NavigatorState> appNavigatorKey = GlobalKey<NavigatorState>();
+final ValueNotifier<bool> _sessionRecoveryRequired = ValueNotifier(false);
 
 class HostelAdminApp extends StatefulWidget {
   const HostelAdminApp({super.key});
@@ -124,6 +155,33 @@ class HostelAdminApp extends StatefulWidget {
 
 class _HostelAdminAppState extends State<HostelAdminApp>
     with WidgetsBindingObserver {
+  Future<void>? _sessionRecovery;
+
+  Future<void> _signInAgain() => _sessionRecovery ??= _clearLocalSession()
+      .whenComplete(() => _sessionRecovery = null);
+
+  Future<void> _clearLocalSession() async {
+    try {
+      await Supabase.instance.client.auth
+          .signOut(scope: SignOutScope.local)
+          .timeout(const Duration(seconds: 10));
+    } catch (error) {
+      reportAppError(error, source: 'Session recovery');
+      // Local sign-out precedes the network request. If local removal worked,
+      // AuthGate is already showing sign-in and a network failure is harmless.
+      final context = appNavigatorKey.currentContext;
+      if (Supabase.instance.client.auth.currentSession != null &&
+          context != null &&
+          context.mounted) {
+        showAppFailure(
+          context,
+          error,
+          fallback: 'We could not clear your session. Please try again.',
+        );
+      }
+    }
+  }
+
   @override
   void initState() {
     super.initState();
@@ -165,8 +223,26 @@ class _HostelAdminAppState extends State<HostelAdminApp>
       builder: (context, currentMode, child) {
         return MaterialApp(
           navigatorKey: appNavigatorKey,
+          builder: (context, child) {
+            return AppSessionActions(
+              onSignInAgain: _signInAgain,
+              onSessionExpired: () {
+                if (Supabase.instance.client.auth.currentSession != null) {
+                  _sessionRecoveryRequired.value = true;
+                }
+              },
+              child: ConnectivityStatusHost(
+                child: child ?? const SizedBox.shrink(),
+              ),
+            );
+          },
           title: 'Sabari\'s Nest',
           themeMode: currentMode,
+          themeAnimationDuration: AppMotion.durationOf(
+            context,
+            AppMotion.standard,
+          ),
+          themeAnimationCurve: AppMotion.move,
           theme: ThemeData(
             useMaterial3: true,
             scaffoldBackgroundColor: AppColors.surface,
@@ -176,17 +252,10 @@ class _HostelAdminAppState extends State<HostelAdminApp>
               surface: AppColors.surface0,
               primary: AppColors.brand700,
             ),
-            pageTransitionsTheme: const PageTransitionsTheme(
-              builders: <TargetPlatform, PageTransitionsBuilder>{
-                TargetPlatform.android: ZoomPageTransitionsBuilder(),
-                TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
-                TargetPlatform.windows: ZoomPageTransitionsBuilder(),
-                TargetPlatform.macOS: CupertinoPageTransitionsBuilder(),
-                TargetPlatform.linux: ZoomPageTransitionsBuilder(),
-              },
-            ),
+            pageTransitionsTheme: AppMotion.pageTransitions,
           ),
           darkTheme: ThemeData.dark().copyWith(
+            pageTransitionsTheme: AppMotion.pageTransitions,
             scaffoldBackgroundColor: const Color(0xFF131514),
             colorScheme: ColorScheme.fromSeed(
               seedColor: AppColors.brand700,
@@ -217,13 +286,91 @@ class AuthGate extends StatefulWidget {
 class _AuthGateState extends State<AuthGate> {
   String? _profileUserId;
   Future<AccountProfile>? _profileFuture;
+  final _profileState = LoadStateController();
+  late final AuthSessionState _authState;
+  bool _signingOut = false;
 
-  Future<AccountProfile> _loadProfile(String userId) {
-    return loadAccountProfile(
-      Supabase.instance.client,
-      userId,
-      timeout: const Duration(seconds: 10),
+  @override
+  void initState() {
+    super.initState();
+    final auth = Supabase.instance.client.auth;
+    _authState = AuthSessionState(
+      changes: auth.onAuthStateChange,
+      initialSession: auth.currentSession,
     );
+    _authState.addListener(_authChanged);
+    _sessionRecoveryRequired.addListener(_authChanged);
+  }
+
+  void _authChanged() {
+    if (_authState.session == null) _sessionRecoveryRequired.value = false;
+    if (_authState.session?.user.id != _profileUserId ||
+        _authState.expired ||
+        _sessionRecoveryRequired.value) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          appNavigatorKey.currentState?.popUntil((route) => route.isFirst);
+        }
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _authState.removeListener(_authChanged);
+    _sessionRecoveryRequired.removeListener(_authChanged);
+    _authState.dispose();
+    _profileState.dispose();
+    super.dispose();
+  }
+
+  Future<AccountProfile> _loadProfile(String userId) async {
+    _profileState.begin();
+    try {
+      final profile = await loadAccountProfile(
+        Supabase.instance.client,
+        userId,
+        timeout: const Duration(seconds: 10),
+      );
+      if (mounted && _profileUserId == userId) _profileState.succeed();
+      return profile;
+    } catch (error) {
+      if (mounted && _profileUserId == userId) _profileState.fail(error);
+      rethrow;
+    }
+  }
+
+  Future<void> _retryProfile() async {
+    if (_profileState.isLoading) return;
+    final userId = _profileUserId;
+    if (userId == null) return;
+    final future = _loadProfile(userId);
+    setState(() => _profileFuture = future);
+    // FutureBuilder owns rendering the error; the retry button must complete.
+    try {
+      await future;
+    } catch (_) {}
+  }
+
+  Future<void> _signOut() async {
+    if (_signingOut) return;
+    setState(() => _signingOut = true);
+    try {
+      await Supabase.instance.client.auth.signOut().timeout(
+        const Duration(seconds: 10),
+      );
+    } catch (error) {
+      reportAppError(error, source: 'Account sign out');
+      if (mounted && Supabase.instance.client.auth.currentSession != null) {
+        showAppFailure(
+          context,
+          error,
+          fallback: 'Unable to sign out. Please try again.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _signingOut = false);
+    }
   }
 
   void _resetNavigation(String? userId) {
@@ -236,16 +383,20 @@ class _AuthGateState extends State<AuthGate> {
 
   @override
   Widget build(BuildContext context) {
-    return StreamBuilder<AuthState>(
-      stream: Supabase.instance.client.auth.onAuthStateChange,
-      builder: (context, snapshot) {
-        final session =
-            snapshot.data?.session ??
-            Supabase.instance.client.auth.currentSession;
+    return AnimatedBuilder(
+      animation: Listenable.merge([_authState, _sessionRecoveryRequired]),
+      builder: (context, _) {
+        if (_authState.expired || _sessionRecoveryRequired.value) {
+          return const Scaffold(
+            body: AppFailureView(error: AppSessionExpiredException()),
+          );
+        }
+        final session = _authState.session;
         if (session != null) {
           final userId = session.user.id;
           if (_profileUserId != userId) {
             _profileUserId = userId;
+            _profileState.reset();
             _profileFuture = _loadProfile(userId);
             _resetNavigation(userId);
           }
@@ -258,33 +409,37 @@ class _AuthGateState extends State<AuthGate> {
             future: _profileFuture,
             builder: (context, profileSnapshot) {
               if (profileSnapshot.connectionState != ConnectionState.done) {
-                return const Scaffold(
-                  body: Center(child: CircularProgressIndicator()),
+                return Scaffold(
+                  body: AnimatedBuilder(
+                    animation: _profileState,
+                    builder: (context, _) => AppLoadingState(
+                      label: 'Opening your account…',
+                      slow: _profileState.isSlow,
+                    ),
+                  ),
                 );
               }
 
               if (profileSnapshot.hasError || profileSnapshot.data == null) {
                 return Scaffold(
-                  body: Center(child: Column(
-                    mainAxisSize: MainAxisSize.min,
+                  body: Column(
                     children: [
-                      const Text('Unable to load your account. Please try again.'),
-                      const SizedBox(height: 12),
-                      ElevatedButton(
-                        onPressed: () {
-                          final profileFuture = _loadProfile(userId);
-                          setState(() {
-                            _profileFuture = profileFuture;
-                          });
-                        },
-                        child: const Text('Retry'),
+                      Expanded(
+                        child: AppFailureView(
+                          error:
+                              profileSnapshot.error ??
+                              StateError('Missing profile'),
+                          onRetry: _retryProfile,
+                          fallback:
+                              'Unable to load your account. Please try again.',
+                        ),
                       ),
                       TextButton(
-                        onPressed: () => Supabase.instance.client.auth.signOut(),
-                        child: const Text('Sign out'),
+                        onPressed: _signingOut ? null : _signOut,
+                        child: Text(_signingOut ? 'Signing out…' : 'Sign out'),
                       ),
                     ],
-                  )),
+                  ),
                 );
               }
 
@@ -311,44 +466,60 @@ class _AuthGateState extends State<AuthGate> {
   }
 }
 
-
-
 class ThemeColors {
   static bool get isDark => isBlackAndWhiteTheme.value;
 
-  static Color get surface => isDark ? const Color(0xFF131514) : AppColors.surface;
-  static Color get surface0 => isDark ? const Color(0xFF131514) : AppColors.surface0;
-  static Color get surfaceContainerLow => isDark ? const Color(0xFF19221E) : AppColors.surfaceContainerLow;
-  static Color get surfaceContainer => isDark ? const Color(0xFF19221E) : AppColors.surfaceContainer;
-  static Color get surface50 => isDark ? const Color(0xFF19221E) : AppColors.surface50;
-  static Color get surface100 => isDark ? const Color(0xFF19221E) : AppColors.surface100;
-  
-  static Color get brand700 => isDark ? const Color(0xFF81C784) : AppColors.brand700;
-  static Color get brand600 => isDark ? const Color(0xFF66BB6A) : AppColors.brand600;
-  static Color get brand100 => isDark ? const Color(0xFF121A18) : AppColors.brand100;
+  static Color get surface =>
+      isDark ? const Color(0xFF131514) : AppColors.surface;
+  static Color get surface0 =>
+      isDark ? const Color(0xFF131514) : AppColors.surface0;
+  static Color get surfaceContainer =>
+      isDark ? const Color(0xFF19221E) : AppColors.surfaceContainer;
+  static Color get surface50 =>
+      isDark ? const Color(0xFF19221E) : AppColors.surface50;
+  static Color get surface100 =>
+      isDark ? const Color(0xFF19221E) : AppColors.surface100;
 
-  static Color get mint500 => isDark ? const Color(0xFF81C784) : AppColors.mint500;
-  static Color get mint100 => isDark ? const Color(0xFF121A18) : AppColors.mint100;
+  static Color get brand700 =>
+      isDark ? const Color(0xFF81C784) : AppColors.brand700;
+  static Color get brand600 =>
+      isDark ? const Color(0xFF66BB6A) : AppColors.brand600;
+  static Color get brand100 =>
+      isDark ? const Color(0xFF121A18) : AppColors.brand100;
 
-  static Color get pink400 => isDark ? const Color(0xFFE57373) : AppColors.pink400;
-  static Color get pink100 => isDark ? const Color(0xFF3E1C1F) : AppColors.pink100;
-  
-  static Color get statusDanger => isDark ? const Color(0xFFEF5350) : AppColors.statusDanger;
-  static Color get statusWarning => isDark ? const Color(0xFFFFCA28) : AppColors.statusWarning;
-  static Color get warningBg => isDark ? const Color(0xFF332A1C) : AppColors.warningBg;
+  static Color get mint500 =>
+      isDark ? const Color(0xFF81C784) : AppColors.mint500;
+  static Color get mint100 =>
+      isDark ? const Color(0xFF121A18) : AppColors.mint100;
 
-  static Color get accentYellow => isDark ? const Color(0xFFFFD54F) : AppColors.accentYellow;
-  static Color get statusInfo => isDark ? const Color(0xFF64B5F6) : AppColors.statusInfo;
-  
-  static Color get secondary => isDark ? const Color(0xFF81C784) : AppColors.secondary;
-  static Color get tertiary => isDark ? const Color(0xFFE57373) : AppColors.tertiary;
-  static Color get borderCard => isDark ? Colors.white.withValues(alpha: 0.12) : AppColors.borderCard;
+  static Color get pink100 =>
+      isDark ? const Color(0xFF3E1C1F) : AppColors.pink100;
 
-  static Color get ink900 => isDark ? const Color(0xFFE0E0E0) : AppColors.ink900;
-  static Color get ink700 => isDark ? const Color(0xFFBDBDBD) : AppColors.ink700;
-  static Color get ink500 => isDark ? const Color(0xFF9E9E9E) : AppColors.ink500;
-  static Color get ink300 => isDark ? const Color(0xFF757575) : AppColors.ink300;
-  
+  static Color get statusDanger =>
+      isDark ? const Color(0xFFEF5350) : AppColors.statusDanger;
+  static Color get statusWarning =>
+      isDark ? const Color(0xFFFFCA28) : AppColors.statusWarning;
+  static Color get warningBg =>
+      isDark ? const Color(0xFF332A1C) : AppColors.warningBg;
+
+  static Color get accentYellow =>
+      isDark ? const Color(0xFFFFD54F) : AppColors.accentYellow;
+  static Color get statusInfo =>
+      isDark ? const Color(0xFF64B5F6) : AppColors.statusInfo;
+
+  static Color get tertiary =>
+      isDark ? const Color(0xFFE57373) : AppColors.tertiary;
+  static Color get borderCard =>
+      isDark ? Colors.white.withValues(alpha: 0.12) : AppColors.borderCard;
+
+  static Color get ink900 =>
+      isDark ? const Color(0xFFE0E0E0) : AppColors.ink900;
+  static Color get ink700 =>
+      isDark ? const Color(0xFFBDBDBD) : AppColors.ink700;
+  static Color get ink500 =>
+      isDark ? const Color(0xFF9E9E9E) : AppColors.ink500;
+  static Color get ink300 =>
+      isDark ? const Color(0xFF757575) : AppColors.ink300;
+
   static Color get cardColor => isDark ? const Color(0xFF19221E) : Colors.white;
-
 }

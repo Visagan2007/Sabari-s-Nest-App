@@ -1,5 +1,8 @@
 import 'dart:ui';
+
 import 'package:flutter/material.dart';
+
+import '../core/motion.dart';
 import '../main.dart'; // isBlackAndWhiteTheme, AppColors
 
 class FrostedGlassCard extends StatelessWidget {
@@ -15,6 +18,7 @@ class FrostedGlassCard extends StatelessWidget {
   final double? width;
   final double? height;
   final Clip clipBehavior;
+
   /// H1 Fix: Set to false when used inside scrollable lists to skip the
   /// expensive BackdropFilter GPU operation. Defaults to true for hero cards.
   final bool useBlur;
@@ -41,14 +45,16 @@ class FrostedGlassCard extends StatelessWidget {
     return ValueListenableBuilder<bool>(
       valueListenable: isBlackAndWhiteTheme,
       builder: (context, isDark, _) {
-        final effectiveColor = color ??
+        final effectiveColor =
+            color ??
             (gradient != null
                 ? null
                 : (isDark
-                    ? const Color(0xFF19221E)
-                    : Colors.white.withValues(alpha: 0.65)));
+                      ? const Color(0xFF19221E)
+                      : Colors.white.withValues(alpha: 0.65)));
 
-        final effectiveBorder = border ??
+        final effectiveBorder =
+            border ??
             Border.all(
               color: isDark
                   ? Colors.white.withValues(alpha: 0.12)
@@ -56,7 +62,8 @@ class FrostedGlassCard extends StatelessWidget {
               width: 1.0,
             );
 
-        final effectiveShadow = boxShadow ??
+        final effectiveShadow =
+            boxShadow ??
             [
               BoxShadow(
                 color: isDark
@@ -73,8 +80,8 @@ class FrostedGlassCard extends StatelessWidget {
         final bool shouldBlur = useBlur && !isDark;
 
         final innerContainer = AnimatedContainer(
-          duration: const Duration(milliseconds: 400),
-          curve: Curves.easeInOut,
+          duration: AppMotion.durationOf(context, AppMotion.emphasized),
+          curve: AppMotion.move,
           width: width,
           height: height,
           padding: padding,
@@ -88,8 +95,8 @@ class FrostedGlassCard extends StatelessWidget {
         );
 
         return AnimatedContainer(
-          duration: const Duration(milliseconds: 400),
-          curve: Curves.easeInOut,
+          duration: AppMotion.durationOf(context, AppMotion.emphasized),
+          curve: AppMotion.move,
           width: width,
           height: height,
           margin: margin,

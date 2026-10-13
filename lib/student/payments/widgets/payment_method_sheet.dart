@@ -1,6 +1,8 @@
 import 'package:barcode/barcode.dart';
 import 'package:flutter/material.dart';
 
+import '../../../core/motion.dart';
+
 import '../../../shared/bouncing_button.dart';
 import '../payment_config.dart';
 import '../payments_models.dart';
@@ -32,7 +34,7 @@ class PaymentMethodSheet extends StatefulWidget {
     bool showQr = false,
   }) {
     final palette = PaymentsTheme.of(context);
-    return showModalBottomSheet<void>(
+    return showMotionBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
@@ -55,8 +57,11 @@ class PaymentMethodSheet extends StatefulWidget {
 
 class _PaymentMethodSheetState extends State<PaymentMethodSheet> {
   late bool _showQr = widget.showQrInitially;
+  bool _chosen = false;
 
   void _choose(UpiApp app) {
+    if (_chosen) return;
+    _chosen = true;
     Navigator.pop(context);
     widget.onSelect(app);
   }
@@ -165,9 +170,8 @@ class _PaymentMethodSheetState extends State<PaymentMethodSheet> {
                   onTap: () => setState(() => _showQr = !_showQr),
                 ),
               ],
-              AnimatedSize(
-                duration: const Duration(milliseconds: 220),
-                alignment: Alignment.topCenter,
+              MotionSwitcher(
+                animateSize: true,
                 child: _showQr
                     ? Padding(
                         padding: const EdgeInsets.only(top: 16),
@@ -240,11 +244,8 @@ class _QrPanel extends StatelessWidget {
         ),
         const SizedBox(height: 8),
         BouncingButton(
-          onTap: () => copyWithFeedback(
-            context,
-            HostelPaymentConfig.upiId,
-            'UPI ID',
-          ),
+          onTap: () =>
+              copyWithFeedback(context, HostelPaymentConfig.upiId, 'UPI ID'),
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
             decoration: BoxDecoration(
@@ -320,6 +321,7 @@ class _PayOption extends StatelessWidget {
                     ? fallback
                     : Image.asset(
                         asset!,
+                        frameBuilder: MotionImage.frameBuilder,
                         fit: BoxFit.contain,
                         cacheWidth: cacheWidth,
                         errorBuilder: (_, _, _) => fallback,
@@ -345,11 +347,7 @@ class _PayOption extends StatelessWidget {
                   ],
                 ),
               ),
-              Icon(
-                Icons.arrow_forward_ios_rounded,
-                size: 14,
-                color: p.ink500,
-              ),
+              Icon(Icons.arrow_forward_ios_rounded, size: 14, color: p.ink500),
             ],
           ),
         ),
@@ -368,10 +366,7 @@ class UpiQrCode extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return RepaintBoundary(
-      child: CustomPaint(
-        size: Size.square(size),
-        painter: _QrPainter(data),
-      ),
+      child: CustomPaint(size: Size.square(size), painter: _QrPainter(data)),
     );
   }
 }
@@ -385,10 +380,19 @@ class _QrPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final path = Path();
-    for (final element in _qr.make(data, width: size.width, height: size.height)) {
+    for (final element in _qr.make(
+      data,
+      width: size.width,
+      height: size.height,
+    )) {
       if (element is BarcodeBar && element.black) {
         path.addRect(
-          Rect.fromLTWH(element.left, element.top, element.width, element.height),
+          Rect.fromLTWH(
+            element.left,
+            element.top,
+            element.width,
+            element.height,
+          ),
         );
       }
     }

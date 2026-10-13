@@ -1,10 +1,17 @@
-﻿import 'dart:async';
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
+
+import '../core/motion.dart';
 import '../main.dart';
 import '../shared/refresh_coordinator.dart';
+import '../shared/load_state.dart';
+import '../shared/app_state_widgets.dart';
+import '../shared/app_failure.dart';
+import '../shared/app_error_handler.dart';
 import '../shared/bouncing_button.dart';
 import '../shared/time_service.dart';
 import 'admin_ticket_detail_screen.dart';
@@ -20,15 +27,18 @@ class AdminTicketsScreen extends StatefulWidget {
 
 class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
   final _supabase = Supabase.instance.client;
-  bool _isLoading = true;
+  final _loadState = LoadStateController();
+  final _actionState = LoadStateController();
+  final Set<String> _uncertainUpdates = {};
   late final _refresh = RefreshCoordinator(_loadTickets);
+  final Set<String> _updatingTickets = {};
 
   List<Map<String, dynamic>> _tickets = [];
   RealtimeChannel? _realtimeChannel;
 
-
   // Filter state
-  String _statusFilter = 'All'; // 'All', 'Open', 'In Progress', 'Urgent', 'On Hold'
+  String _statusFilter =
+      'All'; // 'All', 'Open', 'In Progress', 'Urgent', 'On Hold'
   String _categoryFilter = 'All';
   String _sortBy = 'newest'; // 'newest', 'priority', 'oldest'
 
@@ -95,6 +105,8 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
 
   @override
   void dispose() {
+    _loadState.dispose();
+    _actionState.dispose();
     _refresh.dispose();
     if (_realtimeChannel != null) {
       _supabase.removeChannel(_realtimeChannel!);
@@ -107,7 +119,8 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
 
   Future<void> _loadTickets() async {
     if (!mounted) return;
-    if (_tickets.isEmpty) setState(() => _isLoading = true);
+    _loadState.begin();
+    final uncertainAtStart = Set<String>.of(_uncertainUpdates);
 
     try {
       final res = await _supabase
@@ -115,22 +128,21 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
           .select(
             'id, display_id, title, description, location, status, priority, created_at, updated_at, categories(id, name), profiles:student_id(id, name, room_no, bed_no, phone, avatar_url)',
           )
-          .order('created_at', ascending: false);
+          .order('created_at', ascending: false)
+          .timeout(const Duration(seconds: 15));
 
       if (mounted) {
         setState(() {
           _tickets = List<Map<String, dynamic>>.from(res);
+          _uncertainUpdates.removeAll(uncertainAtStart);
           _calculateStats();
         });
+        _loadState.succeed(empty: _tickets.isEmpty);
       }
     } catch (e) {
-      debugPrint('Error fetching admin tickets: $e');
+      reportAppError(e, source: 'Admin tickets');
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e')));
-      }
-    } finally {
-      if (mounted) {
-        setState(() => _isLoading = false);
+        _loadState.fail(e);
       }
     }
   }
@@ -139,7 +151,6 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
     int open = 0;
     int inProgress = 0;
     int urgent = 0;
-    
 
     for (final t in _tickets) {
       final s = (t['status'] ?? '').toString().trim().toLowerCase();
@@ -155,7 +166,6 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
     _openCount = open;
     _inProgressCount = inProgress;
     _urgentCount = urgent;
-    
   }
 
   Color _getStatusColor(String status) {
@@ -207,12 +217,30 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
 
   IconData _getCategoryIcon(String category) {
     final c = category.toLowerCase();
-    if (c.contains('electric') || c.contains('fan') || c.contains('light')) return Icons.bolt_rounded;
-    if (c.contains('plumb') || c.contains('tap') || c.contains('water') || c.contains('geyser')) return Icons.water_drop_rounded;
-    if (c.contains('wi-fi') || c.contains('wifi') || c.contains('internet')) return Icons.wifi_rounded;
-    if (c.contains('clean') || c.contains('sweep') || c.contains('housekeep')) return Icons.cleaning_services_rounded;
-    if (c.contains('furnit') || c.contains('chair') || c.contains('table') || c.contains('bed')) return Icons.chair_rounded;
-    if (c.contains('food') || c.contains('mess')) return Icons.restaurant_rounded;
+    if (c.contains('electric') || c.contains('fan') || c.contains('light')) {
+      return Icons.bolt_rounded;
+    }
+    if (c.contains('plumb') ||
+        c.contains('tap') ||
+        c.contains('water') ||
+        c.contains('geyser')) {
+      return Icons.water_drop_rounded;
+    }
+    if (c.contains('wi-fi') || c.contains('wifi') || c.contains('internet')) {
+      return Icons.wifi_rounded;
+    }
+    if (c.contains('clean') || c.contains('sweep') || c.contains('housekeep')) {
+      return Icons.cleaning_services_rounded;
+    }
+    if (c.contains('furnit') ||
+        c.contains('chair') ||
+        c.contains('table') ||
+        c.contains('bed')) {
+      return Icons.chair_rounded;
+    }
+    if (c.contains('food') || c.contains('mess')) {
+      return Icons.restaurant_rounded;
+    }
     if (c.contains('door') || c.contains('lock')) return Icons.lock_rounded;
     return Icons.build_circle_rounded;
   }
@@ -221,82 +249,138 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
     final c = category.toLowerCase();
     if (c.contains('electric')) return const Color(0xFFF59E0B);
     if (c.contains('plumb')) return const Color(0xFF0284C7);
-    if (c.contains('wi-fi') || c.contains('wifi')) return const Color(0xFF8B5CF6);
+    if (c.contains('wi-fi') || c.contains('wifi')) {
+      return const Color(0xFF8B5CF6);
+    }
     if (c.contains('clean')) return const Color(0xFF10B981);
     if (c.contains('furnit')) return const Color(0xFFD97706);
-    if (c.contains('food') || c.contains('mess')) return const Color(0xFFEC4899);
-    if (c.contains('door') || c.contains('lock')) return const Color(0xFF6366F1);
+    if (c.contains('food') || c.contains('mess')) {
+      return const Color(0xFFEC4899);
+    }
+    if (c.contains('door') || c.contains('lock')) {
+      return const Color(0xFF6366F1);
+    }
     return ThemeColors.brand700;
   }
 
   Future<void> _callStudent(String? phone) async {
+    if (!mounted) return;
     if (phone == null || phone.trim().isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('No phone number available for this resident.')),
+        const SnackBar(
+          content: Text('No phone number available for this resident.'),
+        ),
       );
       return;
     }
     final cleanPhone = phone.replaceAll(RegExp(r'[^0-9+]'), '');
     final uri = Uri.parse('tel:$cleanPhone');
-    if (await canLaunchUrl(uri)) {
-      await launchUrl(uri);
-    } else {
+    try {
+      if (await launchUrl(uri)) return;
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Could not open phone dialer for $phone')),
         );
       }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not open the phone dialer.')),
+        );
+      }
     }
   }
 
-  Future<void> _quickUpdateStatus(Map<String, dynamic> ticket, String newStatus) async {
+  Future<void> _quickUpdateStatus(
+    Map<String, dynamic> ticket,
+    String newStatus,
+  ) async {
     final ticketId = ticket['id'].toString();
     final oldStatus = ticket['status']?.toString();
-    if (oldStatus == newStatus) return;
+    if (!mounted ||
+        !_loadState.hasLoaded ||
+        _uncertainUpdates.contains(ticketId) ||
+        _updatingTickets.isNotEmpty ||
+        oldStatus == newStatus ||
+        !_updatingTickets.add(ticketId)) {
+      return;
+    }
 
+    _actionState.begin();
     setState(() {
       ticket['status'] = newStatus;
       _calculateStats();
     });
 
     try {
-      await _supabase.from('tickets').update({
-        'status': newStatus,
-        'updated_at': TimeService.nowUtc().toIso8601String(),
-      }).eq('id', ticketId).select('id').single();
+      await _supabase
+          .from('tickets')
+          .update({
+            'status': newStatus,
+            'updated_at': TimeService.nowUtc().toIso8601String(),
+          })
+          .eq('id', ticketId)
+          .select('id')
+          .single()
+          .timeout(const Duration(seconds: 15));
 
+      _actionState.succeed();
       final user = _supabase.auth.currentUser;
       if (user != null) {
         try {
-          await _supabase.from('ticket_activity').insert({
-            'ticket_id': ticketId,
-            'actor_id': user.id,
-            'action': 'status_changed',
-            'old_value': oldStatus,
-            'new_value': newStatus,
-          });
+          await _supabase
+              .from('ticket_activity')
+              .insert({
+                'ticket_id': ticketId,
+                'actor_id': user.id,
+                'action': 'status_changed',
+                'old_value': oldStatus,
+                'new_value': newStatus,
+              })
+              .timeout(const Duration(seconds: 15));
         } catch (_) {}
       }
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('${ticket['display_id'] ?? 'Ticket'} updated to $newStatus'),
+            content: Text(
+              '${ticket['display_id'] ?? 'Ticket'} updated to $newStatus',
+            ),
             behavior: SnackBarBehavior.floating,
             duration: const Duration(seconds: 2),
           ),
         );
       }
     } catch (e) {
-      debugPrint('Error updating ticket status: $e');
+      reportAppError(e, source: 'Ticket status');
+      _actionState.fail(e);
       if (mounted) {
         setState(() {
-          ticket['status'] = oldStatus;
+          if (AppFailure.from(e).isConnectionFailure) {
+            _uncertainUpdates.add(ticketId);
+          }
+          // Refreshes can replace the map originally passed by the card.
+          for (final current in _tickets) {
+            if (current['id'].toString() == ticketId &&
+                current['status'] == newStatus) {
+              current['status'] = oldStatus;
+            }
+          }
           _calculateStats();
         });
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to update status: $e')),
+        showActionFailure(
+          context,
+          e,
+          fallback: 'Could not update ticket status.',
         );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _updatingTickets.remove(ticketId));
+        await _fetchTickets();
+      } else {
+        _updatingTickets.remove(ticketId);
       }
     }
   }
@@ -304,8 +388,9 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
   void _openTicketDetail(Map<String, dynamic> ticket) {
     Navigator.push(
       context,
-      MaterialPageRoute(
-        builder: (context) => AdminTicketDetailScreen(ticketId: ticket['id'].toString()),
+      MotionPageRoute(
+        builder: (context) =>
+            AdminTicketDetailScreen(ticketId: ticket['id'].toString()),
       ),
     ).then((_) {
       if (!mounted) return;
@@ -322,15 +407,25 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
 
       // 2. Status filter
       if (_statusFilter == 'Open' && s != 'open') return false;
-      if (_statusFilter == 'In Progress' && s != 'in progress' && s != 'assigned') return false;
+      if (_statusFilter == 'In Progress' &&
+          s != 'in progress' &&
+          s != 'assigned') {
+        return false;
+      }
       final p = (t['priority'] ?? '').toString().trim().toLowerCase();
-      if (_statusFilter == 'Urgent' && p != 'urgent' && p != 'high') return false;
+      if (_statusFilter == 'Urgent' && p != 'urgent' && p != 'high') {
+        return false;
+      }
       if (_statusFilter == 'On Hold' && s != 'on hold') return false;
 
       // 3. Category filter
       if (_categoryFilter != 'All') {
-        final cat = t['categories'] is Map ? (t['categories']['name'] ?? '') : '';
-        if (!cat.toString().toLowerCase().contains(_categoryFilter.toLowerCase())) {
+        final cat = t['categories'] is Map
+            ? (t['categories']['name'] ?? '')
+            : '';
+        if (!cat.toString().toLowerCase().contains(
+          _categoryFilter.toLowerCase(),
+        )) {
           return false;
         }
       }
@@ -346,7 +441,8 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
         final studentName = (profile?['name'] ?? '').toString().toLowerCase();
         final roomNo = (profile?['room_no'] ?? '').toString().toLowerCase();
 
-        final matches = displayId.contains(q) ||
+        final matches =
+            displayId.contains(q) ||
             title.contains(q) ||
             desc.contains(q) ||
             location.contains(q) ||
@@ -358,20 +454,30 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
       return true;
     }).toList();
 
+    if (filtered.length < 2) return filtered;
+
+    final fallbackDate = DateTime(2000);
+    final createdAtByTicket = {
+      for (final ticket in filtered)
+        ticket:
+            DateTime.tryParse(ticket['created_at']?.toString() ?? '') ??
+            fallbackDate,
+    };
+    const priorityWeights = {'urgent': 4, 'high': 3, 'medium': 2, 'low': 1};
+
     filtered.sort((a, b) {
       if (_sortBy == 'priority') {
-        final pWeight = {'urgent': 4, 'high': 3, 'medium': 2, 'low': 1};
-        final pA = pWeight[(a['priority'] ?? '').toString().toLowerCase()] ?? 0;
-        final pB = pWeight[(b['priority'] ?? '').toString().toLowerCase()] ?? 0;
+        final pA =
+            priorityWeights[(a['priority'] ?? '').toString().toLowerCase()] ??
+            0;
+        final pB =
+            priorityWeights[(b['priority'] ?? '').toString().toLowerCase()] ??
+            0;
         if (pA != pB) return pB.compareTo(pA);
       } else if (_sortBy == 'oldest') {
-        final dateA = DateTime.tryParse(a['created_at']?.toString() ?? '') ?? DateTime(2000);
-        final dateB = DateTime.tryParse(b['created_at']?.toString() ?? '') ?? DateTime(2000);
-        return dateA.compareTo(dateB);
+        return createdAtByTicket[a]!.compareTo(createdAtByTicket[b]!);
       }
-      final dateA = DateTime.tryParse(a['created_at']?.toString() ?? '') ?? DateTime(2000);
-      final dateB = DateTime.tryParse(b['created_at']?.toString() ?? '') ?? DateTime(2000);
-      return dateB.compareTo(dateA);
+      return createdAtByTicket[b]!.compareTo(createdAtByTicket[a]!);
     });
 
     return filtered;
@@ -383,78 +489,153 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
 
     return Scaffold(
       backgroundColor: ThemeColors.surface,
-      body: _isLoading && _tickets.isEmpty
-          ? _buildLoadingState()
-          : RefreshIndicator(
-              onRefresh: _fetchTickets,
-              color: ThemeColors.brand700,
-              backgroundColor: ThemeColors.surface0,
-              child: CustomScrollView(
-                physics: const AlwaysScrollableScrollPhysics(),
-                slivers: [
-                  SliverToBoxAdapter(
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+      body: LoadStateView(
+        state: _loadState,
+        onRetry: _fetchTickets,
+        loadingLabel: 'Loading tickets…',
+        child: Column(
+          children: [
+            MotionSwitcher(
+              animateSize: true,
+              retainOutgoing: false,
+              child: _updatingTickets.isNotEmpty
+                  ? ListenableBuilder(
+                      listenable: _actionState,
+                      builder: (context, _) => Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: Text(
+                          _actionState.isSlow
+                              ? 'The ticket update is taking longer than expected. Please wait before trying again.'
+                              : 'Updating ticket…',
+                          textAlign: TextAlign.center,
+                        ),
+                      ),
+                    )
+                  : const SizedBox.shrink(),
+            ),
+            MotionSwitcher(
+              animateSize: true,
+              retainOutgoing: false,
+              child: _uncertainUpdates.isNotEmpty
+                  ? Padding(
+                      padding: const EdgeInsets.all(12),
                       child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          _buildHeader(),
-                          const SizedBox(height: 20),
-                          _buildStatsOverview(),
-                          const SizedBox(height: 20),
-                          _buildSearchBar(),
-                          const SizedBox(height: 14),
-                          _buildFilterDropdowns(),
-                          const SizedBox(height: 16),
-                          _buildResultsHeader(filteredTickets.length),
-                          const SizedBox(height: 12),
+                          const Text(
+                            'Refresh tickets to confirm the last result before changing it again.',
+                            textAlign: TextAlign.center,
+                          ),
+                          MotionPress(
+                            child: TextButton(
+                              onPressed: _fetchTickets,
+                              child: const Text('Refresh tickets'),
+                            ),
+                          ),
                         ],
                       ),
-                    ),
-                  ),
-
-                  // Tickets Grid / List
-                  if (filteredTickets.isEmpty)
-                    SliverFillRemaining(
-                      hasScrollBody: false,
-                      child: _buildEmptyState(),
                     )
-                  else
+                  : const SizedBox.shrink(),
+            ),
+            Expanded(
+              child: RefreshIndicator(
+                onRefresh: _fetchTickets,
+                color: ThemeColors.brand700,
+                backgroundColor: ThemeColors.surface0,
+                child: CustomScrollView(
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  slivers: [
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            MotionEntrance(index: 0, child: _buildHeader()),
+                            const SizedBox(height: 20),
+                            MotionEntrance(
+                              index: 1,
+                              child: _buildStatsOverview(),
+                            ),
+                            const SizedBox(height: 20),
+                            MotionEntrance(index: 2, child: _buildSearchBar()),
+                            const SizedBox(height: 14),
+                            MotionEntrance(
+                              index: 3,
+                              child: _buildFilterDropdowns(),
+                            ),
+                            const SizedBox(height: 16),
+                            MotionEntrance(
+                              index: 4,
+                              child: _buildResultsHeader(
+                                filteredTickets.length,
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                          ],
+                        ),
+                      ),
+                    ),
+
+                    // Tickets Grid / List
                     SliverPadding(
-                      padding: const EdgeInsets.fromLTRB(20, 0, 20, 100),
+                      padding: filteredTickets.isEmpty
+                          ? EdgeInsets.zero
+                          : const EdgeInsets.fromLTRB(20, 0, 20, 100),
                       sliver: SliverLayoutBuilder(
                         builder: (context, constraints) {
                           final isWide = constraints.crossAxisExtent >= 900;
                           if (isWide) {
                             return SliverGrid(
-                              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                                crossAxisCount: 2,
-                                childAspectRatio: 2.1,
-                                crossAxisSpacing: 16,
-                                mainAxisSpacing: 16,
-                              ),
+                              gridDelegate:
+                                  const SliverGridDelegateWithFixedCrossAxisCount(
+                                    crossAxisCount: 2,
+                                    childAspectRatio: 2.1,
+                                    crossAxisSpacing: 16,
+                                    mainAxisSpacing: 16,
+                                  ),
                               delegate: SliverChildBuilderDelegate(
-                                (context, index) => _buildAdminTicketCard(filteredTickets[index]),
+                                (context, index) => MotionEntrance(
+                                  key: ValueKey(filteredTickets[index]['id']),
+                                  index: index,
+                                  child: _buildAdminTicketCard(
+                                    filteredTickets[index],
+                                  ),
+                                ),
                                 childCount: filteredTickets.length,
+                                findChildIndexCallback: (key) {
+                                  if (key is! ValueKey) return null;
+                                  final index = filteredTickets.indexWhere(
+                                    (ticket) => ticket['id'] == key.value,
+                                  );
+                                  return index < 0 ? null : index;
+                                },
                               ),
                             );
                           } else {
-                            return SliverList(
-                              delegate: SliverChildBuilderDelegate(
-                                (context, index) => Padding(
-                                  padding: const EdgeInsets.only(bottom: 14),
-                                  child: _buildAdminTicketCard(filteredTickets[index]),
-                                ),
-                                childCount: filteredTickets.length,
+                            return MotionSliverList<Map<String, dynamic>>(
+                              items: filteredTickets,
+                              itemKey: (ticket) => ticket['id'].toString(),
+                              itemBuilder: (context, ticket, index) => Padding(
+                                padding: const EdgeInsets.only(bottom: 14),
+                                child: _buildAdminTicketCard(ticket),
                               ),
                             );
                           }
                         },
                       ),
                     ),
-                ],
+                    if (filteredTickets.isEmpty)
+                      SliverFillRemaining(
+                        hasScrollBody: false,
+                        child: MotionEntrance(child: _buildEmptyState()),
+                      ),
+                  ],
+                ),
               ),
             ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -478,11 +659,16 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
                 ),
                 const SizedBox(width: 10),
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 3,
+                  ),
                   decoration: BoxDecoration(
                     color: ThemeColors.brand700.withValues(alpha: 0.12),
                     borderRadius: BorderRadius.circular(20),
-                    border: Border.all(color: ThemeColors.brand700.withValues(alpha: 0.25)),
+                    border: Border.all(
+                      color: ThemeColors.brand700.withValues(alpha: 0.25),
+                    ),
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
@@ -513,10 +699,7 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
             const SizedBox(height: 4),
             Text(
               'Maintenance requests & resident assistance',
-              style: TextStyle(
-                fontSize: 13,
-                color: ThemeColors.ink500,
-              ),
+              style: TextStyle(fontSize: 13, color: ThemeColors.ink500),
             ),
           ],
         ),
@@ -533,13 +716,26 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
                   borderRadius: BorderRadius.circular(12),
                   border: Border.all(color: ThemeColors.borderCard),
                 ),
-                child: Icon(Icons.sort_rounded, size: 20, color: ThemeColors.ink700),
+                child: Icon(
+                  Icons.sort_rounded,
+                  size: 20,
+                  color: ThemeColors.ink700,
+                ),
               ),
               onSelected: (val) => setState(() => _sortBy = val),
               itemBuilder: (context) => [
-                const PopupMenuItem(value: 'newest', child: Text('Newest First')),
-                const PopupMenuItem(value: 'priority', child: Text('Priority: High to Low')),
-                const PopupMenuItem(value: 'oldest', child: Text('Oldest (Pending Queue)')),
+                const PopupMenuItem(
+                  value: 'newest',
+                  child: Text('Newest First'),
+                ),
+                const PopupMenuItem(
+                  value: 'priority',
+                  child: Text('Priority: High to Low'),
+                ),
+                const PopupMenuItem(
+                  value: 'oldest',
+                  child: Text('Oldest (Pending Queue)'),
+                ),
               ],
             ),
             const SizedBox(width: 8),
@@ -556,7 +752,11 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
                   borderRadius: BorderRadius.circular(12),
                   border: Border.all(color: ThemeColors.borderCard),
                 ),
-                child: Icon(Icons.refresh_rounded, size: 20, color: ThemeColors.ink700),
+                child: Icon(
+                  Icons.refresh_rounded,
+                  size: 20,
+                  color: ThemeColors.ink700,
+                ),
               ),
             ),
           ],
@@ -593,7 +793,9 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
             isActive: _statusFilter == 'In Progress',
             onTap: () {
               setState(() {
-                _statusFilter = _statusFilter == 'In Progress' ? 'All' : 'In Progress';
+                _statusFilter = _statusFilter == 'In Progress'
+                    ? 'All'
+                    : 'In Progress';
               });
             },
           ),
@@ -633,11 +835,14 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
         onTap();
       },
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 250),
+        duration: AppMotion.durationOf(context, AppMotion.standard),
+        curve: AppMotion.enter,
         width: 155,
         padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
-          color: isActive ? color.withValues(alpha: 0.08) : ThemeColors.cardColor,
+          color: isActive
+              ? color.withValues(alpha: 0.08)
+              : ThemeColors.cardColor,
           borderRadius: BorderRadius.circular(16),
           border: Border.all(
             color: isActive ? color : ThemeColors.borderCard,
@@ -645,7 +850,9 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
           ),
           boxShadow: [
             BoxShadow(
-              color: Colors.black.withValues(alpha: ThemeColors.isDark ? 0.2 : 0.03),
+              color: Colors.black.withValues(
+                alpha: ThemeColors.isDark ? 0.2 : 0.03,
+              ),
               blurRadius: 10,
               offset: const Offset(0, 4),
             ),
@@ -677,13 +884,17 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
               ],
             ),
             const SizedBox(height: 10),
-            Text(
-              count.toString(),
-              style: TextStyle(
-                fontSize: 22,
-                fontWeight: FontWeight.bold,
-                color: ThemeColors.ink900,
-                letterSpacing: -0.5,
+            MotionSwitcher(
+              retainOutgoing: false,
+              child: Text(
+                key: ValueKey(count),
+                count.toString(),
+                style: TextStyle(
+                  fontSize: 22,
+                  fontWeight: FontWeight.bold,
+                  color: ThemeColors.ink900,
+                  letterSpacing: -0.5,
+                ),
               ),
             ),
             const SizedBox(height: 2),
@@ -698,10 +909,7 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
             const SizedBox(height: 2),
             Text(
               subtext,
-              style: TextStyle(
-                fontSize: 10,
-                color: ThemeColors.ink500,
-              ),
+              style: TextStyle(fontSize: 10, color: ThemeColors.ink500),
             ),
           ],
         ),
@@ -717,7 +925,9 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
         border: Border.all(color: ThemeColors.borderCard),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: ThemeColors.isDark ? 0.15 : 0.02),
+            color: Colors.black.withValues(
+              alpha: ThemeColors.isDark ? 0.15 : 0.02,
+            ),
             blurRadius: 8,
             offset: const Offset(0, 2),
           ),
@@ -729,16 +939,25 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
         decoration: InputDecoration(
           hintText: 'Search by ticket ID, resident, room, or issue...',
           hintStyle: TextStyle(color: ThemeColors.ink500, fontSize: 13),
-          prefixIcon: Icon(Icons.search_rounded, color: ThemeColors.ink500, size: 20),
+          prefixIcon: Icon(
+            Icons.search_rounded,
+            color: ThemeColors.ink500,
+            size: 20,
+          ),
           suffixIcon: _searchQuery.isNotEmpty
-              ? IconButton(
-                  icon: const Icon(Icons.clear_rounded, size: 18),
-                  color: ThemeColors.ink500,
-                  onPressed: () => _searchController.clear(),
+              ? MotionPress(
+                  child: IconButton(
+                    icon: const Icon(Icons.clear_rounded, size: 18),
+                    color: ThemeColors.ink500,
+                    onPressed: () => _searchController.clear(),
+                  ),
                 )
               : null,
           border: InputBorder.none,
-          contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 16,
+            vertical: 14,
+          ),
         ),
       ),
     );
@@ -773,7 +992,11 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
           isExpanded: true,
           dropdownColor: ThemeColors.surface0,
           borderRadius: BorderRadius.circular(12),
-          icon: Icon(Icons.keyboard_arrow_down_rounded, color: ThemeColors.ink500, size: 20),
+          icon: Icon(
+            Icons.keyboard_arrow_down_rounded,
+            color: ThemeColors.ink500,
+            size: 20,
+          ),
           style: TextStyle(
             color: ThemeColors.ink900,
             fontSize: 13,
@@ -784,9 +1007,15 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
               value: 'All',
               child: Row(
                 children: [
-                  Icon(Icons.filter_list_rounded, size: 16, color: ThemeColors.brand700),
+                  Icon(
+                    Icons.filter_list_rounded,
+                    size: 16,
+                    color: ThemeColors.brand700,
+                  ),
                   const SizedBox(width: 8),
-                  const Expanded(child: Text('All Active', overflow: TextOverflow.ellipsis)),
+                  const Expanded(
+                    child: Text('All Active', overflow: TextOverflow.ellipsis),
+                  ),
                 ],
               ),
             ),
@@ -797,10 +1026,18 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
                   Container(
                     width: 8,
                     height: 8,
-                    decoration: BoxDecoration(color: ThemeColors.statusWarning, shape: BoxShape.circle),
+                    decoration: BoxDecoration(
+                      color: ThemeColors.statusWarning,
+                      shape: BoxShape.circle,
+                    ),
                   ),
                   const SizedBox(width: 8),
-                  Expanded(child: Text('Open ($_openCount)', overflow: TextOverflow.ellipsis)),
+                  Expanded(
+                    child: Text(
+                      'Open ($_openCount)',
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -811,10 +1048,18 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
                   Container(
                     width: 8,
                     height: 8,
-                    decoration: BoxDecoration(color: ThemeColors.statusInfo, shape: BoxShape.circle),
+                    decoration: BoxDecoration(
+                      color: ThemeColors.statusInfo,
+                      shape: BoxShape.circle,
+                    ),
                   ),
                   const SizedBox(width: 8),
-                  Expanded(child: Text('In Progress ($_inProgressCount)', overflow: TextOverflow.ellipsis)),
+                  Expanded(
+                    child: Text(
+                      'In Progress ($_inProgressCount)',
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -825,10 +1070,18 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
                   Container(
                     width: 8,
                     height: 8,
-                    decoration: BoxDecoration(color: ThemeColors.statusDanger, shape: BoxShape.circle),
+                    decoration: BoxDecoration(
+                      color: ThemeColors.statusDanger,
+                      shape: BoxShape.circle,
+                    ),
                   ),
                   const SizedBox(width: 8),
-                  Expanded(child: Text('Urgent Only ($_urgentCount)', overflow: TextOverflow.ellipsis)),
+                  Expanded(
+                    child: Text(
+                      'Urgent Only ($_urgentCount)',
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -863,7 +1116,11 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
           isExpanded: true,
           dropdownColor: ThemeColors.surface0,
           borderRadius: BorderRadius.circular(12),
-          icon: Icon(Icons.keyboard_arrow_down_rounded, color: ThemeColors.ink500, size: 20),
+          icon: Icon(
+            Icons.keyboard_arrow_down_rounded,
+            color: ThemeColors.ink500,
+            size: 20,
+          ),
           style: TextStyle(
             color: ThemeColors.ink900,
             fontSize: 13,
@@ -878,7 +1135,11 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
               value: cat,
               child: Row(
                 children: [
-                  Icon(icon, size: 16, color: isAll ? ThemeColors.brand700 : catColor),
+                  Icon(
+                    icon,
+                    size: 16,
+                    color: isAll ? ThemeColors.brand700 : catColor,
+                  ),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
@@ -900,6 +1161,7 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
       ),
     );
   }
+
   Widget _buildResultsHeader(int count) {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -912,7 +1174,9 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
             color: ThemeColors.ink700,
           ),
         ),
-        if (_searchQuery.isNotEmpty || _statusFilter != 'All' || _categoryFilter != 'All')
+        if (_searchQuery.isNotEmpty ||
+            _statusFilter != 'All' ||
+            _categoryFilter != 'All')
           GestureDetector(
             onTap: () {
               setState(() {
@@ -942,8 +1206,12 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
     final description = ticket['description']?.toString() ?? '';
     final location = ticket['location']?.toString();
 
-    final profile = ticket['profiles'] is Map ? ticket['profiles'] as Map : null;
-    final category = ticket['categories'] is Map ? ticket['categories'] as Map : null;
+    final profile = ticket['profiles'] is Map
+        ? ticket['profiles'] as Map
+        : null;
+    final category = ticket['categories'] is Map
+        ? ticket['categories'] as Map
+        : null;
 
     final studentName = profile?['name']?.toString() ?? 'Student';
     final studentRoom = profile?['room_no']?.toString();
@@ -959,7 +1227,8 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
     final catColor = _getCategoryColor(catName);
 
     // Is it past 24 hours and still open?
-    final bool isOverdue = createdAt != null &&
+    final bool isOverdue =
+        createdAt != null &&
         TimeService.nowUtc().difference(createdAt).inHours > 24 &&
         status.toLowerCase() == 'open';
 
@@ -971,12 +1240,16 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
           color: ThemeColors.cardColor,
           borderRadius: BorderRadius.circular(18),
           border: Border.all(
-            color: isOverdue ? ThemeColors.statusDanger.withValues(alpha: 0.4) : ThemeColors.borderCard,
+            color: isOverdue
+                ? ThemeColors.statusDanger.withValues(alpha: 0.4)
+                : ThemeColors.borderCard,
             width: isOverdue ? 1.5 : 1.0,
           ),
           boxShadow: [
             BoxShadow(
-              color: Colors.black.withValues(alpha: ThemeColors.isDark ? 0.25 : 0.04),
+              color: Colors.black.withValues(
+                alpha: ThemeColors.isDark ? 0.25 : 0.04,
+              ),
               blurRadius: 12,
               offset: const Offset(0, 4),
             ),
@@ -1002,7 +1275,11 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
                             color: catColor.withValues(alpha: 0.12),
                             borderRadius: BorderRadius.circular(8),
                           ),
-                          child: Icon(_getCategoryIcon(catName), size: 14, color: catColor),
+                          child: Icon(
+                            _getCategoryIcon(catName),
+                            size: 14,
+                            color: catColor,
+                          ),
                         ),
                         const SizedBox(width: 8),
                         Text(
@@ -1017,15 +1294,24 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
                         if (isOverdue) ...[
                           const SizedBox(width: 6),
                           Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
                             decoration: BoxDecoration(
-                              color: ThemeColors.statusDanger.withValues(alpha: 0.12),
+                              color: ThemeColors.statusDanger.withValues(
+                                alpha: 0.12,
+                              ),
                               borderRadius: BorderRadius.circular(6),
                             ),
                             child: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                Icon(Icons.timer_outlined, size: 10, color: ThemeColors.statusDanger),
+                                Icon(
+                                  Icons.timer_outlined,
+                                  size: 10,
+                                  color: ThemeColors.statusDanger,
+                                ),
                                 const SizedBox(width: 3),
                                 Text(
                                   'OVERDUE',
@@ -1044,11 +1330,16 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
 
                     // Priority Pill
                     Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 3,
+                      ),
                       decoration: BoxDecoration(
                         color: priorityColor.withValues(alpha: 0.12),
                         borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: priorityColor.withValues(alpha: 0.25)),
+                        border: Border.all(
+                          color: priorityColor.withValues(alpha: 0.25),
+                        ),
                       ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
@@ -1108,21 +1399,38 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
                 Row(
                   children: [
                     if (location != null && location.isNotEmpty) ...[
-                      Icon(Icons.location_on_outlined, size: 12, color: ThemeColors.ink500),
+                      Icon(
+                        Icons.location_on_outlined,
+                        size: 12,
+                        color: ThemeColors.ink500,
+                      ),
                       const SizedBox(width: 3),
                       Text(
                         location,
-                        style: TextStyle(fontSize: 11, color: ThemeColors.ink500),
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: ThemeColors.ink500,
+                        ),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
                       const SizedBox(width: 8),
-                      Text('•', style: TextStyle(color: ThemeColors.ink300, fontSize: 10)),
+                      Text(
+                        '•',
+                        style: TextStyle(
+                          color: ThemeColors.ink300,
+                          fontSize: 10,
+                        ),
+                      ),
                       const SizedBox(width: 8),
                     ],
                     Text(
                       catName,
-                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: catColor),
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: catColor,
+                      ),
                     ),
                     const Spacer(),
                     Text(
@@ -1145,12 +1453,15 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
                 CircleAvatar(
                   radius: 14,
                   backgroundColor: ThemeColors.brand700.withValues(alpha: 0.15),
-                  backgroundImage: studentAvatar != null && studentAvatar.isNotEmpty
+                  backgroundImage:
+                      studentAvatar != null && studentAvatar.isNotEmpty
                       ? NetworkImage(studentAvatar)
                       : null,
                   child: studentAvatar == null || studentAvatar.isEmpty
                       ? Text(
-                          studentName.isNotEmpty ? studentName[0].toUpperCase() : 'S',
+                          studentName.isNotEmpty
+                              ? studentName[0].toUpperCase()
+                              : 'S',
                           style: TextStyle(
                             color: ThemeColors.brand700,
                             fontSize: 11,
@@ -1175,7 +1486,9 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
                         overflow: TextOverflow.ellipsis,
                       ),
                       Text(
-                        studentRoom != null ? 'Room $studentRoom' : 'No room assigned',
+                        studentRoom != null
+                            ? 'Room $studentRoom'
+                            : 'No room assigned',
                         style: TextStyle(
                           fontSize: 11,
                           color: ThemeColors.ink500,
@@ -1187,12 +1500,21 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
 
                 // Quick Call Button
                 if (studentPhone != null && studentPhone.isNotEmpty)
-                  IconButton(
-                    icon: Icon(Icons.phone_outlined, size: 18, color: ThemeColors.brand700),
-                    tooltip: 'Call $studentName',
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                    onPressed: () => _callStudent(studentPhone),
+                  MotionPress(
+                    child: IconButton(
+                      icon: Icon(
+                        Icons.phone_outlined,
+                        size: 18,
+                        color: ThemeColors.brand700,
+                      ),
+                      tooltip: 'Call $studentName',
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(
+                        minWidth: 32,
+                        minHeight: 32,
+                      ),
+                      onPressed: () => _callStudent(studentPhone),
+                    ),
                   ),
 
                 const SizedBox(width: 4),
@@ -1207,11 +1529,42 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
     );
   }
 
-  Widget _buildQuickStatusDropdown(Map<String, dynamic> ticket, String currentStatus, Color statusColor) {
+  Widget _buildQuickStatusDropdown(
+    Map<String, dynamic> ticket,
+    String currentStatus,
+    Color statusColor,
+  ) {
     return PopupMenuButton<String>(
       tooltip: 'Change status',
       offset: const Offset(0, 36),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      enabled:
+          _updatingTickets.isEmpty &&
+          !_uncertainUpdates.contains(ticket['id'].toString()),
+      onSelected: (newStatus) => _quickUpdateStatus(ticket, newStatus),
+      itemBuilder: (context) => [
+        _buildPopupMenuItem(
+          'Open',
+          Icons.hourglass_top_rounded,
+          const Color(0xFFF59E0B),
+        ),
+        _buildPopupMenuItem(
+          'In Progress',
+          Icons.engineering_rounded,
+          const Color(0xFF0284C7),
+        ),
+        _buildPopupMenuItem(
+          'Resolved',
+          Icons.check_circle_rounded,
+          const Color(0xFF10B981),
+        ),
+        _buildPopupMenuItem(
+          'On Hold',
+          Icons.pause_circle_rounded,
+          const Color(0xFF8B5CF6),
+        ),
+        _buildPopupMenuItem('Closed', Icons.cancel_rounded, ThemeColors.ink500),
+      ],
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
         decoration: BoxDecoration(
@@ -1244,32 +1597,38 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
           ],
         ),
       ),
-      onSelected: (newStatus) => _quickUpdateStatus(ticket, newStatus),
-      itemBuilder: (context) => [
-        _buildPopupMenuItem('Open', Icons.hourglass_top_rounded, const Color(0xFFF59E0B)),
-        _buildPopupMenuItem('In Progress', Icons.engineering_rounded, const Color(0xFF0284C7)),
-        _buildPopupMenuItem('Resolved', Icons.check_circle_rounded, const Color(0xFF10B981)),
-        _buildPopupMenuItem('On Hold', Icons.pause_circle_rounded, const Color(0xFF8B5CF6)),
-        _buildPopupMenuItem('Closed', Icons.cancel_rounded, ThemeColors.ink500),
-      ],
     );
   }
 
-  PopupMenuItem<String> _buildPopupMenuItem(String status, IconData icon, Color color) {
+  PopupMenuItem<String> _buildPopupMenuItem(
+    String status,
+    IconData icon,
+    Color color,
+  ) {
     return PopupMenuItem<String>(
       value: status,
       child: Row(
         children: [
           Icon(icon, size: 16, color: color),
           const SizedBox(width: 8),
-          Text(status, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: color)),
+          Text(
+            status,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              color: color,
+            ),
+          ),
         ],
       ),
     );
   }
 
   Widget _buildEmptyState() {
-    final bool hasFilters = _searchQuery.isNotEmpty || _statusFilter != 'All' || _categoryFilter != 'All';
+    final bool hasFilters =
+        _searchQuery.isNotEmpty ||
+        _statusFilter != 'All' ||
+        _categoryFilter != 'All';
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(32.0),
@@ -1284,16 +1643,16 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
                 shape: BoxShape.circle,
               ),
               child: Icon(
-                hasFilters ? Icons.search_off_rounded : Icons.check_circle_outline_rounded,
+                hasFilters
+                    ? Icons.search_off_rounded
+                    : Icons.check_circle_outline_rounded,
                 size: 36,
                 color: ThemeColors.brand700,
               ),
             ),
             const SizedBox(height: 16),
             Text(
-              hasFilters
-                  ? 'No matching tickets'
-                  : 'All caught up!',
+              hasFilters ? 'No matching tickets' : 'All caught up!',
               style: TextStyle(
                 fontSize: 18,
                 fontWeight: FontWeight.bold,
@@ -1306,10 +1665,7 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
                   ? 'Try tweaking your search keywords or active filters.'
                   : 'No active maintenance issues currently logged.',
               textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: 13,
-                color: ThemeColors.ink500,
-              ),
+              style: TextStyle(fontSize: 13, color: ThemeColors.ink500),
             ),
             if (hasFilters) ...[
               const SizedBox(height: 16),
@@ -1319,7 +1675,9 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
                 style: ElevatedButton.styleFrom(
                   backgroundColor: ThemeColors.brand700,
                   foregroundColor: Colors.white,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
                   elevation: 0,
                 ),
                 onPressed: () {
@@ -1337,48 +1695,6 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
     );
   }
 
-  Widget _buildLoadingState() {
-    return Padding(
-      padding: const EdgeInsets.all(20),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(width: 140, height: 28, decoration: BoxDecoration(color: ThemeColors.surfaceContainer, borderRadius: BorderRadius.circular(8))),
-            ],
-          ),
-          const SizedBox(height: 24),
-          Row(
-            children: List.generate(
-              2,
-              (index) => Expanded(
-                child: Container(
-                  height: 90,
-                  margin: EdgeInsets.only(right: index == 0 ? 12 : 0),
-                  decoration: BoxDecoration(color: ThemeColors.surfaceContainer, borderRadius: BorderRadius.circular(16)),
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(height: 20),
-          Container(height: 48, decoration: BoxDecoration(color: ThemeColors.surfaceContainer, borderRadius: BorderRadius.circular(14))),
-          const SizedBox(height: 20),
-          Expanded(
-            child: ListView.builder(
-              itemCount: 4,
-              itemBuilder: (context, index) => Container(
-                height: 130,
-                margin: const EdgeInsets.only(bottom: 14),
-                decoration: BoxDecoration(color: ThemeColors.surfaceContainer, borderRadius: BorderRadius.circular(18)),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
   String _getTimeAgo(DateTime date) {
     final diff = TimeService.nowUtc().difference(date);
     if (diff.inDays > 1) return '${diff.inDays}d ago';
@@ -1388,8 +1704,3 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
     return 'Just now';
   }
 }
-
-
-
-
-
