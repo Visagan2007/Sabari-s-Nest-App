@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -16,6 +18,7 @@ import '../shared/refresh_coordinator.dart';
 import '../shared/app_failure.dart';
 import '../shared/app_state_widgets.dart';
 import '../shared/load_state.dart';
+import '../shared/external_uri.dart';
 import 'outpass_format.dart';
 import 'outpass_actions.dart';
 
@@ -234,7 +237,10 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
       });
 
       setState(() {
-        _profile = profileRes;
+        _profile = {
+          ...profileRes,
+          'avatar_url': parseHttpsUri(profileRes['avatar_url'])?.toString(),
+        };
         _isAdmin = isAdmin;
         _activeOutpass = active;
         _allActiveOutpasses = allActive;
@@ -307,7 +313,7 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
           .timeout(const Duration(seconds: 15));
 
       if (!mounted) return;
-      HapticFeedback.lightImpact();
+      unawaited(HapticFeedback.lightImpact());
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -788,13 +794,15 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                         ),
                       ),
                       const SizedBox(width: 6),
-                      Text(
-                        'CAMPUS RESIDENT • CHECKED IN',
-                        style: TextStyle(
-                          fontSize: 10,
-                          fontWeight: FontWeight.bold,
-                          letterSpacing: 0.8,
-                          color: ThemeColors.brand700,
+                      Flexible(
+                        child: Text(
+                          'CAMPUS RESIDENT • CHECKED IN',
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.bold,
+                            letterSpacing: 0.8,
+                            color: ThemeColors.brand700,
+                          ),
                         ),
                       ),
                     ],
@@ -870,7 +878,8 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                     },
                     child: Container(
                       width: double.infinity,
-                      height: 48,
+                      constraints: const BoxConstraints(minHeight: 48),
+                      padding: const EdgeInsets.symmetric(vertical: 10),
                       decoration: BoxDecoration(
                         gradient: LinearGradient(
                           colors: [ThemeColors.brand700, ThemeColors.brand600],
@@ -893,12 +902,15 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                             size: 18,
                           ),
                           SizedBox(width: 8),
-                          Text(
-                            'Request New Outpass',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontWeight: FontWeight.bold,
-                              fontSize: 14,
+                          Flexible(
+                            child: Text(
+                              'Request New Outpass',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 14,
+                              ),
                             ),
                           ),
                           SizedBox(width: 4),
@@ -942,12 +954,14 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                       color: ThemeColors.brand700,
                     ),
                     const SizedBox(width: 6),
-                    Text(
-                      'Hostel Exit Guidelines',
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.bold,
-                        color: ThemeColors.ink900,
+                    Flexible(
+                      child: Text(
+                        'Hostel Exit Guidelines',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.bold,
+                          color: ThemeColors.ink900,
+                        ),
                       ),
                     ),
                   ],
@@ -1166,10 +1180,13 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  spacing: 8,
+                  runSpacing: 8,
                   children: [
                     Row(
+                      mainAxisSize: MainAxisSize.min,
                       children: [
                         // Glowing Beacon Dot
                         Container(
@@ -1188,12 +1205,14 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                           ),
                         ),
                         const SizedBox(width: 8),
-                        Text(
-                          curfewHeadline,
-                          style: TextStyle(
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.bold,
-                            color: isDark ? Colors.white : ThemeColors.ink900,
+                        Flexible(
+                          child: Text(
+                            curfewHeadline,
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.bold,
+                              color: isDark ? Colors.white : ThemeColors.ink900,
+                            ),
                           ),
                         ),
                       ],
@@ -1298,10 +1317,13 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                   ),
                   child: Column(
                     children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      Wrap(
+                        alignment: WrapAlignment.spaceBetween,
+                        spacing: 8,
+                        runSpacing: 8,
                         children: [
                           Row(
+                            mainAxisSize: MainAxisSize.min,
                             children: [
                               Icon(
                                 Icons.confirmation_number_outlined,
@@ -1309,13 +1331,15 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                                 size: 14,
                               ),
                               const SizedBox(width: 6),
-                              Text(
-                                "SABARI'S NEST RESIDENCE",
-                                style: TextStyle(
-                                  color: Colors.white.withValues(alpha: 0.85),
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.bold,
-                                  letterSpacing: 0.8,
+                              Flexible(
+                                child: Text(
+                                  "SABARI'S NEST RESIDENCE",
+                                  style: TextStyle(
+                                    color: Colors.white.withValues(alpha: 0.85),
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.bold,
+                                    letterSpacing: 0.8,
+                                  ),
                                 ),
                               ),
                             ],
@@ -1342,9 +1366,11 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                         ],
                       ),
                       const SizedBox(height: 10),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        crossAxisAlignment: CrossAxisAlignment.center,
+                      Wrap(
+                        alignment: WrapAlignment.spaceBetween,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 8,
+                        runSpacing: 8,
                         children: [
                           const Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1389,13 +1415,15 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  Text(
-                                    token,
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.bold,
-                                      fontFamily: 'monospace',
+                                  Flexible(
+                                    child: Text(
+                                      token,
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.bold,
+                                        fontFamily: 'monospace',
+                                      ),
                                     ),
                                   ),
                                   const SizedBox(width: 4),
@@ -1431,8 +1459,14 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                         radius: 17,
                         backgroundColor: ThemeColors.brand100,
                         backgroundImage: _profile?['avatar_url'] != null
-                            ? NetworkImage(_profile!['avatar_url'])
+                            ? ResizeImage(
+                                NetworkImage(_profile!['avatar_url']),
+                                width: 128,
+                              )
                             : null,
+                        onBackgroundImageError: _profile?['avatar_url'] == null
+                            ? null
+                            : (_, _) {},
                         child: _profile?['avatar_url'] == null
                             ? Text(
                                 initials,
@@ -1555,13 +1589,15 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                                       color: ThemeColors.brand700,
                                     ),
                                     const SizedBox(width: 4),
-                                    Text(
-                                      'DEPARTURE',
-                                      style: TextStyle(
-                                        fontSize: 10,
-                                        fontWeight: FontWeight.bold,
-                                        letterSpacing: 0.6,
-                                        color: ThemeColors.ink500,
+                                    Flexible(
+                                      child: Text(
+                                        'DEPARTURE',
+                                        style: TextStyle(
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.bold,
+                                          letterSpacing: 0.6,
+                                          color: ThemeColors.ink500,
+                                        ),
                                       ),
                                     ),
                                   ],
@@ -1666,13 +1702,16 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                                       color: Color(0xFFF59E0B),
                                     ),
                                     const SizedBox(width: 4),
-                                    Text(
-                                      'RETURN CURFEW',
-                                      style: TextStyle(
-                                        fontSize: 10,
-                                        fontWeight: FontWeight.bold,
-                                        letterSpacing: 0.6,
-                                        color: ThemeColors.ink500,
+                                    Flexible(
+                                      child: Text(
+                                        'RETURN CURFEW',
+                                        textAlign: TextAlign.end,
+                                        style: TextStyle(
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.bold,
+                                          letterSpacing: 0.6,
+                                          color: ThemeColors.ink500,
+                                        ),
                                       ),
                                     ),
                                   ],
@@ -1845,10 +1884,13 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                         ),
                         child: Column(
                           children: [
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            Wrap(
+                              alignment: WrapAlignment.spaceBetween,
+                              spacing: 8,
+                              runSpacing: 8,
                               children: [
                                 Row(
+                                  mainAxisSize: MainAxisSize.min,
                                   children: [
                                     Icon(
                                       Icons.qr_code_scanner_rounded,
@@ -1856,15 +1898,17 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                                       color: ThemeColors.brand700,
                                     ),
                                     const SizedBox(width: 5),
-                                    Text(
-                                      'GATE SCANNER CODE',
-                                      style: TextStyle(
-                                        fontSize: 9.5,
-                                        fontWeight: FontWeight.bold,
-                                        letterSpacing: 0.8,
-                                        color: isDark
-                                            ? const Color(0xFF81C784)
-                                            : ThemeColors.brand700,
+                                    Flexible(
+                                      child: Text(
+                                        'GATE SCANNER CODE',
+                                        style: TextStyle(
+                                          fontSize: 9.5,
+                                          fontWeight: FontWeight.bold,
+                                          letterSpacing: 0.8,
+                                          color: isDark
+                                              ? const Color(0xFF81C784)
+                                              : ThemeColors.brand700,
+                                        ),
                                       ),
                                     ),
                                   ],
@@ -1990,7 +2034,8 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                       HapticFeedback.selectionClick();
                     },
                     child: Container(
-                      height: 46,
+                      constraints: const BoxConstraints(minHeight: 46),
+                      padding: const EdgeInsets.symmetric(vertical: 8),
                       decoration: BoxDecoration(
                         color: ThemeColors.brand700,
                         borderRadius: BorderRadius.circular(12),
@@ -2011,12 +2056,15 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                             size: 16,
                           ),
                           SizedBox(width: 6),
-                          Text(
-                            'Copy Token',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontWeight: FontWeight.bold,
-                              fontSize: 13,
+                          Flexible(
+                            child: Text(
+                              'Copy Token',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 13,
+                              ),
                             ),
                           ),
                         ],
@@ -2029,7 +2077,8 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                   child: BouncingButton(
                     onTap: () => _showHostelHelpSheet(context),
                     child: Container(
-                      height: 46,
+                      constraints: const BoxConstraints(minHeight: 46),
+                      padding: const EdgeInsets.symmetric(vertical: 8),
                       decoration: BoxDecoration(
                         color: isDark
                             ? const Color(0xFF1E2822)
@@ -2050,12 +2099,15 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                             color: ThemeColors.brand700,
                           ),
                           const SizedBox(width: 6),
-                          Text(
-                            'Hostel Helpline',
-                            style: TextStyle(
-                              color: ThemeColors.ink900,
-                              fontWeight: FontWeight.bold,
-                              fontSize: 13,
+                          Flexible(
+                            child: Text(
+                              'Hostel Helpline',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: ThemeColors.ink900,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 13,
+                              ),
                             ),
                           ),
                         ],
@@ -2375,7 +2427,7 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
           passId: passId,
           residentId: userId,
         );
-        HapticFeedback.lightImpact();
+        unawaited(HapticFeedback.lightImpact());
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Outpass request withdrawn.')),
@@ -2636,6 +2688,12 @@ class _OutpassHistoryCardState extends State<OutpassHistoryCard> {
         statusBg = isDark ? const Color(0xFF331A1C) : const Color(0xFFFEE2E2);
         statusLabel = 'Rejected';
         statusIcon = Icons.cancel_rounded;
+        break;
+      case 'expired':
+        statusColor = ThemeColors.statusWarning;
+        statusBg = isDark ? const Color(0xFF332A1C) : ThemeColors.warningBg;
+        statusLabel = 'Expired';
+        statusIcon = Icons.timer_off_outlined;
         break;
       case 'completed':
         statusColor = isDark ? const Color(0xFF81C784) : ThemeColors.brand700;
@@ -3476,7 +3534,7 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
 
   Future<void> _pickDate({required bool isDeparture}) async {
     if (_isLoading || !widget.enabled) return;
-    HapticFeedback.selectionClick();
+    unawaited(HapticFeedback.selectionClick());
     final now = TimeService.now();
     final initialDate = isDeparture
         ? (_departureDate ?? now)
@@ -3529,7 +3587,7 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
 
   Future<void> _pickTime({required bool isDeparture}) async {
     if (_isLoading || !widget.enabled) return;
-    HapticFeedback.selectionClick();
+    unawaited(HapticFeedback.selectionClick());
     final initialTime = isDeparture
         ? (_departureTime ?? TimeOfDay.now())
         : (_returnTime ?? const TimeOfDay(hour: 21, minute: 0));
@@ -3584,7 +3642,7 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
     final leaveType = _leaveType;
     final destination = _destinationController.text.trim();
     if (destination.isEmpty) {
-      HapticFeedback.heavyImpact();
+      unawaited(HapticFeedback.heavyImpact());
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Please specify your destination'),
@@ -3598,7 +3656,7 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
         _departureTime == null ||
         _returnDate == null ||
         _returnTime == null) {
-      HapticFeedback.heavyImpact();
+      unawaited(HapticFeedback.heavyImpact());
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Please select departure and return times'),
@@ -3627,7 +3685,7 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
     if (!returnDt.isAfter(departure) ||
         !returnDt.isAfter(nowUtc) ||
         departure.isBefore(nowUtc.subtract(const Duration(minutes: 1)))) {
-      HapticFeedback.heavyImpact();
+      unawaited(HapticFeedback.heavyImpact());
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Choose a future departure and a later return time'),
@@ -3651,7 +3709,7 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
     try {
       FocusScope.of(context).unfocus();
       setState(() => _isLoading = true);
-      HapticFeedback.mediumImpact();
+      unawaited(HapticFeedback.mediumImpact());
 
       // Guard: Enforce single active pass rule at database query level
       final activeCheck = await _supabase
@@ -3666,7 +3724,7 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
           .timeout(const Duration(seconds: 15));
 
       if (activeCheck.isNotEmpty) {
-        HapticFeedback.heavyImpact();
+        unawaited(HapticFeedback.heavyImpact());
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -3707,7 +3765,7 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
       widget.onSubmitted();
 
       if (!mounted) return;
-      HapticFeedback.lightImpact();
+      unawaited(HapticFeedback.lightImpact());
     } catch (e) {
       if (!mounted) return;
       showActionFailure(context, e, fallback: 'Could not submit your outpass.');
@@ -3786,7 +3844,7 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
           passId: passId,
           residentId: userId,
         );
-        HapticFeedback.lightImpact();
+        unawaited(HapticFeedback.lightImpact());
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Outpass request withdrawn.')),
@@ -4204,19 +4262,24 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
     String? badge,
     Color? badgeColor,
   }) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+    return Wrap(
+      alignment: WrapAlignment.spaceBetween,
+      spacing: 8,
+      runSpacing: 8,
       children: [
         Row(
+          mainAxisSize: MainAxisSize.min,
           children: [
             Icon(icon, size: 16, color: ThemeColors.brand700),
             const SizedBox(width: 6),
-            Text(
-              title,
-              style: TextStyle(
-                fontSize: 13.5,
-                fontWeight: FontWeight.bold,
-                color: ThemeColors.ink900,
+            Flexible(
+              child: Text(
+                title,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.bold,
+                  color: ThemeColors.ink900,
+                ),
               ),
             ),
           ],
@@ -4575,8 +4638,10 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
                 width: 1,
               ),
             ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              spacing: 8,
+              runSpacing: 8,
               children: [
                 Row(
                   mainAxisSize: MainAxisSize.min,
@@ -4593,49 +4658,48 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
                           : ThemeColors.statusDanger,
                     ),
                     const SizedBox(width: 8),
-                    Text(
-                      'Trip Duration',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w600,
-                        color: isDark
-                            ? const Color(0xFFB0C4B8)
-                            : ThemeColors.ink500,
+                    Flexible(
+                      child: Text(
+                        'Trip Duration',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          color: isDark
+                              ? const Color(0xFFB0C4B8)
+                              : ThemeColors.ink500,
+                        ),
                       ),
                     ),
                   ],
                 ),
-                const SizedBox(width: 8),
-                Flexible(
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 2.5,
-                    ),
-                    decoration: BoxDecoration(
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 2.5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: isDurationValid
+                        ? (isDark
+                              ? const Color(0xFF263D30)
+                              : ThemeColors.brand700.withValues(alpha: 0.12))
+                        : ThemeColors.statusDanger.withValues(alpha: 0.2),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Text(
+                    isDurationValid
+                        ? durationStr
+                        : 'Return must be after departure',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.bold,
                       color: isDurationValid
                           ? (isDark
-                                ? const Color(0xFF263D30)
-                                : ThemeColors.brand700.withValues(alpha: 0.12))
-                          : ThemeColors.statusDanger.withValues(alpha: 0.2),
-                      borderRadius: BorderRadius.circular(6),
+                                ? const Color(0xFF81C784)
+                                : ThemeColors.brand700)
+                          : ThemeColors.statusDanger,
                     ),
-                    child: Text(
-                      isDurationValid
-                          ? durationStr
-                          : 'Return must be after departure',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.bold,
-                        color: isDurationValid
-                            ? (isDark
-                                  ? const Color(0xFF81C784)
-                                  : ThemeColors.brand700)
-                            : ThemeColors.statusDanger,
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                   ),
                 ),
               ],
@@ -4677,29 +4741,36 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
               child: Icon(icon, size: 16, color: iconColor),
             ),
             const SizedBox(width: 8),
-            Text(
-              stepName,
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.bold,
-                color: ThemeColors.ink900,
+            Flexible(
+              child: Text(
+                stepName,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.bold,
+                  color: ThemeColors.ink900,
+                ),
               ),
             ),
             const SizedBox(width: 6),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
-              decoration: BoxDecoration(
-                color: isDark
-                    ? const Color(0xFF1E2822)
-                    : ThemeColors.surface100,
-                borderRadius: BorderRadius.circular(6),
-              ),
-              child: Text(
-                sublabel,
-                style: TextStyle(
-                  fontSize: 9.5,
-                  fontWeight: FontWeight.w600,
-                  color: ThemeColors.ink500,
+            Flexible(
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 6,
+                  vertical: 1.5,
+                ),
+                decoration: BoxDecoration(
+                  color: isDark
+                      ? const Color(0xFF1E2822)
+                      : ThemeColors.surface100,
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Text(
+                  sublabel,
+                  style: TextStyle(
+                    fontSize: 9.5,
+                    fontWeight: FontWeight.w600,
+                    color: ThemeColors.ink500,
+                  ),
                 ),
               ),
             ),
@@ -4850,6 +4921,9 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
           _buildPresetChip('🗓️ Weekend Trip', () {
             final now = TimeService.now();
             int daysUntilSat = (DateTime.saturday - now.weekday) % 7;
+            if (daysUntilSat == 0 && now.hour >= 9) {
+              daysUntilSat = 7;
+            }
             final sat = now.add(Duration(days: daysUntilSat));
             final sun = sat.add(const Duration(days: 1));
             setState(() {
@@ -5025,24 +5099,29 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
                 top: Radius.circular(15),
               ),
             ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              spacing: 8,
+              runSpacing: 8,
               children: [
                 Row(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(
+                    const Icon(
                       Icons.confirmation_number_outlined,
                       color: Colors.white,
                       size: 15,
                     ),
                     const SizedBox(width: 6),
-                    Text(
-                      'GATE PASS PREVIEW • DRAFT',
-                      style: TextStyle(
-                        color: Colors.white.withValues(alpha: 0.9),
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.bold,
-                        letterSpacing: 0.8,
+                    Flexible(
+                      child: Text(
+                        'GATE PASS PREVIEW • DRAFT',
+                        style: TextStyle(
+                          color: Colors.white.withValues(alpha: 0.9),
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.bold,
+                          letterSpacing: 0.8,
+                        ),
                       ),
                     ),
                   ],
@@ -5074,8 +5153,10 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
             padding: const EdgeInsets.all(14),
             child: Column(
               children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  spacing: 8,
+                  runSpacing: 8,
                   children: [
                     Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -5124,12 +5205,14 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
                             ),
                           ),
                           const SizedBox(width: 4),
-                          Text(
-                            'Draft / Pending',
-                            style: TextStyle(
-                              color: ThemeColors.statusWarning,
-                              fontSize: 10,
-                              fontWeight: FontWeight.bold,
+                          Flexible(
+                            child: Text(
+                              'Draft / Pending',
+                              style: TextStyle(
+                                color: ThemeColors.statusWarning,
+                                fontSize: 10,
+                                fontWeight: FontWeight.bold,
+                              ),
                             ),
                           ),
                         ],
@@ -5162,10 +5245,10 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
                         child: CustomPaint(painter: _dashedPainter),
                       ),
                     ),
-                    Icon(
+                    const Icon(
                       Icons.location_on,
                       size: 13,
-                      color: const Color(0xFFEF4444),
+                      color: Color(0xFFEF4444),
                     ),
                     const SizedBox(width: 5),
                     Flexible(
@@ -5251,8 +5334,10 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
           // Ticket Footer
           Padding(
             padding: const EdgeInsets.fromLTRB(14, 8, 14, 10),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              spacing: 8,
+              runSpacing: 8,
               children: [
                 Text(
                   'TOKEN: #OUT-DRAFT',
@@ -5280,7 +5365,8 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
       onTap: _isLoading || !widget.enabled ? null : _submitOutpass,
       child: Container(
         width: double.infinity,
-        height: 52,
+        constraints: const BoxConstraints(minHeight: 52),
+        padding: const EdgeInsets.symmetric(vertical: 12),
         decoration: BoxDecoration(
           gradient: LinearGradient(
             colors: isDark
@@ -5309,18 +5395,21 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
                     ),
                   ),
                 )
-              : Row(
+              : const Row(
                   mainAxisAlignment: MainAxisAlignment.center,
-                  children: const [
+                  children: [
                     Icon(Icons.send_rounded, color: Colors.white, size: 19),
                     SizedBox(width: 8),
-                    Text(
-                      'Submit Outpass Request',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 15,
-                        letterSpacing: 0.2,
+                    Flexible(
+                      child: Text(
+                        'Submit Outpass Request',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 15,
+                          letterSpacing: 0.2,
+                        ),
                       ),
                     ),
                   ],

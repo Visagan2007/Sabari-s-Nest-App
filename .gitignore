@@ -2,8 +2,12 @@
 *.class
 *.log
 *.pyc
+__pycache__/
 *.swp
+*.swo
 .DS_Store
+Thumbs.db
+Desktop.ini
 .atom/
 .build/
 .buildlog/
@@ -17,6 +21,7 @@ migrate_working_dir/
 *.ipr
 *.iws
 .idea/
+.vs/
 
 # The .vscode folder contains launch configuration and tasks you configure in
 # VS Code which you may wish to be included in version control, so this line
@@ -31,13 +36,28 @@ migrate_working_dir/
 .pub-cache/
 .pub/
 /build/
+/android/build/
+/android/app/build/
+/android/.kotlin/
+/ios/build/
+/macos/build/
+/linux/build/
+/windows/build/
 /coverage/
+node_modules/
 
 # Symbolication related
 app.*.symbols
 
 # Obfuscation related
 app.*.map.json
+
+# Exact-build release symbols stay local; retain them with release artifacts.
+/artifacts/android-symbols/
+*.apk
+*.aab
+*.ipa
+*.dSYM/
 
 # Android Studio will place build artifacts here
 /android/app/debug
@@ -51,10 +71,21 @@ app.*.map.json
 .env
 .env.*
 !.env.example
+!.env.*.example
+!.env.template
+/config.local.json
+/config.*.local.json
+/config.local.*.json
 *.key
+*.pem
+*.p12
+*.pfx
 *.keystore
 *.jks
+*.mobileprovision
+*.provisionprofile
 key.properties
+keystore.properties
 
 # Visual Studio Code local settings
 .vscode/*
@@ -62,10 +93,15 @@ key.properties
 !.vscode/tasks.json
 !.vscode/extensions.json
 
-# Migration scripts and sensitive dumps
-*.sql
-!supabase/migrations/20261007111143_audit_hardening.sql
-!supabase/tests/audit_fixture.sql
-!supabase/tests/audit_regression.sql
-migrate_storage.js
-scratch/
+# Local database backups and one-off migration experiments.
+# SQL migrations, schemas, seeds, and regression tests remain versionable.
+/supabase/*_backup.sql
+/supabase/*_dump.sql
+/supabase/backups/
+/supabase/dumps/
+*.dump
+*.sql.gz
+# This schema-only reference is intentionally maintained with the source.
+!/supabase/combined_schema_backup.sql
+/migrate_storage.js
+/scratch/

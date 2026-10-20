@@ -41,6 +41,113 @@ Iterable<String> _rowLabels(WidgetTester tester) => tester.semantics
     .where((label) => label.startsWith('Row '));
 
 void main() {
+  testWidgets('reduced size motion stays immediate across viewport changes', (
+    tester,
+  ) async {
+    final width = ValueNotifier(180.0);
+    final reduced = ValueNotifier(true);
+    addTearDown(width.dispose);
+    addTearDown(reduced.dispose);
+    await tester.pumpWidget(
+      _harness(
+        ValueListenableBuilder<double>(
+          valueListenable: width,
+          builder: (context, value, _) => Center(
+            child: SizedBox(
+              width: value,
+              child: const MotionSize(
+                duration: AppMotion.standard,
+                child: Text('Profile details wrap as the viewport changes.'),
+              ),
+            ),
+          ),
+        ),
+        reducedMotion: reduced,
+      ),
+    );
+    expect(find.byType(AnimatedSize), findsNothing);
+    for (final value in [320.0, 120.0, 500.0]) {
+      width.value = value;
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+    }
+    reduced.value = false;
+    await tester.pump();
+    expect(find.byType(AnimatedSize), findsOneWidget);
+    width.value = 180;
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('motion settings ignore unrelated keyboard inset changes', (
+    tester,
+  ) async {
+    final query = ValueNotifier(const MediaQueryData());
+    addTearDown(query.dispose);
+    var builds = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ValueListenableBuilder<MediaQueryData>(
+          valueListenable: query,
+          child: Builder(
+            builder: (context) {
+              builds++;
+              return Text('Reduced: ${AppMotion.reducedOf(context)}');
+            },
+          ),
+          builder: (context, data, child) =>
+              MediaQuery(data: data, child: child!),
+        ),
+      ),
+    );
+    expect(builds, 1);
+    query.value = query.value.copyWith(
+      viewInsets: const EdgeInsets.only(bottom: 240),
+    );
+    await tester.pump();
+    expect(builds, 1);
+    query.value = query.value.copyWith(disableAnimations: true);
+    await tester.pump();
+    expect(find.text('Reduced: true'), findsOneWidget);
+    expect(builds, 2);
+  });
+
+  testWidgets('disabling a held native button releases its press feedback', (
+    tester,
+  ) async {
+    final enabled = ValueNotifier(true);
+    addTearDown(enabled.dispose);
+    const key = ValueKey('live-disabled-press');
+    await tester.pumpWidget(
+      _harness(
+        Center(
+          child: ValueListenableBuilder<bool>(
+            valueListenable: enabled,
+            builder: (context, active, _) => MotionPress(
+              key: key,
+              child: ElevatedButton(
+                onPressed: active ? () {} : null,
+                child: const Text('Save'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    final gesture = await tester.startGesture(
+      tester.getCenter(find.text('Save')),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(_pressScale(tester, key), lessThan(1));
+    enabled.value = false;
+    await tester.pump();
+    expect(_pressScale(tester, key), 1);
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('expanded content collapses without reflow overflow', (
     tester,
   ) async {

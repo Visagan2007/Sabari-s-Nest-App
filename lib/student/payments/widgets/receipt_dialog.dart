@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
@@ -7,7 +9,7 @@ import 'package:flutter/services.dart';
 
 import '../payment_config.dart';
 import '../payments_models.dart';
-import '../receipt_pdf_service.dart';
+import '../receipt_pdf_service.dart' deferred as receipt_pdf;
 import 'payments_theme.dart';
 import '../../../shared/app_state_widgets.dart';
 
@@ -42,10 +44,11 @@ class _ReceiptDialogState extends State<ReceiptDialog> {
 
   Future<void> _download() async {
     if (_exporting) return;
-    HapticFeedback.lightImpact();
+    unawaited(HapticFeedback.lightImpact());
     setState(() => _exporting = true);
     try {
-      await ReceiptPdfService.share(widget.invoice, widget.profile);
+      await receipt_pdf.loadLibrary();
+      await receipt_pdf.ReceiptPdfService.share(widget.invoice, widget.profile);
     } catch (e) {
       if (kDebugMode) {
         debugPrint('[payments] PDF export failed (${e.runtimeType}).');

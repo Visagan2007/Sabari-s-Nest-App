@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
   <!--
     If you are serving your web app in a path other than the root, change the
@@ -33,8 +33,39 @@
 
   <title>Sabari's Nest</title>
   <link rel="manifest" href="manifest.json">
+  <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
+  <link rel="preload" href="assets/assets/images/logo.png" as="image">
+  <link rel="preload" href="assets/assets/fonts/Roboto-Regular.ttf" as="font" type="font/ttf" crossorigin>
+  <style>
+    body { margin: 0; background: #F8FAF9; }
+    #app-loader {
+      position: fixed; inset: 0; display: grid; place-content: center;
+      justify-items: center; gap: 24px; background: #F8FAF9;
+    }
+    #app-loader img { width: 58px; height: 58px; border-radius: 22px; }
+    #app-loader::after {
+      content: ""; width: 24px; height: 24px; border-radius: 50%;
+      border: 3px solid #DDEBE7; border-top-color: #3A655B;
+      animation: loading-spin 1s linear infinite;
+    }
+    @keyframes loading-spin { to { transform: rotate(360deg); } }
+    @media (prefers-color-scheme: dark) {
+      body, #app-loader { background: #141716; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      #app-loader::after { animation: none; }
+    }
+  </style>
 </head>
 <body>
+  <div id="app-loader" role="status" aria-label="Sabari's Nest">
+    <img src="assets/assets/images/logo.png" alt="">
+  </div>
+  <script>
+    window.addEventListener('flutter-first-frame', function () {
+      document.getElementById('app-loader')?.remove();
+    }, { once: true });
+  </script>
   <!--
     You can customize the "flutter_bootstrap.js" script.
     This is useful to provide a custom configuration to the Flutter loader

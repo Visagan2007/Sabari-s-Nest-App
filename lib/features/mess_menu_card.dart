@@ -310,7 +310,7 @@ class _MessMealPlanScreenState extends State<MessMealPlanScreen> {
     return Scaffold(
       backgroundColor: ThemeColors.surface,
       appBar: AppBar(
-        title: Text(
+        title: const Text(
           'Mess Meal Plan',
           style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
         ),
@@ -341,7 +341,7 @@ class _MessMealPlanScreenState extends State<MessMealPlanScreen> {
                     Row(
                       children: [
                         Container(
-                          padding: EdgeInsets.all(8),
+                          padding: const EdgeInsets.all(8),
                           decoration: BoxDecoration(
                             color: ThemeColors.mint100,
                             borderRadius: BorderRadius.circular(12),
@@ -489,8 +489,8 @@ class _MessMealPlanScreenState extends State<MessMealPlanScreen> {
                     const SizedBox(height: 20),
 
                     Container(
-                      padding: EdgeInsets.all(12),
-                      margin: EdgeInsets.only(bottom: 16),
+                      padding: const EdgeInsets.all(12),
+                      margin: const EdgeInsets.only(bottom: 16),
                       decoration: BoxDecoration(
                         color: ThemeColors.mint100,
                         borderRadius: BorderRadius.circular(12),
@@ -502,7 +502,7 @@ class _MessMealPlanScreenState extends State<MessMealPlanScreen> {
                             color: ThemeColors.brand700,
                             size: 20,
                           ),
-                          SizedBox(width: 8),
+                          const SizedBox(width: 8),
                           Expanded(
                             child: Text(
                               'Breakfast & Lunch cutoff is end of the previous day. Dinner cutoff is 4 PM same day.',

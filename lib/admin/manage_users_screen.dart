@@ -110,7 +110,7 @@ class _ManageUsersScreenState extends State<ManageUsersScreen> {
       final confirm = await showMotionDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
-          title: Text('Delete Resident?'),
+          title: const Text('Delete Resident?'),
           content: Text(
             'Are you sure you want to permanently delete $userName? This action cannot be undone and will remove all their data.',
           ),
@@ -118,7 +118,7 @@ class _ManageUsersScreenState extends State<ManageUsersScreen> {
             MotionPress(
               child: TextButton(
                 onPressed: () => Navigator.pop(context, false),
-                child: Text('Cancel'),
+                child: const Text('Cancel'),
               ),
             ),
             MotionPress(
@@ -128,7 +128,7 @@ class _ManageUsersScreenState extends State<ManageUsersScreen> {
                   backgroundColor: AppColors.statusDanger,
                   foregroundColor: Colors.white,
                 ),
-                child: Text('Delete'),
+                child: const Text('Delete'),
               ),
             ),
           ],
@@ -303,7 +303,7 @@ class _ManageUsersScreenState extends State<ManageUsersScreen> {
                               ],
                             ),
                             child: ListTile(
-                              contentPadding: EdgeInsets.symmetric(
+                              contentPadding: const EdgeInsets.symmetric(
                                 horizontal: 16,
                                 vertical: 8,
                               ),
@@ -343,11 +343,13 @@ class _ManageUsersScreenState extends State<ManageUsersScreen> {
                                         color: ThemeColors.ink500,
                                       ),
                                       const SizedBox(width: 4),
-                                      Text(
-                                        phone,
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          color: ThemeColors.ink700,
+                                      Expanded(
+                                        child: Text(
+                                          phone,
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            color: ThemeColors.ink700,
+                                          ),
                                         ),
                                       ),
                                     ],
@@ -361,11 +363,13 @@ class _ManageUsersScreenState extends State<ManageUsersScreen> {
                                         color: ThemeColors.ink500,
                                       ),
                                       const SizedBox(width: 4),
-                                      Text(
-                                        'Guardian: $guardianPhone',
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          color: ThemeColors.ink700,
+                                      Expanded(
+                                        child: Text(
+                                          'Guardian: $guardianPhone',
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            color: ThemeColors.ink700,
+                                          ),
                                         ),
                                       ),
                                     ],

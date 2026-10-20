@@ -15,6 +15,7 @@ class AccountProfile {
     this.roomNo,
     this.bedNo,
     this.avatarUrl,
+    this.isApproved = true,
   });
 
   final String userId;
@@ -23,6 +24,7 @@ class AccountProfile {
   final String? roomNo;
   final String? bedNo;
   final String? avatarUrl;
+  final bool isApproved;
 
   factory AccountProfile.fromJson(
     Map<String, dynamic> profile, {
@@ -31,13 +33,22 @@ class AccountProfile {
     if (profile['id'] != userId) {
       throw StateError('Your account profile is not available.');
     }
+    final validatedRole = _validatedRole(profile['role']);
+    final isStaff = isStaffRole(validatedRole);
+    final approved =
+        isStaff ||
+        (profile.containsKey('is_approved')
+            ? profile['is_approved'] == true
+            : true);
+
     return AccountProfile._(
       userId: userId,
-      role: _validatedRole(profile['role']),
+      role: validatedRole,
       name: profile['name']?.toString(),
       roomNo: profile['room_no']?.toString(),
       bedNo: profile['bed_no']?.toString(),
       avatarUrl: profile['avatar_url']?.toString(),
+      isApproved: approved,
     );
   }
 }
@@ -48,12 +59,27 @@ Future<AccountProfile> loadAccountProfile(
   String userId, {
   Duration timeout = const Duration(seconds: 10),
 }) async {
-  final profile = await client
-      .from('profiles')
-      .select('id, role, name, room_no, bed_no, avatar_url')
-      .eq('id', userId)
-      .single()
-      .timeout(timeout);
+  Map<String, dynamic> profile;
+  try {
+    profile = await client
+        .from('profiles')
+        .select('id, role, name, room_no, bed_no, avatar_url, is_approved')
+        .eq('id', userId)
+        .single()
+        .timeout(timeout);
+  } on PostgrestException catch (e) {
+    if (e.code == '42703') {
+      // Graceful fallback if is_approved column has not been added yet
+      profile = await client
+          .from('profiles')
+          .select('id, role, name, room_no, bed_no, avatar_url')
+          .eq('id', userId)
+          .single()
+          .timeout(timeout);
+    } else {
+      rethrow;
+    }
+  }
   return AccountProfile.fromJson(profile, userId: userId);
 }
 

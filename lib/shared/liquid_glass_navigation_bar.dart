@@ -155,7 +155,27 @@ class _LiquidGlassNavigationBarState extends State<LiquidGlassNavigationBar>
                     onPointerCancel: (_) => _pressure.reverse(),
                     child: AnimatedBuilder(
                       animation: Listenable.merge([_selection, _pressure]),
-                      builder: (context, _) {
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          for (
+                            var index = 0;
+                            index < widget.destinations.length;
+                            index++
+                          )
+                            Expanded(
+                              child: _GlassTab(
+                                key: ValueKey('liquid-glass-tab-$index'),
+                                destination: widget.destinations[index],
+                                selected: widget.currentIndex == index,
+                                accent: accent,
+                                reduceMotion: _reduceMotion,
+                                onTap: () => widget.onTap(index),
+                              ),
+                            ),
+                        ],
+                      ),
+                      builder: (context, tabs) {
                         final fraction = _position.value;
                         final rtl =
                             Directionality.of(context) == TextDirection.rtl;
@@ -269,31 +289,7 @@ class _LiquidGlassNavigationBarState extends State<LiquidGlassNavigationBar>
                                     ),
                                   ),
                                 ),
-                                Row(
-                                  crossAxisAlignment:
-                                      CrossAxisAlignment.stretch,
-                                  children: [
-                                    for (
-                                      var index = 0;
-                                      index < widget.destinations.length;
-                                      index++
-                                    )
-                                      Expanded(
-                                        child: _GlassTab(
-                                          key: ValueKey(
-                                            'liquid-glass-tab-$index',
-                                          ),
-                                          destination:
-                                              widget.destinations[index],
-                                          selected:
-                                              widget.currentIndex == index,
-                                          accent: accent,
-                                          reduceMotion: _reduceMotion,
-                                          onTap: () => widget.onTap(index),
-                                        ),
-                                      ),
-                                  ],
-                                ),
+                                tabs!,
                               ],
                             ),
                           ),

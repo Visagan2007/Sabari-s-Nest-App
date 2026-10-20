@@ -119,12 +119,15 @@ class _PaymentMethodSheetState extends State<PaymentMethodSheet> {
                       ],
                     ),
                   ),
-                  Text(
-                    Money.format(widget.request.amount),
-                    style: TextStyle(
-                      fontSize: 22,
-                      fontWeight: FontWeight.bold,
-                      color: p.brand,
+                  Flexible(
+                    child: Text(
+                      Money.format(widget.request.amount),
+                      textAlign: TextAlign.end,
+                      style: TextStyle(
+                        fontSize: 22,
+                        fontWeight: FontWeight.bold,
+                        color: p.brand,
+                      ),
                     ),
                   ),
                 ],

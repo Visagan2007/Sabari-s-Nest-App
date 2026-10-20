@@ -116,6 +116,8 @@ class _ThemeModeSliderState extends State<ThemeModeSlider>
   @override
   Widget build(BuildContext context) {
     final isDark = ThemeColors.isDark;
+    final labelSize = MediaQuery.textScalerOf(context).scale(12);
+    final stackLabels = labelSize > 16;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -124,14 +126,17 @@ class _ThemeModeSliderState extends State<ThemeModeSlider>
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text(
-              'App Theme Mode',
-              style: TextStyle(
-                fontWeight: FontWeight.w600,
-                fontSize: 14,
-                color: ThemeColors.ink900,
+            Expanded(
+              child: Text(
+                'App Theme Mode',
+                style: TextStyle(
+                  fontWeight: FontWeight.w600,
+                  fontSize: 14,
+                  color: ThemeColors.ink900,
+                ),
               ),
             ),
+            const SizedBox(width: 8),
             MotionSwitcher(child: _buildStatusBadge(_activeMode, isDark)),
           ],
         ),
@@ -141,7 +146,7 @@ class _ThemeModeSliderState extends State<ThemeModeSlider>
         AnimatedContainer(
           duration: AppMotion.durationOf(context, AppMotion.standard),
           curve: AppMotion.move,
-          height: 46,
+          height: stackLabels ? 32 + labelSize * 2.4 : 46,
           clipBehavior: Clip.antiAlias,
           decoration: BoxDecoration(
             color: isDark ? const Color(0xFF141C18) : ThemeColors.surface100,
@@ -377,7 +382,10 @@ class _ThemeModeSliderState extends State<ThemeModeSlider>
               curve: AppMotion.enter,
               opacity: isSelected ? 1.0 : 0.6,
               child: Center(
-                child: Row(
+                child: Flex(
+                  direction: MediaQuery.textScalerOf(context).scale(12) > 16
+                      ? Axis.vertical
+                      : Axis.horizontal,
                   mainAxisSize: MainAxisSize.min,
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
@@ -403,29 +411,41 @@ class _ThemeModeSliderState extends State<ThemeModeSlider>
                         ),
                       ),
                     ),
-                    const SizedBox(width: 6),
+                    SizedBox(
+                      width: MediaQuery.textScalerOf(context).scale(12) > 16
+                          ? 0
+                          : 6,
+                      height: MediaQuery.textScalerOf(context).scale(12) > 16
+                          ? 4
+                          : 0,
+                    ),
 
                     // Animated Label with Dynamic Contrast
-                    AnimatedDefaultTextStyle(
-                      curve: AppMotion.enter,
-
-                      duration: AppMotion.durationOf(
-                        context,
-                        AppMotion.standard,
+                    Flexible(
+                      child: AnimatedDefaultTextStyle(
+                        curve: AppMotion.enter,
+                        duration: AppMotion.durationOf(
+                          context,
+                          AppMotion.standard,
+                        ),
+                        style: TextStyle(
+                          fontFamily: 'Inter',
+                          fontWeight: isSelected
+                              ? FontWeight.bold
+                              : FontWeight.w500,
+                          fontSize: 12,
+                          color: isSelected
+                              ? (ThemeColors.isDark
+                                    ? Colors.white
+                                    : ThemeColors.ink900)
+                              : ThemeColors.ink500,
+                        ),
+                        child: Text(
+                          title,
+                          maxLines: 2,
+                          textAlign: TextAlign.center,
+                        ),
                       ),
-                      style: TextStyle(
-                        fontFamily: 'Inter',
-                        fontWeight: isSelected
-                            ? FontWeight.bold
-                            : FontWeight.w500,
-                        fontSize: 12,
-                        color: isSelected
-                            ? (ThemeColors.isDark
-                                  ? Colors.white
-                                  : ThemeColors.ink900)
-                            : ThemeColors.ink500,
-                      ),
-                      child: Text(title),
                     ),
                   ],
                 ),

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -172,7 +174,7 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
             canPop: !cropping,
             child: AlertDialog(
               backgroundColor: ThemeColors.surface,
-              title: Text('Crop Profile Picture'),
+              title: const Text('Crop Profile Picture'),
               content: SizedBox(
                 width: 400,
                 height: 400,
@@ -191,7 +193,7 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                   enabled: !cropping,
                   child: TextButton(
                     onPressed: cropping ? null : () => Navigator.pop(ctx, null),
-                    child: Text('Cancel'),
+                    child: const Text('Cancel'),
                   ),
                 ),
                 MotionPress(
@@ -232,7 +234,7 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                               }
                             }
                           },
-                    child: Text('Crop & Upload'),
+                    child: const Text('Crop & Upload'),
                   ),
                 ),
               ],
@@ -285,7 +287,7 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
       // Reload profile
       await _fetchProfile();
       if (mounted) {
-        HapticFeedback.lightImpact();
+        unawaited(HapticFeedback.lightImpact());
         showPaymentSnack(context, 'Profile photo saved.');
       }
     } catch (e) {
@@ -321,7 +323,7 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
             if (_profile?['avatar_url'] != null)
               ListTile(
                 leading: Icon(Icons.fullscreen, color: ThemeColors.brand700),
-                title: Text('View Photo'),
+                title: const Text('View Photo'),
                 onTap: () {
                   Navigator.pop(context);
                   _viewPhotoFullscreen();
@@ -329,7 +331,7 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
               ),
             ListTile(
               leading: Icon(Icons.photo_camera, color: ThemeColors.brand700),
-              title: Text('Change Photo'),
+              title: const Text('Change Photo'),
               onTap: () {
                 Navigator.pop(context);
                 _pickAndUploadAvatar();
@@ -412,7 +414,7 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
           .timeout(const Duration(seconds: 15));
       await _fetchProfile();
       if (mounted) {
-        HapticFeedback.lightImpact();
+        unawaited(HapticFeedback.lightImpact());
         showPaymentSnack(context, 'Profile photo removed.');
       }
     } catch (e) {
@@ -437,6 +439,8 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
       listenable: Listenable.merge([isBlackAndWhiteTheme, _load]),
       builder: (context, _) {
         final isDark = isBlackAndWhiteTheme.value;
+        final toolbarHeight = (MediaQuery.textScalerOf(context).scale(30) * 1.2)
+            .clamp(kToolbarHeight, double.infinity);
         if (!_load.hasLoaded || _profile == null) {
           return Scaffold(
             backgroundColor: ThemeColors.surface,
@@ -481,7 +485,7 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
           child: Scaffold(
             backgroundColor: Colors.transparent,
             appBar: PreferredSize(
-              preferredSize: const Size.fromHeight(kToolbarHeight),
+              preferredSize: Size.fromHeight(toolbarHeight),
               child: AnimatedContainer(
                 duration: AppMotion.durationOf(context, AppMotion.standard),
                 curve: AppMotion.move,
@@ -498,32 +502,39 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                   ],
                 ),
                 child: AppBar(
+                  toolbarHeight: toolbarHeight,
                   backgroundColor: Colors.transparent,
                   elevation: 0,
                   title: Row(
                     children: [
                       Icon(Icons.person_outline, color: ThemeColors.brand700),
                       const SizedBox(width: 8),
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            "Sabari's Nest",
-                            style: TextStyle(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 14,
-                              color: ThemeColors.brand700,
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              "Sabari's Nest",
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 14,
+                                color: ThemeColors.brand700,
+                              ),
                             ),
-                          ),
-                          Text(
-                            "Profile & Settings",
-                            style: TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.w600,
-                              color: ThemeColors.ink900,
+                            Text(
+                              "Profile & Settings",
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w600,
+                                color: ThemeColors.ink900,
+                              ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     ],
                   ),
@@ -734,11 +745,15 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                                     ),
                                     borderRadius: BorderRadius.circular(10),
                                   ),
-                                  child: Row(
-                                    mainAxisAlignment:
-                                        MainAxisAlignment.spaceBetween,
+                                  child: Wrap(
+                                    alignment: WrapAlignment.spaceBetween,
+                                    crossAxisAlignment:
+                                        WrapCrossAlignment.center,
+                                    spacing: 8,
+                                    runSpacing: 8,
                                     children: [
                                       Row(
+                                        mainAxisSize: MainAxisSize.min,
                                         children: [
                                           Icon(
                                             Icons.bed,
@@ -746,15 +761,18 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                                             size: 20,
                                           ),
                                           const SizedBox(width: 8),
-                                          Text(
-                                            _profile?['room_no'] != null &&
-                                                    _profile?['bed_no'] != null
-                                                ? 'Room ${_profile!['room_no']} • Bed ${_formatBedNo(_profile!['bed_no'])}'
-                                                : 'Room not assigned',
-                                            style: TextStyle(
-                                              fontWeight: FontWeight.bold,
-                                              color: ThemeColors.brand700,
-                                              fontSize: 14,
+                                          Flexible(
+                                            child: Text(
+                                              _profile?['room_no'] != null &&
+                                                      _profile?['bed_no'] !=
+                                                          null
+                                                  ? 'Room ${_profile!['room_no']} • Bed ${_formatBedNo(_profile!['bed_no'])}'
+                                                  : 'Room not assigned',
+                                              style: TextStyle(
+                                                fontWeight: FontWeight.bold,
+                                                color: ThemeColors.brand700,
+                                                fontSize: 14,
+                                              ),
                                             ),
                                           ),
                                         ],
@@ -831,12 +849,15 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                                           children: [
                                             const Icon(Icons.badge, size: 18),
                                             const SizedBox(width: 8),
-                                            Text(
-                                              _showDigitalId
-                                                  ? 'Hide Digital ID Pass'
-                                                  : 'View Resident Digital ID Pass',
-                                              style: const TextStyle(
-                                                fontWeight: FontWeight.bold,
+                                            Flexible(
+                                              child: Text(
+                                                _showDigitalId
+                                                    ? 'Hide Digital ID Pass'
+                                                    : 'View Resident Digital ID Pass',
+                                                style: const TextStyle(
+                                                  fontWeight: FontWeight.bold,
+                                                ),
+                                                textAlign: TextAlign.center,
                                               ),
                                             ),
                                           ],
@@ -846,7 +867,7 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                                   ),
                                 ),
 
-                                AnimatedSize(
+                                MotionSize(
                                   duration: AppMotion.durationOf(
                                     context,
                                     AppMotion.standard,
@@ -1012,9 +1033,12 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                                     color: ThemeColors.surface100,
                                     borderRadius: BorderRadius.circular(8),
                                   ),
-                                  child: Row(
-                                    mainAxisAlignment:
-                                        MainAxisAlignment.spaceBetween,
+                                  child: Wrap(
+                                    alignment: WrapAlignment.spaceBetween,
+                                    crossAxisAlignment:
+                                        WrapCrossAlignment.center,
+                                    spacing: 8,
+                                    runSpacing: 6,
                                     children: [
                                       Text(
                                         (_profile?['deposit_paid'] == true)
@@ -1073,28 +1097,31 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                                 mainAxisAlignment:
                                     MainAxisAlignment.spaceBetween,
                                 children: [
-                                  Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        'Network SSID',
-                                        style: TextStyle(
-                                          fontSize: 11,
-                                          color: ThemeColors.ink500,
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          'Network SSID',
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            color: ThemeColors.ink500,
+                                          ),
                                         ),
-                                      ),
-                                      const SizedBox(height: 4),
-                                      Text(
-                                        'SabariNest_Girls_5G',
-                                        style: TextStyle(
-                                          fontSize: 14,
-                                          fontWeight: FontWeight.bold,
-                                          color: ThemeColors.ink900,
+                                        const SizedBox(height: 4),
+                                        Text(
+                                          'SabariNest_Girls_5G',
+                                          style: TextStyle(
+                                            fontSize: 14,
+                                            fontWeight: FontWeight.bold,
+                                            color: ThemeColors.ink900,
+                                          ),
                                         ),
-                                      ),
-                                    ],
+                                      ],
+                                    ),
                                   ),
+                                  const SizedBox(width: 8),
                                   BouncingButton(
                                     onTap: _hostelWifiPassword.isEmpty
                                         ? null
@@ -1107,8 +1134,11 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                                           },
                                     child: ElevatedButton.icon(
                                       onPressed: null,
-                                      icon: Icon(Icons.content_copy, size: 14),
-                                      label: Text(
+                                      icon: const Icon(
+                                        Icons.content_copy,
+                                        size: 14,
+                                      ),
+                                      label: const Text(
                                         'Copy',
                                         style: TextStyle(fontSize: 12),
                                       ),
@@ -1176,8 +1206,8 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                                         await showMotionDialog<bool>(
                                           context: context,
                                           builder: (context) => AlertDialog(
-                                            title: Text('Confirm Logout'),
-                                            content: Text(
+                                            title: const Text('Confirm Logout'),
+                                            content: const Text(
                                               'Are you sure you want to log out from this device?',
                                             ),
                                             actions: [
@@ -1189,7 +1219,7 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                                                         context,
                                                         false,
                                                       ),
-                                                  child: Text('Cancel'),
+                                                  child: const Text('Cancel'),
                                                 ),
                                               ),
                                               MotionPress(
@@ -1208,7 +1238,7 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                                                         foregroundColor:
                                                             Colors.white,
                                                       ),
-                                                  child: Text('Log Out'),
+                                                  child: const Text('Log Out'),
                                                 ),
                                               ),
                                             ],
@@ -1259,7 +1289,9 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                                 _isSigningOut
                                     ? 'Logging out…'
                                     : 'Log Out from Device',
-                                style: TextStyle(fontWeight: FontWeight.bold),
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                ),
                               ),
                               style: ElevatedButton.styleFrom(
                                 disabledBackgroundColor: ThemeColors.pink100,
@@ -1298,6 +1330,12 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
   }
 
   Widget _buildDigitalIdCard(String name) {
+    final userId = _supabase.auth.currentUser?.id ?? '';
+    final residentId = userId.isEmpty
+        ? '—'
+        : userId
+              .substring(0, userId.length < 8 ? userId.length : 8)
+              .toUpperCase();
     return FrostedGlassCard(
       padding: const EdgeInsets.all(16),
       borderRadius: 16,
@@ -1329,24 +1367,26 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 8,
             children: [
-              Row(
+              const Row(
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Icon(
-                    Icons.verified_user,
-                    color: Colors.white,
-                    size: 16,
-                  ),
-                  const SizedBox(width: 6),
-                  const Text(
-                    "SABARI'S NEST RESIDENCE",
-                    style: TextStyle(
-                      color: Colors.white70,
-                      fontSize: 10,
-                      letterSpacing: 1,
-                      fontWeight: FontWeight.bold,
+                  Icon(Icons.verified_user, color: Colors.white, size: 16),
+                  SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      "SABARI'S NEST RESIDENCE",
+                      style: TextStyle(
+                        color: Colors.white70,
+                        fontSize: 10,
+                        letterSpacing: 1,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
                   ),
                 ],
@@ -1381,14 +1421,19 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                         fontWeight: FontWeight.bold,
                       ),
                     ),
-                    const Text(
-                      'UID: SN-2024-0881',
-                      style: TextStyle(color: Colors.white70, fontSize: 13),
+                    Text(
+                      'UID: $residentId',
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        fontSize: 13,
+                      ),
                     ),
                     const SizedBox(height: 4),
-                    const Text(
-                      'Hostel Block A • Bed 204-A',
-                      style: TextStyle(color: Colors.white, fontSize: 12),
+                    Text(
+                      _profile?['room_no'] == null
+                          ? 'Room not assigned'
+                          : 'Room ${_profile!['room_no']} • Bed ${_formatBedNo(_profile?['bed_no'])}',
+                      style: const TextStyle(color: Colors.white, fontSize: 12),
                     ),
                   ],
                 ),
@@ -1410,20 +1455,29 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
           const SizedBox(height: 12),
           Divider(color: Colors.white.withValues(alpha: 0.2), height: 1),
           const SizedBox(height: 8),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 8,
             children: [
               const Text(
                 'Curfew Window: 09:30 PM',
                 style: TextStyle(color: Colors.white70, fontSize: 11),
               ),
               Row(
+                mainAxisSize: MainAxisSize.min,
                 children: [
                   Icon(Icons.fingerprint, color: ThemeColors.mint500, size: 12),
                   const SizedBox(width: 4),
-                  Text(
-                    'Bio-Verified',
-                    style: TextStyle(color: ThemeColors.mint500, fontSize: 11),
+                  Flexible(
+                    child: Text(
+                      'Bio-Verified',
+                      style: TextStyle(
+                        color: ThemeColors.mint500,
+                        fontSize: 11,
+                      ),
+                    ),
                   ),
                 ],
               ),
@@ -1446,19 +1500,25 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 8,
             children: [
               Row(
+                mainAxisSize: MainAxisSize.min,
                 children: [
                   Icon(icon, color: ThemeColors.brand700, size: 20),
                   const SizedBox(width: 8),
-                  Text(
-                    title,
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.bold,
-                      color: ThemeColors.ink900,
+                  Flexible(
+                    child: Text(
+                      title,
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                        color: ThemeColors.ink900,
+                      ),
                     ),
                   ),
                 ],

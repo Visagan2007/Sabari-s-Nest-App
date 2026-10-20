@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../../core/motion.dart';
@@ -207,7 +209,7 @@ Future<void> copyWithFeedback(
   try {
     await Clipboard.setData(ClipboardData(text: text));
     if (!context.mounted) return;
-    HapticFeedback.selectionClick();
+    unawaited(HapticFeedback.selectionClick());
     showPaymentSnack(context, '$label copied');
   } on PlatformException catch (error) {
     if (context.mounted) {

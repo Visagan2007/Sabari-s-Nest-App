@@ -747,12 +747,14 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
         children: [
           Icon(icon, size: 13, color: iconColor),
           const SizedBox(width: 6),
-          Text(
-            text,
-            style: TextStyle(
-              fontSize: 11.5,
-              fontWeight: FontWeight.bold,
-              color: textColor,
+          Flexible(
+            child: Text(
+              text,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.bold,
+                color: textColor,
+              ),
             ),
           ),
         ],
@@ -804,8 +806,11 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              runSpacing: 8,
               children: [
                 Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -873,8 +878,8 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
               ],
             ),
             const SizedBox(height: 18),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.end,
+            Wrap(
+              crossAxisAlignment: WrapCrossAlignment.end,
               children: [
                 Text(
                   '₹${isPaid ? 0 : _amountDue}',
@@ -898,7 +903,11 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
             if (!isPaid)
               Container(
                 width: double.infinity,
-                height: 46,
+                constraints: const BoxConstraints(minHeight: 46),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
                 decoration: BoxDecoration(
                   color: isDark ? ThemeColors.brand700 : Colors.white,
                   borderRadius: BorderRadius.circular(12),
@@ -914,14 +923,17 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
                       size: 20,
                     ),
                     const SizedBox(width: 8),
-                    Text(
-                      'Pay via UPI / GPay',
-                      style: TextStyle(
-                        color: isDark
-                            ? const Color(0xFF121A18)
-                            : const Color(0xFF3A655B),
-                        fontWeight: FontWeight.bold,
-                        fontSize: 14.5,
+                    Flexible(
+                      child: Text(
+                        'Pay via UPI / GPay',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: isDark
+                              ? const Color(0xFF121A18)
+                              : const Color(0xFF3A655B),
+                          fontWeight: FontWeight.bold,
+                          fontSize: 14.5,
+                        ),
                       ),
                     ),
                   ],
@@ -930,7 +942,11 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
             else
               Container(
                 width: double.infinity,
-                height: 44,
+                constraints: const BoxConstraints(minHeight: 44),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
                 decoration: BoxDecoration(
                   color: Colors.white.withValues(alpha: 0.14),
                   borderRadius: BorderRadius.circular(12),
@@ -940,12 +956,15 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
                   children: [
                     Icon(Icons.check_circle, color: Colors.white, size: 18),
                     SizedBox(width: 8),
-                    Text(
-                      'Payment Complete • View Ledger',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 13.5,
+                    Flexible(
+                      child: Text(
+                        'Payment Complete • View Ledger',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 13.5,
+                        ),
                       ),
                     ),
                   ],
@@ -1064,6 +1083,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
           children: [
             Text(
               label,
+              textAlign: TextAlign.center,
               style: TextStyle(
                 fontSize: 11,
                 fontWeight: FontWeight.w600,
@@ -1084,14 +1104,17 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
                       : ThemeColors.ink500,
                 ),
                 const SizedBox(width: 3),
-                Text(
-                  isAttending ? 'Going' : 'Skip',
-                  style: TextStyle(
-                    fontSize: 9.5,
-                    fontWeight: FontWeight.bold,
-                    color: isAttending
-                        ? ThemeColors.brand700
-                        : ThemeColors.ink500,
+                Flexible(
+                  child: Text(
+                    isAttending ? 'Going' : 'Skip',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 9.5,
+                      fontWeight: FontWeight.bold,
+                      color: isAttending
+                          ? ThemeColors.brand700
+                          : ThemeColors.ink500,
+                    ),
                   ),
                 ),
               ],

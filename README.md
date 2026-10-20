@@ -305,7 +305,7 @@ Distribute the complete desktop release directory, including its libraries and d
 
 ## Deployment notes
 
-- **Backend setup:** The checked-in SQL fixtures support local regression tests; they are not a deployment migration history. An ignored local schema backup may exist in this checkout. Confirm the target database's tables, policies, views, RPCs, storage rules, and scheduled jobs before deploying.
+- **Backend setup:** The checked-in SQL fixtures support local regression tests; they are not a deployment migration history. [combined_schema_backup.sql](supabase/combined_schema_backup.sql) is retained as a schema reference. Confirm the target database's tables, policies, views, RPCs, storage rules, and scheduled jobs before deploying.
 - **Collection details:** Verify the UPI and bank values in [payment_config.dart](lib/student/payments/payment_config.dart) against the hostel's real collection account.
 - **Mobile integrations:** OneSignal runs on native Android/iOS. UPI uses external app schemes on supported mobile targets; actual handoff and notification delivery need device checks.
 - **Delivery validation:** Confirm deployed authorization, payment settlement, signing, platform behavior, and device performance in the intended environment. Local tests and successful builds cover the checks listed above.

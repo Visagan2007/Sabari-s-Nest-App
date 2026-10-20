@@ -33,10 +33,18 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  fonts:
+    - family: Roboto
+      fonts:
+        - asset: assets/fonts/Roboto-Regular.ttf
   shaders:
     - shaders/liquid_glass.frag
   assets:
     - assets/images/
+    - assets/fonts/LICENSE.txt
+    - assets/fonts/NotoSans-Regular.ttf
+    - assets/fonts/NotoSans-Bold.ttf
+    - assets/fonts/NotoSans-OFL.txt
 
 flutter_launcher_icons:
   android: "launcher_icon"

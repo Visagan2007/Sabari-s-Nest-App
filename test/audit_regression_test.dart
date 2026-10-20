@@ -175,7 +175,7 @@ void main() {
         if (++calls == 1) await firstRead.future;
       });
       final request = refresh.refresh();
-      refresh.refresh();
+      unawaited(refresh.refresh());
       firstRead.completeError(StateError('offline'));
       await request;
       expect(calls, 2);
@@ -217,7 +217,7 @@ void main() {
         return gate.future;
       });
       final request = refresh.refresh();
-      refresh.refresh();
+      unawaited(refresh.refresh());
       refresh.dispose();
       gate.complete();
       await request;

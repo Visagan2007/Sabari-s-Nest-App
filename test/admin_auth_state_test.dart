@@ -4,6 +4,9 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hostel_admin/admin/admin_dashboard.dart';
+import 'package:hostel_admin/admin/admin_approvals_screen.dart';
+import 'package:hostel_admin/admin/admin_ticket_detail_screen.dart';
+import 'package:hostel_admin/admin/admin_tickets_screen.dart';
 import 'package:hostel_admin/admin/manage_users_screen.dart';
 import 'package:hostel_admin/admin/rent_ledger_screen.dart';
 import 'package:hostel_admin/admin/room_matrix_screen.dart';
@@ -97,6 +100,133 @@ void main() {
     await tester.runAsync(() async {
       await Supabase.instance.dispose();
       transport.close();
+    });
+  }
+
+  for (final page in <String, Widget>{
+    'dashboard': const AdminDashboardScreen(),
+    'residents': const ManageUsersScreen(),
+    'approvals': const AdminApprovalsScreen(),
+    'ledger': const RentLedgerScreen(),
+    'rooms': const RoomMatrixScreen(),
+    'tickets': const AdminTicketsScreen(),
+    'ticket detail': const AdminTicketDetailScreen(ticketId: 'ticket-1'),
+  }.entries) {
+    testWidgets('${page.key} fits narrow and enlarged-text viewports', (
+      tester,
+    ) async {
+      const fixtureResident = {
+        ...resident,
+        'phone': '+91 98765 43210',
+        'guardian_phone': '+91 98765 43210',
+        'guardian_name': 'Resident Guardian',
+        'institution': 'Technical Institution',
+        'is_approved': false,
+        'created_at': '2026-10-20T05:00:00Z',
+      };
+      const fixtureTicket = {
+        'id': 'ticket-1',
+        'display_id': 'TKT-12345',
+        'title': 'Room maintenance request',
+        'description':
+            'A fixture description of the reported maintenance issue.',
+        'location': 'Room F1 near the main corridor',
+        'status': 'In Progress',
+        'priority': 'Urgent',
+        'created_at': '2026-10-18T05:00:00Z',
+        'categories': {'id': 'category-1', 'name': 'Electrical'},
+        'profiles': fixtureResident,
+      };
+      final transport = await initialize(tester, (request) async {
+        final table = request.url.pathSegments.last;
+        if (request.method == 'HEAD') {
+          return http.Response(
+            '',
+            200,
+            headers: {
+              'content-type': 'application/json',
+              'content-range': '0-0/1',
+            },
+            request: request,
+          );
+        }
+        return response(request, switch (table) {
+          'profiles' =>
+            request.url.queryParameters['select'] == 'name'
+                ? {'name': 'Sam'}
+                : [fixtureResident],
+          'tickets' =>
+            request.url.queryParameters.containsKey('id')
+                ? fixtureTicket
+                : [fixtureTicket],
+          'rent_ledger' => [
+            {
+              'id': 'invoice-1',
+              'resident_id': 'resident-1',
+              'amount_due': 8500,
+              'amount_paid': 0,
+              'status': 'pending',
+            },
+          ],
+          'mess_opt_ins' => [
+            {'resident_id': 'resident-1'},
+          ],
+          _ => <Object>[],
+        });
+      });
+      final reportedErrors = <FlutterErrorDetails>[];
+      final previousErrorHandler = FlutterError.onError;
+      FlutterError.onError = (details) {
+        reportedErrors.add(details);
+        previousErrorHandler?.call(details);
+      };
+      try {
+        await tester.runAsync(
+          () => Supabase.instance.client.auth.setInitialSession(
+            jsonEncode({
+              'access_token': 'test-session-token',
+              'token_type': 'bearer',
+              'user': {'id': 'admin-1'},
+            }),
+          ),
+        );
+        for (final width in [360.0, 768.0, 1280.0, 1920.0]) {
+          for (final scale in [1.0, 2.0]) {
+            reportedErrors.clear();
+            await tester.binding.setSurfaceSize(Size(width, 1100));
+            await tester.pumpWidget(
+              MaterialApp(
+                home: page.value,
+                builder: (context, child) => MediaQuery(
+                  data: MediaQuery.of(context).copyWith(
+                    size: Size(width, 1100),
+                    textScaler: TextScaler.linear(scale),
+                  ),
+                  child: child!,
+                ),
+              ),
+            );
+            await waitForText(tester, switch (page.key) {
+              'dashboard' => 'Occupancy',
+              'rooms' => 'Room Matrix',
+              'tickets' || 'ticket detail' => 'Room maintenance request',
+              _ => 'Sam',
+            });
+            await tester.pump(const Duration(seconds: 1));
+            expect(
+              tester.takeException(),
+              isNull,
+              reason:
+                  '${page.key}: width=$width, text scale=$scale\n'
+                  '${reportedErrors.take(4).join('\n')}',
+            );
+          }
+        }
+      } finally {
+        await close(tester, transport);
+        await tester.binding.setSurfaceSize(null);
+        FlutterError.onError = previousErrorHandler;
+      }
     });
   }
 
@@ -209,6 +339,88 @@ void main() {
       await close(tester, transport);
     }
   });
+
+  for (final entry in <String, Widget>{
+    'rent ledger': const RentLedgerScreen(),
+    'resident approvals': const AdminApprovalsScreen(),
+  }.entries) {
+    testWidgets('${entry.key} hides saved data when access is revoked', (
+      tester,
+    ) async {
+      var denied = false;
+      final transport = await initialize(tester, (request) async {
+        if (denied) {
+          return response(request, {
+            'code': '42501',
+            'message': 'private backend detail',
+          }, status: 403);
+        }
+        return response(
+          request,
+          request.url.path.endsWith('/profiles')
+              ? [
+                  {...resident, 'is_approved': false},
+                ]
+              : [
+                  {
+                    'id': 'invoice-1',
+                    'resident_id': 'resident-1',
+                    'amount_due': 8500,
+                    'amount_paid': 0,
+                    'status': 'pending',
+                  },
+                ],
+        );
+      });
+      try {
+        await tester.pumpWidget(MaterialApp(home: entry.value));
+        await waitForText(tester, 'Sam');
+        denied = true;
+        await tester.runAsync(
+          tester
+              .widget<RefreshIndicator>(find.byType(RefreshIndicator).first)
+              .onRefresh,
+        );
+        await tester.pump();
+        expect(find.text('Access denied'), findsOneWidget);
+        expect(find.text('Sam'), findsNothing);
+        expect(find.text('MARK PAID'), findsNothing);
+        expect(find.textContaining('private backend detail'), findsNothing);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await close(tester, transport);
+      }
+    });
+  }
+
+  testWidgets(
+    'legacy approvals fallback never lists verified residents pending',
+    (tester) async {
+      final transport = await initialize(tester, (request) async {
+        if (request.url.queryParameters['select']!.contains('is_approved')) {
+          return response(request, {
+            'code': '42703',
+            'message': 'column profiles.is_approved does not exist',
+          }, status: 400);
+        }
+        return response(request, [resident]);
+      });
+      try {
+        await tester.pumpWidget(
+          const MaterialApp(home: AdminApprovalsScreen()),
+        );
+        await waitForText(tester, 'All Caught Up!');
+        expect(find.text('Sam'), findsNothing);
+        await tester.tap(find.text('Verified Residents'));
+        await tester.pumpAndSettle();
+        expect(find.text('Sam'), findsOneWidget);
+        expect(find.text('Verified & Active'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await close(tester, transport);
+      }
+    },
+  );
 
   testWidgets('failed room data cannot claim that every bed is vacant', (
     tester,
@@ -440,6 +652,143 @@ void main() {
   );
 
   testWidgets(
+    'a previous month refresh cannot expose invoices in the new month',
+    (tester) async {
+      final oldReadGate = Completer<void>();
+      final newReadGate = Completer<void>();
+      var phase = 0;
+      var oldReads = 0;
+      var newReads = 0;
+      final transport = await initialize(tester, (request) async {
+        final requestPhase = phase;
+        if (requestPhase == 1) {
+          oldReads++;
+          await oldReadGate.future;
+        } else if (requestPhase == 2) {
+          newReads++;
+          await newReadGate.future;
+        }
+        return response(
+          request,
+          request.url.path.endsWith('/profiles')
+              ? [resident]
+              : [
+                  {
+                    'id': 'invoice-1',
+                    'resident_id': 'resident-1',
+                    'amount_due': requestPhase == 2 ? 9000 : 8500,
+                    'amount_paid': 0,
+                    'status': 'pending',
+                  },
+                ],
+        );
+      });
+      try {
+        await tester.pumpWidget(const MaterialApp(home: RentLedgerScreen()));
+        await waitForText(tester, 'MARK PAID');
+        final nextMonth = tester
+            .widget<InkWell>(
+              find
+                  .ancestor(
+                    of: find.byIcon(Icons.chevron_right_rounded),
+                    matching: find.byType(InkWell),
+                  )
+                  .first,
+            )
+            .onTap!;
+        final refresh = tester
+            .widget<RefreshIndicator>(find.byType(RefreshIndicator))
+            .onRefresh;
+        phase = 1;
+        final oldRefresh = refresh();
+        for (var attempt = 0; attempt < 50 && oldReads < 2; attempt++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump();
+        }
+        expect(oldReads, 2);
+        phase = 2;
+        nextMonth();
+        await tester.pump();
+        oldReadGate.complete();
+        for (var attempt = 0; attempt < 50 && newReads < 2; attempt++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump();
+        }
+        expect(newReads, 2);
+        expect(find.text('Sam'), findsNothing);
+        expect(find.text('MARK PAID'), findsNothing);
+        expect(find.text('Loading financial ledger...'), findsOneWidget);
+        newReadGate.complete();
+        await waitForText(tester, 'MARK PAID');
+        await oldRefresh;
+        expect(find.text('Sam'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      } finally {
+        if (!oldReadGate.isCompleted) oldReadGate.complete();
+        if (!newReadGate.isCompleted) newReadGate.complete();
+        await close(tester, transport);
+      }
+    },
+  );
+
+  testWidgets('nonfinite deposits are rejected without throwing or writing', (
+    tester,
+  ) async {
+    var writes = 0;
+    final transport = await initialize(tester, (request) async {
+      if (request.method == 'POST') writes++;
+      return response(
+        request,
+        request.url.path.endsWith('/profiles')
+            ? [resident]
+            : [
+                {
+                  'id': 'invoice-1',
+                  'resident_id': 'resident-1',
+                  'amount_due': 8500,
+                  'amount_paid': 0,
+                  'status': 'pending',
+                },
+              ],
+      );
+    });
+    try {
+      await tester.pumpWidget(const MaterialApp(home: RentLedgerScreen()));
+      await waitForText(tester, 'MARK PAID');
+      final edit = find
+          .ancestor(of: find.byIcon(Icons.edit), matching: find.byType(InkWell))
+          .first;
+      for (final amount in ['NaN', 'Infinity', '-Infinity']) {
+        await tester.tap(edit);
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find
+              .descendant(
+                of: find.byType(AlertDialog),
+                matching: find.byType(TextField),
+              )
+              .at(1),
+          amount,
+        );
+        await tester.tap(find.text('Save'));
+        await tester.pumpAndSettle();
+        expect(
+          find.text('Enter valid non-negative rent and deposit amounts.'),
+          findsOneWidget,
+        );
+        expect(tester.takeException(), isNull);
+      }
+      expect(writes, 0);
+    } finally {
+      await close(tester, transport);
+    }
+  });
+
+  testWidgets(
     'edited finance dialog keeps controllers through cancel and resets on reopen',
     (tester) async {
       var writes = 0;
@@ -474,8 +823,12 @@ void main() {
         open();
         await tester.pumpAndSettle();
         expect(find.text('Edit Finances for Sam'), findsOneWidget);
-        await tester.enterText(find.byType(TextField).at(0), '9000');
-        await tester.enterText(find.byType(TextField).at(1), '12000');
+        final dialogFields = find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.byType(TextField),
+        );
+        await tester.enterText(dialogFields.at(0), '9000');
+        await tester.enterText(dialogFields.at(1), '12000');
         await tester.tap(find.text('Cancel'));
         await tester.pump(const Duration(milliseconds: 50));
         expect(tester.widget<InkWell>(edit).onTap, isNull);
@@ -486,20 +839,14 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Edit Finances for Sam'), findsOneWidget);
         expect(
-          tester
-              .widget<TextField>(find.byType(TextField).at(0))
-              .controller!
-              .text,
+          tester.widget<TextField>(dialogFields.at(0)).controller!.text,
           '8500',
         );
         expect(
-          tester
-              .widget<TextField>(find.byType(TextField).at(1))
-              .controller!
-              .text,
+          tester.widget<TextField>(dialogFields.at(1)).controller!.text,
           '10000',
         );
-        await tester.enterText(find.byType(TextField).at(0), '9100');
+        await tester.enterText(dialogFields.at(0), '9100');
         await tester.tap(find.text('Cancel'));
         await tester.pumpAndSettle();
         expect(writes, 0);

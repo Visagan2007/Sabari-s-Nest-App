@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../../core/motion.dart';
@@ -59,7 +61,7 @@ class _AutopayCardState extends State<AutopayCard> {
 
   Future<void> _toggle(bool value) async {
     if (_saving || _state.isLoading || !_state.hasLoaded) return;
-    HapticFeedback.selectionClick();
+    unawaited(HapticFeedback.selectionClick());
     setState(() {
       _enabled = value;
       _saving = true;

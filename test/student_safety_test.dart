@@ -5,6 +5,9 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hostel_admin/features/mess_management_screen.dart';
+import 'package:hostel_admin/features/mess_menu_card.dart';
+import 'package:hostel_admin/features/student_outpass_screen.dart';
 import 'package:hostel_admin/shared/account_role.dart';
 import 'package:hostel_admin/shared/app_connectivity.dart';
 import 'package:hostel_admin/shared/app_failure.dart';
@@ -12,10 +15,12 @@ import 'package:hostel_admin/shared/app_state_widgets.dart';
 import 'package:hostel_admin/shared/liquid_glass_navigation_bar.dart';
 import 'package:hostel_admin/student/payments/payments_models.dart';
 import 'package:hostel_admin/student/student_dashboard.dart';
+import 'package:hostel_admin/student/student_home_screen.dart';
 import 'package:hostel_admin/student/student_payments_screen.dart';
 import 'package:hostel_admin/student/student_profile_screen.dart';
 import 'package:hostel_admin/student/student_room_screen.dart';
 import 'package:hostel_admin/student/student_ticket_detail_screen.dart';
+import 'package:hostel_admin/student/student_tickets_screen.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -88,6 +93,236 @@ void main() {
       transport.close();
     });
   }
+
+  final responsiveScreens =
+      <String, ({Widget Function() build, String ready, String? open})>{
+        'home': (
+          build: () => StudentHomeScreen(onNavigateTab: (_) {}),
+          ready: 'Room 101 • Bed 1',
+          open: null,
+        ),
+        'profile': (
+          build: () => const StudentProfileScreen(),
+          ready: 'Resident Student',
+          open: null,
+        ),
+        'tickets': (
+          build: () => const StudentTicketsScreen(),
+          ready: 'Fan repair request',
+          open: null,
+        ),
+        'ticket form': (
+          build: () => const StudentTicketsScreen(),
+          ready: 'Fan repair request',
+          open: 'Raise Ticket',
+        ),
+        'outpass': (
+          build: () => const StudentOutpassScreen(),
+          ready: 'DIGITAL GATE PASS',
+          open: null,
+        ),
+        'outpass form': (
+          build: () => const StudentOutpassScreen(),
+          ready: 'No Active Gate Pass',
+          open: 'New Request',
+        ),
+        'meal plan': (
+          build: () => const MessMealPlanScreen(),
+          ready: 'Attending Dinner?',
+          open: null,
+        ),
+        'mess attendance': (
+          build: () => const MessManagementScreen(),
+          ready: 'Resident Student',
+          open: null,
+        ),
+      };
+  for (final entry in responsiveScreens.entries) {
+    testWidgets('${entry.key} fits resident viewport and text sizes', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final now = DateTime.now().toUtc();
+      final profile = <String, Object?>{
+        'id': userId,
+        'name': 'Resident Student',
+        'role': 'student',
+        'room_no': '101',
+        'bed_no': 'A',
+        'avatar_url': null,
+        'phone': '9876543210',
+        'institution': 'Anna University',
+        'created_at': '2026-08-01T00:00:00Z',
+        'deposit_paid': true,
+        'security_deposit': 10000,
+      };
+      final invoice = <String, Object?>{
+        'id': 'invoice-1',
+        'amount_due': 8500,
+        'amount_paid': 0,
+        'status': 'pending',
+        'month_year': 'October 2026',
+        'due_date': now.add(const Duration(days: 3)).toIso8601String(),
+        'created_at': now.toIso8601String(),
+      };
+      final pass = <String, Object?>{
+        'id': 'outpass-1',
+        'student_id': userId,
+        'status': 'approved',
+        'destination': 'Home',
+        'purpose': 'Family Visit',
+        'leave_type': 'Day Out',
+        'departure_time': now.add(const Duration(hours: 1)).toIso8601String(),
+        'return_time': now.add(const Duration(hours: 3)).toIso8601String(),
+        'created_at': now.toIso8601String(),
+        'profiles': {'name': 'Resident Student', 'room_no': '101'},
+      };
+      final transport = await initialize(tester, (request) async {
+        final path = request.url.path;
+        final query = request.url.queryParameters;
+        final Object body;
+        if (path.endsWith('/profiles')) {
+          body = query.containsKey('role') ? [profile] : profile;
+        } else if (path.endsWith('/rent_ledger')) {
+          body = query['limit'] == '1' ? invoice : [invoice];
+        } else if (path.endsWith('/mess_opt_ins')) {
+          body = [
+            for (final meal in ['breakfast', 'lunch', 'dinner'])
+              {'resident_id': userId, 'meal_type': meal},
+          ];
+        } else if (path.endsWith('/tickets')) {
+          body = [
+            {
+              'id': 'ticket-1',
+              'student_id': userId,
+              'title': 'Fan repair request',
+              'description': 'The ceiling fan needs repair',
+              'location': 'Room 101',
+              'status': 'Open',
+              'priority': 'Medium',
+              'created_at': now.toIso8601String(),
+              'categories': {'id': 'category-1', 'name': 'Electrical'},
+            },
+          ];
+        } else if (path.endsWith('/categories')) {
+          body = [
+            {'id': 'category-1', 'name': 'Electrical'},
+          ];
+        } else if (path.endsWith('/outpasses')) {
+          body =
+              entry.key == 'outpass form' || query['or']!.contains('completed')
+              ? <Object>[]
+              : [pass];
+        } else {
+          body = <Object>[];
+        }
+        return response(request, body);
+      });
+      final layoutErrors = <FlutterErrorDetails>[];
+      final previousErrorHandler = FlutterError.onError;
+      FlutterError.onError = (details) {
+        layoutErrors.add(details);
+        previousErrorHandler?.call(details);
+      };
+      try {
+        var opened = false;
+        for (final width in [360.0, 768.0, 1280.0, 1920.0]) {
+          for (final scale in [1.0, 2.0]) {
+            tester.view.physicalSize = Size(width, 1000);
+            await tester.pumpWidget(
+              MaterialApp(
+                builder: (context, child) => MediaQuery(
+                  data: MediaQuery.of(context).copyWith(
+                    textScaler: TextScaler.linear(scale),
+                    disableAnimations: true,
+                  ),
+                  child: child!,
+                ),
+                home: entry.value.build(),
+              ),
+            );
+            if (!opened) {
+              await waitForText(tester, entry.value.ready);
+              if (entry.value.open case final label?) {
+                await tester.tap(find.text(label));
+              }
+              opened = true;
+            }
+            await tester.pumpAndSettle();
+            expect(
+              tester.takeException(),
+              isNull,
+              reason:
+                  '${entry.key}: $width px / $scale text\n'
+                  '${layoutErrors.map((error) => error.toString()).join('\n')}',
+            );
+          }
+        }
+      } finally {
+        FlutterError.onError = previousErrorHandler;
+        await close(tester, transport);
+      }
+    });
+  }
+
+  testWidgets(
+    'room slots tolerate blank names without allocating a resident twice',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final transport = await initialize(tester, (request) async {
+        final path = request.url.path;
+        final Object body = path.endsWith('/profiles')
+            ? {'id': userId, 'room_no': '101', 'bed_no': 'A'}
+            : path.endsWith('/rpc/get_my_roommates')
+            ? [
+                {'id': userId, 'name': '', 'bed_no': null},
+                {'id': 'resident-2', 'name': ' ', 'bed_no': null},
+              ]
+            : path.endsWith('/rooms')
+            ? {'id': 'room-1', 'floor_number': 1}
+            : [
+                {'bed_identifier': 'A', 'resident_id': userId},
+                {'bed_identifier': 'B', 'resident_id': 'resident-2'},
+                {'bed_identifier': 'C', 'resident_id': null},
+              ];
+        return response(request, body);
+      });
+      try {
+        for (final width in [360.0, 768.0, 1280.0, 1920.0]) {
+          for (final scale in [1.0, 2.0]) {
+            tester.view.physicalSize = Size(width, 1000);
+            await tester.pumpWidget(
+              MaterialApp(
+                builder: (context, child) => MediaQuery(
+                  data: MediaQuery.of(context).copyWith(
+                    textScaler: TextScaler.linear(scale),
+                    disableAnimations: true,
+                  ),
+                  child: child!,
+                ),
+                home: const StudentRoomScreen(),
+              ),
+            );
+            await waitForText(tester, 'Room 101');
+            await tester.pumpAndSettle();
+            expect(find.text('Roommate'), findsNWidgets(2));
+            expect(find.text('Available'), findsOneWidget);
+            expect(
+              tester.takeException(),
+              isNull,
+              reason: '$width px / $scale text',
+            );
+          }
+        }
+      } finally {
+        await close(tester, transport);
+      }
+    },
+  );
 
   testWidgets(
     'Dashboard Payments shows one offline notice and silently refreshes its saved balance',

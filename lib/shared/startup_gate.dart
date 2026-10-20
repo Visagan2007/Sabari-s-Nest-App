@@ -143,8 +143,8 @@ class _StartupGateState extends State<StartupGate> {
                           ),
                         ),
                       ] else ...[
-                        MotionProgress(
-                          child: const CircularProgressIndicator(),
+                        const MotionProgress(
+                          child: CircularProgressIndicator(),
                         ),
                         const SizedBox(height: 16),
                         const Text('Opening your account…'),

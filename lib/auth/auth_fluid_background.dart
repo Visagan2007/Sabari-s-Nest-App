@@ -1,0 +1,946 @@
+import 'dart:math' as math;
+import 'dart:ui' show ImageFilter;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../core/motion.dart';
+import '../main.dart';
+
+/// An organic fluid background with smooth ambient floating gradient orbs
+/// that creates a living, liquid visual aesthetic.
+class FluidBackground extends StatefulWidget {
+  const FluidBackground({
+    super.key,
+    required this.child,
+    this.primaryColor = AppColors.brand700,
+    this.secondaryColor = AppColors.mint500,
+    this.accentColor = AppColors.accentYellow,
+    this.blushColor = AppColors.statusDanger,
+  });
+
+  final Widget child;
+  final Color primaryColor;
+  final Color secondaryColor;
+  final Color accentColor;
+  final Color blushColor;
+
+  @override
+  State<FluidBackground> createState() => _FluidBackgroundState();
+}
+
+class _FluidBackgroundState extends State<FluidBackground>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 14),
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final inTest = WidgetsBinding.instance.runtimeType.toString().contains(
+      'Test',
+    );
+    if (AppMotion.reducedOf(context) || inTest) {
+      _controller.stop();
+      _controller.value = 0.5;
+    } else if (!_controller.isAnimating &&
+        TickerMode.valuesOf(context).enabled) {
+      _controller.repeat(reverse: true);
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final baseBg = isDark ? const Color(0xFF141716) : AppColors.surface50;
+
+    return Stack(
+      children: [
+        // Solid background base
+        Positioned.fill(child: Container(color: baseBg)),
+
+        // Animated fluid mesh orbs
+        Positioned.fill(
+          child: CustomPaint(
+            painter: _FluidMeshPainter(
+              animation: _controller,
+              primaryColor: widget.primaryColor,
+              secondaryColor: widget.secondaryColor,
+              accentColor: widget.accentColor,
+              blushColor: widget.blushColor,
+              isDark: isDark,
+            ),
+          ),
+        ),
+
+        // Backdrop blur layer to blend into smooth liquid aura
+        Positioned.fill(
+          child: BackdropFilter(
+            filter: ImageFilter.blur(sigmaX: 55, sigmaY: 55),
+            child: Container(
+              color: (isDark ? Colors.black : Colors.white).withValues(
+                alpha: 0.15,
+              ),
+            ),
+          ),
+        ),
+
+        // Subtle geometric light vignette
+        Positioned.fill(
+          child: IgnorePointer(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: RadialGradient(
+                  center: Alignment.center,
+                  radius: 1.25,
+                  colors: [
+                    Colors.transparent,
+                    (isDark ? Colors.black : Colors.white).withValues(
+                      alpha: 0.35,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+
+        // Child content
+        Positioned.fill(child: widget.child),
+      ],
+    );
+  }
+}
+
+class _FluidMeshPainter extends CustomPainter {
+  _FluidMeshPainter({
+    required this.animation,
+    required this.primaryColor,
+    required this.secondaryColor,
+    required this.accentColor,
+    required this.blushColor,
+    required this.isDark,
+  }) : super(repaint: animation);
+
+  final Animation<double> animation;
+  final Color primaryColor;
+  final Color secondaryColor;
+  final Color accentColor;
+  final Color blushColor;
+  final bool isDark;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.width <= 0 || size.height <= 0) return;
+    final t = animation.value * 2 * math.pi;
+    final w = size.width;
+    final h = size.height;
+
+    // Orb 1: Brand primary emerald - top left
+    final c1 = Offset(
+      w * (0.24 + 0.15 * math.sin(t)),
+      h * (0.18 + 0.08 * math.cos(t * 0.8)),
+    );
+    final r1 = (w * 0.55) * (0.95 + 0.1 * math.sin(t * 0.7));
+    final p1 = Paint()
+      ..shader = RadialGradient(
+        colors: [
+          primaryColor.withValues(alpha: isDark ? 0.35 : 0.22),
+          primaryColor.withValues(alpha: 0.0),
+        ],
+      ).createShader(Rect.fromCircle(center: c1, radius: r1));
+    canvas.drawCircle(c1, r1, p1);
+
+    // Orb 2: Warm blush / rose - top right
+    final c2 = Offset(
+      w * (0.78 - 0.12 * math.cos(t * 0.9)),
+      h * (0.28 + 0.10 * math.sin(t * 1.1)),
+    );
+    final r2 = (w * 0.50) * (0.92 + 0.12 * math.cos(t * 0.6));
+    final p2 = Paint()
+      ..shader = RadialGradient(
+        colors: [
+          blushColor.withValues(alpha: isDark ? 0.28 : 0.16),
+          blushColor.withValues(alpha: 0.0),
+        ],
+      ).createShader(Rect.fromCircle(center: c2, radius: r2));
+    canvas.drawCircle(c2, r2, p2);
+
+    // Orb 3: Accent amber - mid bottom
+    final c3 = Offset(
+      w * (0.45 + 0.18 * math.sin(t * 0.7 + 1.2)),
+      h * (0.75 - 0.12 * math.cos(t * 0.85)),
+    );
+    final r3 = (w * 0.60) * (0.90 + 0.14 * math.sin(t));
+    final p3 = Paint()
+      ..shader = RadialGradient(
+        colors: [
+          accentColor.withValues(alpha: isDark ? 0.22 : 0.14),
+          accentColor.withValues(alpha: 0.0),
+        ],
+      ).createShader(Rect.fromCircle(center: c3, radius: r3));
+    canvas.drawCircle(c3, r3, p3);
+
+    // Orb 4: Fresh mint glow - bottom right
+    final c4 = Offset(
+      w * (0.82 + 0.08 * math.cos(t * 1.2)),
+      h * (0.85 + 0.07 * math.sin(t * 0.9)),
+    );
+    final r4 = (w * 0.45) * (0.95 + 0.08 * math.cos(t * 1.3));
+    final p4 = Paint()
+      ..shader = RadialGradient(
+        colors: [
+          secondaryColor.withValues(alpha: isDark ? 0.30 : 0.18),
+          secondaryColor.withValues(alpha: 0.0),
+        ],
+      ).createShader(Rect.fromCircle(center: c4, radius: r4));
+    canvas.drawCircle(c4, r4, p4);
+  }
+
+  @override
+  bool shouldRepaint(covariant _FluidMeshPainter oldDelegate) {
+    return oldDelegate.animation != animation ||
+        oldDelegate.primaryColor != primaryColor ||
+        oldDelegate.secondaryColor != secondaryColor ||
+        oldDelegate.accentColor != accentColor ||
+        oldDelegate.blushColor != blushColor ||
+        oldDelegate.isDark != isDark;
+  }
+}
+
+/// Frosted Glass card with soft specular border and ambient shadow
+class FluidGlassCard extends StatelessWidget {
+  const FluidGlassCard({
+    super.key,
+    required this.child,
+    this.padding = const EdgeInsets.all(22),
+    this.borderRadius = 24.0,
+    this.elevation = 12.0,
+  });
+
+  final Widget child;
+  final EdgeInsetsGeometry padding;
+  final double borderRadius;
+  final double elevation;
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final r = BorderRadius.circular(borderRadius);
+
+    return ClipRRect(
+      borderRadius: r,
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+        child: Container(
+          padding: padding,
+          decoration: BoxDecoration(
+            color: (isDark ? const Color(0xFF1C2220) : Colors.white).withValues(
+              alpha: isDark ? 0.85 : 0.88,
+            ),
+            borderRadius: r,
+            border: Border.all(
+              color: (isDark ? Colors.white : Colors.white).withValues(
+                alpha: isDark ? 0.12 : 0.85,
+              ),
+              width: 1.2,
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: isDark ? 0.35 : 0.04),
+                blurRadius: elevation,
+                offset: const Offset(0, 6),
+                spreadRadius: 0,
+              ),
+              BoxShadow(
+                color: AppColors.brand700.withValues(
+                  alpha: isDark ? 0.10 : 0.03,
+                ),
+                blurRadius: elevation * 2,
+                offset: const Offset(0, 12),
+                spreadRadius: -4,
+              ),
+            ],
+          ),
+          child: child,
+        ),
+      ),
+    );
+  }
+}
+
+/// Animated fluid text field with smooth glowing focus state and spring transitions
+class FluidTextField extends StatefulWidget {
+  const FluidTextField({
+    super.key,
+    required this.label,
+    required this.hint,
+    required this.icon,
+    required this.controller,
+    this.isPassword = false,
+    this.enabled = true,
+    this.keyboardType,
+    this.inputFormatters,
+    this.autofillHints,
+    this.autocorrect = true,
+    this.enableSuggestions = true,
+    this.textInputAction,
+    this.onSubmitted,
+    this.prefixWidget,
+    this.suffixWidget,
+  });
+
+  final String label;
+  final String hint;
+  final IconData icon;
+  final TextEditingController controller;
+  final bool isPassword;
+  final bool enabled;
+  final TextInputType? keyboardType;
+  final List<TextInputFormatter>? inputFormatters;
+  final Iterable<String>? autofillHints;
+  final bool autocorrect;
+  final bool enableSuggestions;
+  final TextInputAction? textInputAction;
+  final ValueChanged<String>? onSubmitted;
+  final Widget? prefixWidget;
+  final Widget? suffixWidget;
+
+  @override
+  State<FluidTextField> createState() => _FluidTextFieldState();
+}
+
+class _FluidTextFieldState extends State<FluidTextField>
+    with SingleTickerProviderStateMixin {
+  late final FocusNode _focusNode;
+  late final AnimationController _animController;
+  late final Animation<double> _focusCurve;
+  bool _isPasswordVisible = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _focusNode = FocusNode();
+    _animController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 240),
+    );
+    _focusCurve = CurvedAnimation(
+      parent: _animController,
+      curve: Curves.easeOutCubic,
+    );
+    _focusNode.addListener(_onFocusChange);
+  }
+
+  void _onFocusChange() {
+    if (_focusNode.hasFocus) {
+      _animController.forward();
+    } else {
+      _animController.reverse();
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _animController.duration = AppMotion.durationOf(
+      context,
+      const Duration(milliseconds: 240),
+    );
+    if (AppMotion.reducedOf(context)) {
+      _animController.value = _focusNode.hasFocus ? 1 : 0;
+    }
+  }
+
+  @override
+  void dispose() {
+    _focusNode.removeListener(_onFocusChange);
+    _focusNode.dispose();
+    _animController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        AnimatedBuilder(
+          animation: _focusCurve,
+          builder: (context, child) {
+            final activeColor = Color.lerp(
+              isDark ? const Color(0xFFCAD4D0) : AppColors.ink700,
+              AppColors.brand700,
+              _focusCurve.value,
+            )!;
+            return Text(
+              widget.label,
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: activeColor,
+                letterSpacing: 0.1,
+              ),
+            );
+          },
+        ),
+        const SizedBox(height: 7),
+        AnimatedBuilder(
+          animation: _focusCurve,
+          builder: (context, _) {
+            final focusVal = _focusCurve.value;
+            final borderColor = Color.lerp(
+              isDark ? const Color(0xFF2E3834) : AppColors.surfaceContainer,
+              AppColors.brand700,
+              focusVal,
+            )!;
+            final bgColor = Color.lerp(
+              isDark ? const Color(0xFF222927) : AppColors.surface50,
+              isDark ? const Color(0xFF28312F) : Colors.white,
+              focusVal,
+            )!;
+
+            return Transform.translate(
+              offset: Offset(0, -1.2 * focusVal),
+              child: Container(
+                decoration: BoxDecoration(
+                  color: bgColor,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: borderColor,
+                    width: 1.2 + (0.6 * focusVal),
+                  ),
+                  boxShadow: [
+                    if (focusVal > 0.01)
+                      BoxShadow(
+                        color: AppColors.brand700.withValues(
+                          alpha: 0.16 * focusVal,
+                        ),
+                        blurRadius: 10 * focusVal,
+                        offset: Offset(0, 3 * focusVal),
+                        spreadRadius: 0.5 * focusVal,
+                      ),
+                  ],
+                ),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 2,
+                ),
+                child: Row(
+                  children: [
+                    if (widget.prefixWidget != null) ...[
+                      widget.prefixWidget!,
+                      const SizedBox(width: 8),
+                    ] else ...[
+                      Icon(
+                        widget.icon,
+                        size: 20,
+                        color: Color.lerp(
+                          AppColors.ink500,
+                          AppColors.brand700,
+                          focusVal,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                    ],
+                    Expanded(
+                      child: Semantics(
+                        label: widget.label,
+                        child: TextField(
+                          controller: widget.controller,
+                          focusNode: _focusNode,
+                          enabled: widget.enabled,
+                          obscureText: widget.isPassword && !_isPasswordVisible,
+                          keyboardType: widget.keyboardType,
+                          inputFormatters: widget.inputFormatters,
+                          autofillHints: widget.autofillHints,
+                          autocorrect: widget.autocorrect,
+                          enableSuggestions: widget.enableSuggestions,
+                          textInputAction: widget.textInputAction,
+                          onSubmitted: widget.onSubmitted,
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                            color: isDark ? Colors.white : AppColors.ink900,
+                          ),
+                          decoration: InputDecoration(
+                            border: InputBorder.none,
+                            hintText: widget.hint,
+                            hintStyle: const TextStyle(
+                              color: AppColors.ink300,
+                              fontWeight: FontWeight.normal,
+                              fontSize: 14,
+                            ),
+                            isDense: true,
+                            contentPadding: const EdgeInsets.symmetric(
+                              vertical: 14,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    if (widget.isPassword) ...[
+                      MotionPress(
+                        child: IconButton(
+                          iconSize: 20,
+                          splashRadius: 20,
+                          tooltip: _isPasswordVisible
+                              ? 'Hide password'
+                              : 'Show password',
+                          icon: AnimatedSwitcher(
+                            duration: AppMotion.durationOf(
+                              context,
+                              const Duration(milliseconds: 200),
+                            ),
+                            transitionBuilder: (child, anim) =>
+                                ScaleTransition(scale: anim, child: child),
+                            child: Icon(
+                              _isPasswordVisible
+                                  ? Icons.visibility_rounded
+                                  : Icons.visibility_off_rounded,
+                              key: ValueKey(_isPasswordVisible),
+                              color: _isPasswordVisible
+                                  ? AppColors.brand700
+                                  : AppColors.ink500,
+                            ),
+                          ),
+                          onPressed: () {
+                            setState(() {
+                              _isPasswordVisible = !_isPasswordVisible;
+                            });
+                          },
+                        ),
+                      ),
+                    ] else if (widget.suffixWidget != null) ...[
+                      widget.suffixWidget!,
+                    ],
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
+      ],
+    );
+  }
+}
+
+/// Interactive fluid role toggle matching the modern Outpass switch visual & animation
+class FluidRoleToggle extends StatelessWidget {
+  const FluidRoleToggle({
+    super.key,
+    required this.isFirstSelected,
+    required this.firstLabel,
+    required this.firstIcon,
+    required this.secondLabel,
+    required this.secondIcon,
+    required this.onChanged,
+    this.firstBadge,
+    this.secondBadge,
+    this.enabled = true,
+    this.height = 46.0,
+  });
+
+  final bool isFirstSelected;
+  final String firstLabel;
+  final IconData firstIcon;
+  final String secondLabel;
+  final IconData secondIcon;
+  final ValueChanged<bool> onChanged;
+  final String? firstBadge;
+  final String? secondBadge;
+  final bool enabled;
+  final double height;
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final textScaler = MediaQuery.textScalerOf(context);
+    final finalHeight = (textScaler.scale(14) * 2.4 + 10).clamp(
+      height,
+      double.infinity,
+    );
+
+    return AnimatedContainer(
+      duration: AppMotion.durationOf(context, AppMotion.emphasized),
+      curve: AppMotion.move,
+      height: finalHeight,
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF141C18) : AppColors.surfaceContainer,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: isDark
+              ? Colors.white.withValues(alpha: 0.08)
+              : Colors.black.withValues(alpha: 0.06),
+          width: 1,
+        ),
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final tabWidth = constraints.maxWidth / 2;
+          return Stack(
+            children: [
+              // Sliding highlighted indicator pill with rich green glowing border & dark gradient
+              AnimatedPositioned(
+                duration: AppMotion.durationOf(context, AppMotion.emphasized),
+                curve: AppMotion.move,
+                left: (isFirstSelected ? 0 : tabWidth) + 1,
+                top: 1,
+                bottom: 1,
+                width: tabWidth - 2,
+                child: AnimatedContainer(
+                  duration: AppMotion.durationOf(context, AppMotion.standard),
+                  curve: AppMotion.enter,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(11),
+                    gradient: isDark
+                        ? const LinearGradient(
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
+                            colors: [Color(0xFF26332C), Color(0xFF1A2420)],
+                          )
+                        : null,
+                    color: isDark ? null : Colors.white,
+                    border: Border.all(
+                      color: isDark
+                          ? const Color(0xFF81C784).withValues(alpha: 0.45)
+                          : AppColors.brand700.withValues(alpha: 0.28),
+                      width: 1.2,
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(
+                          alpha: isDark ? 0.45 : 0.08,
+                        ),
+                        blurRadius: 8,
+                        offset: const Offset(0, 2),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+
+              // Interactive tab options with coordinated icon turns, scale & opacity
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _buildTab(
+                    context: context,
+                    isSelected: isFirstSelected,
+                    label: firstLabel,
+                    icon: firstIcon,
+                    iconTurns: 0.04,
+                    badgeText: firstBadge,
+                    onTap: enabled
+                        ? () {
+                            if (!isFirstSelected) {
+                              HapticFeedback.selectionClick();
+                              onChanged(true);
+                            }
+                          }
+                        : null,
+                    isDark: isDark,
+                  ),
+                  _buildTab(
+                    context: context,
+                    isSelected: !isFirstSelected,
+                    label: secondLabel,
+                    icon: secondIcon,
+                    iconTurns: -0.04,
+                    badgeText: secondBadge,
+                    onTap: enabled
+                        ? () {
+                            if (isFirstSelected) {
+                              HapticFeedback.selectionClick();
+                              onChanged(false);
+                            }
+                          }
+                        : null,
+                    isDark: isDark,
+                  ),
+                ],
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildTab({
+    required BuildContext context,
+    required bool isSelected,
+    required String label,
+    required IconData icon,
+    required double iconTurns,
+    required String? badgeText,
+    required VoidCallback? onTap,
+    required bool isDark,
+  }) {
+    return Expanded(
+      child: Material(
+        color: Colors.transparent,
+        child: MotionPress(
+          child: InkWell(
+            borderRadius: BorderRadius.circular(11),
+            splashColor: Colors.transparent,
+            highlightColor: Colors.transparent,
+            hoverColor: Colors.transparent,
+            onTap: onTap,
+            child: AnimatedOpacity(
+              duration: AppMotion.durationOf(context, AppMotion.standard),
+              curve: AppMotion.enter,
+              opacity: isSelected ? 1.0 : 0.55,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                child: Center(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        AnimatedRotation(
+                          turns: isSelected ? iconTurns : 0.0,
+                          duration: AppMotion.durationOf(
+                            context,
+                            AppMotion.emphasized,
+                          ),
+                          curve: AppMotion.move,
+                          child: AnimatedScale(
+                            scale: isSelected ? 1.08 : 0.95,
+                            duration: AppMotion.durationOf(
+                              context,
+                              AppMotion.standard,
+                            ),
+                            curve: AppMotion.move,
+                            child: Icon(
+                              icon,
+                              size: 16,
+                              color: isSelected
+                                  ? (isDark
+                                        ? const Color(0xFF81C784)
+                                        : AppColors.brand700)
+                                  : (isDark
+                                        ? Colors.white60
+                                        : AppColors.ink500),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 7),
+                        AnimatedDefaultTextStyle(
+                          duration: AppMotion.durationOf(
+                            context,
+                            AppMotion.standard,
+                          ),
+                          curve: AppMotion.enter,
+                          style: TextStyle(
+                            fontFamily: 'Inter',
+                            fontSize: 13,
+                            fontWeight: isSelected
+                                ? FontWeight.bold
+                                : FontWeight.w500,
+                            letterSpacing: -0.15,
+                            color: isSelected
+                                ? (isDark ? Colors.white : AppColors.ink900)
+                                : (isDark ? Colors.white60 : AppColors.ink700),
+                          ),
+                          child: Text(
+                            label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        if (badgeText != null && badgeText.isNotEmpty) ...[
+                          const SizedBox(width: 6),
+                          AnimatedContainer(
+                            duration: AppMotion.durationOf(
+                              context,
+                              AppMotion.standard,
+                            ),
+                            curve: AppMotion.enter,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 1.5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: isSelected
+                                  ? (isDark
+                                        ? const Color(0xFF81C784)
+                                        : AppColors.brand700)
+                                  : (isDark
+                                        ? const Color(0xFF1E2D25)
+                                        : AppColors.mint100),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color: isSelected
+                                    ? Colors.white.withValues(alpha: 0.3)
+                                    : Colors.transparent,
+                                width: 0.8,
+                              ),
+                            ),
+                            child: Text(
+                              badgeText,
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.bold,
+                                color: isSelected
+                                    ? (isDark
+                                          ? const Color(0xFF141C18)
+                                          : Colors.white)
+                                    : (isDark
+                                          ? const Color(0xFF81C784)
+                                          : AppColors.brand700),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Fluid primary gradient CTA button with spring press & fluid spinner
+class FluidSubmitButton extends StatelessWidget {
+  const FluidSubmitButton({
+    super.key,
+    required this.label,
+    required this.icon,
+    required this.onPressed,
+    this.isLoading = false,
+    this.height = 54.0,
+    this.gradientColors,
+  });
+
+  final String label;
+  final IconData icon;
+  final VoidCallback? onPressed;
+  final bool isLoading;
+  final double height;
+  final List<Color>? gradientColors;
+
+  @override
+  Widget build(BuildContext context) {
+    final textScaler = MediaQuery.textScalerOf(context);
+    final finalHeight = (textScaler.scale(16) * 2.4 + 8).clamp(
+      height,
+      double.infinity,
+    );
+    final canPress = onPressed != null && !isLoading;
+
+    final colors =
+        gradientColors ??
+        const [Color(0xFF2E534A), AppColors.brand700, Color(0xFF4C786D)];
+
+    return SizedBox(
+      width: double.infinity,
+      height: finalHeight,
+      child: MotionPress(
+        child: AnimatedContainer(
+          duration: AppMotion.durationOf(
+            context,
+            const Duration(milliseconds: 240),
+          ),
+          decoration: BoxDecoration(
+            gradient: canPress
+                ? LinearGradient(
+                    colors: colors,
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                  )
+                : LinearGradient(
+                    colors: [
+                      AppColors.brand700.withValues(alpha: 0.5),
+                      AppColors.brand600.withValues(alpha: 0.4),
+                    ],
+                  ),
+            borderRadius: BorderRadius.circular(16),
+            boxShadow: canPress
+                ? [
+                    BoxShadow(
+                      color: AppColors.brand700.withValues(alpha: 0.32),
+                      blurRadius: 14,
+                      offset: const Offset(0, 6),
+                    ),
+                  ]
+                : null,
+          ),
+          child: ElevatedButton(
+            onPressed: canPress ? onPressed : null,
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.transparent,
+              shadowColor: Colors.transparent,
+              surfaceTintColor: Colors.transparent,
+              elevation: 0,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+              ),
+            ),
+            child: MotionSwitcher(
+              retainOutgoing: false,
+              child: isLoading
+                  ? const SizedBox(
+                      width: 24,
+                      height: 24,
+                      child: MotionProgress(
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2.5,
+                          valueColor: AlwaysStoppedAnimation<Color>(
+                            Colors.white,
+                          ),
+                        ),
+                      ),
+                    )
+                  : Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      mainAxisSize: MainAxisSize.max,
+                      children: [
+                        Flexible(
+                          child: Text(
+                            label,
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                              color: Colors.white,
+                              letterSpacing: 0.3,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Icon(icon, color: Colors.white, size: 20),
+                      ],
+                    ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

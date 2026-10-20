@@ -36,9 +36,11 @@ abstract final class ReceiptPdfService {
         ? Money.format(v)
         : Money.format(v).replaceAll('₹', 'Rs. ');
 
-    final brand = PdfColor.fromInt(0xFF3A655B);
-    final muted = PdfColor.fromInt(0xFF6E7672);
-    final statusColor = invoice.isPaid ? brand : PdfColor.fromInt(0xFFC76565);
+    final brand = const PdfColor.fromInt(0xFF3A655B);
+    final muted = const PdfColor.fromInt(0xFF6E7672);
+    final statusColor = invoice.isPaid
+        ? brand
+        : const PdfColor.fromInt(0xFFC76565);
     final title = invoice.isPaid ? 'Official Rent Receipt' : 'Rent Invoice';
     final issued = PaymentDates.full.format(TimeService.now());
 
@@ -123,7 +125,10 @@ abstract final class ReceiptPdfService {
             pw.SizedBox(height: 24),
             pw.Text(
               title,
-              style: pw.TextStyle(fontSize: 15, fontWeight: pw.FontWeight.bold),
+              style: const pw.TextStyle(
+                fontSize: 15,
+                fontWeight: pw.FontWeight.bold,
+              ),
             ),
             pw.SizedBox(height: 4),
             pw.Text(
@@ -196,12 +201,19 @@ abstract final class ReceiptPdfService {
   static Future<pw.ThemeData?> _loadTheme() => _themeFuture ??= _fetchTheme();
 
   static Future<pw.ThemeData?> _fetchTheme() async {
+    // Asset bundles may return SynchronousFuture (including Flutter's test
+    // bundle). Normalize callbacks before joining both independent reads.
+    Future<ByteData> loadFont(String path) async => await rootBundle.load(path);
+
     try {
       final fonts = await Future.wait([
-        PdfGoogleFonts.notoSansRegular(),
-        PdfGoogleFonts.notoSansBold(),
+        loadFont('assets/fonts/NotoSans-Regular.ttf'),
+        loadFont('assets/fonts/NotoSans-Bold.ttf'),
       ]).timeout(const Duration(seconds: 6));
-      return pw.ThemeData.withFont(base: fonts[0], bold: fonts[1]);
+      return pw.ThemeData.withFont(
+        base: pw.Font.ttf(fonts[0]),
+        bold: pw.Font.ttf(fonts[1]),
+      );
     } catch (_) {
       return null; // Offline: render with built-in fonts.
     }

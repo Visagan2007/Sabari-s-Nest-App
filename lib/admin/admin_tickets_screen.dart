@@ -580,16 +580,24 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
                     SliverPadding(
                       padding: filteredTickets.isEmpty
                           ? EdgeInsets.zero
-                          : const EdgeInsets.fromLTRB(20, 0, 20, 100),
+                          : const EdgeInsets.fromLTRB(20, 0, 20, 120),
                       sliver: SliverLayoutBuilder(
                         builder: (context, constraints) {
                           final isWide = constraints.crossAxisExtent >= 900;
                           if (isWide) {
+                            final cardHeight =
+                                ((constraints.crossAxisExtent - 16) / 2 / 2.1)
+                                    .clamp(
+                                      MediaQuery.textScalerOf(context)
+                                              .scale(140) +
+                                          60,
+                                      double.infinity,
+                                    );
                             return SliverGrid(
                               gridDelegate:
-                                  const SliverGridDelegateWithFixedCrossAxisCount(
+                                  SliverGridDelegateWithFixedCrossAxisCount(
                                     crossAxisCount: 2,
-                                    childAspectRatio: 2.1,
+                                    mainAxisExtent: cardHeight,
                                     crossAxisSpacing: 16,
                                     mainAxisSpacing: 16,
                                   ),
@@ -627,7 +635,10 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
                     if (filteredTickets.isEmpty)
                       SliverFillRemaining(
                         hasScrollBody: false,
-                        child: MotionEntrance(child: _buildEmptyState()),
+                        child: Padding(
+                          padding: const EdgeInsets.only(bottom: 120),
+                          child: MotionEntrance(child: _buildEmptyState()),
+                        ),
                       ),
                   ],
                 ),
@@ -642,68 +653,78 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
   Widget _buildHeader() {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      crossAxisAlignment: CrossAxisAlignment.center,
       children: [
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Text(
-                  'Ticket Hub',
-                  style: TextStyle(
-                    fontSize: 26,
-                    fontWeight: FontWeight.bold,
-                    color: ThemeColors.ink900,
-                    letterSpacing: -0.5,
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 3,
-                  ),
-                  decoration: BoxDecoration(
-                    color: ThemeColors.brand700.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(
-                      color: ThemeColors.brand700.withValues(alpha: 0.25),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(
+                    child: Text(
+                      'Ticket Hub',
+                      style: TextStyle(
+                        fontSize: 26,
+                        fontWeight: FontWeight.bold,
+                        color: ThemeColors.ink900,
+                        letterSpacing: -0.5,
+                      ),
+                      overflow: TextOverflow.ellipsis,
                     ),
                   ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Container(
-                        width: 6,
-                        height: 6,
-                        decoration: BoxDecoration(
-                          color: ThemeColors.brand700,
-                          shape: BoxShape.circle,
-                        ),
+                  const SizedBox(width: 10),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: ThemeColors.brand700.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(
+                        color: ThemeColors.brand700.withValues(alpha: 0.25),
                       ),
-                      const SizedBox(width: 5),
-                      Text(
-                        'LIVE',
-                        style: TextStyle(
-                          color: ThemeColors.brand700,
-                          fontSize: 10,
-                          fontWeight: FontWeight.bold,
-                          letterSpacing: 0.8,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 6,
+                          height: 6,
+                          decoration: BoxDecoration(
+                            color: ThemeColors.brand700,
+                            shape: BoxShape.circle,
+                          ),
                         ),
-                      ),
-                    ],
+                        const SizedBox(width: 5),
+                        Text(
+                          'LIVE',
+                          style: TextStyle(
+                            color: ThemeColors.brand700,
+                            fontSize: 10,
+                            fontWeight: FontWeight.bold,
+                            letterSpacing: 0.8,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 4),
-            Text(
-              'Maintenance requests & resident assistance',
-              style: TextStyle(fontSize: 13, color: ThemeColors.ink500),
-            ),
-          ],
+                ],
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Maintenance requests & resident assistance',
+                style: TextStyle(fontSize: 13, color: ThemeColors.ink500),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ],
+          ),
         ),
+        const SizedBox(width: 8),
         Row(
+          mainAxisSize: MainAxisSize.min,
           children: [
             // Sort menu button
             PopupMenuButton<String>(
@@ -1166,12 +1187,14 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        Text(
-          '$count ${count == 1 ? 'ticket' : 'tickets'} found',
-          style: TextStyle(
-            fontSize: 13,
-            fontWeight: FontWeight.bold,
-            color: ThemeColors.ink700,
+        Expanded(
+          child: Text(
+            '$count ${count == 1 ? 'ticket' : 'tickets'} found',
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.bold,
+              color: ThemeColors.ink700,
+            ),
           ),
         ),
         if (_searchQuery.isNotEmpty ||
@@ -1263,10 +1286,14 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
             Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 8,
+                  runSpacing: 6,
                   children: [
-                    Row(
+                    Wrap(
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
                         // Category Icon Badge
                         Container(
@@ -1405,14 +1432,17 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
                         color: ThemeColors.ink500,
                       ),
                       const SizedBox(width: 3),
-                      Text(
-                        location,
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: ThemeColors.ink500,
+                      Flexible(
+                        flex: 2,
+                        child: Text(
+                          location,
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: ThemeColors.ink500,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                         ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
                       ),
                       const SizedBox(width: 8),
                       Text(
@@ -1424,12 +1454,16 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
                       ),
                       const SizedBox(width: 8),
                     ],
-                    Text(
-                      catName,
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                        color: catColor,
+                    Flexible(
+                      child: Text(
+                        catName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: catColor,
+                        ),
                       ),
                     ),
                     const Spacer(),
@@ -1447,81 +1481,94 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
             const SizedBox(height: 10),
 
             // Bottom Resident & Actions Row
-            Row(
-              children: [
-                // Resident Avatar
-                CircleAvatar(
-                  radius: 14,
-                  backgroundColor: ThemeColors.brand700.withValues(alpha: 0.15),
-                  backgroundImage:
-                      studentAvatar != null && studentAvatar.isNotEmpty
-                      ? NetworkImage(studentAvatar)
-                      : null,
-                  child: studentAvatar == null || studentAvatar.isEmpty
-                      ? Text(
-                          studentName.isNotEmpty
-                              ? studentName[0].toUpperCase()
-                              : 'S',
-                          style: TextStyle(
-                            color: ThemeColors.brand700,
-                            fontSize: 11,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        )
-                      : null,
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        studentName,
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.bold,
-                          color: ThemeColors.ink900,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      Text(
-                        studentRoom != null
-                            ? 'Room $studentRoom'
-                            : 'No room assigned',
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: ThemeColors.ink500,
-                        ),
-                      ),
-                    ],
+            LayoutBuilder(
+              builder: (context, constraints) => Row(
+                children: [
+                  // Resident Avatar
+                  CircleAvatar(
+                    radius: 14,
+                    backgroundColor: ThemeColors.brand700.withValues(
+                      alpha: 0.15,
+                    ),
+                    backgroundImage:
+                        studentAvatar != null && studentAvatar.isNotEmpty
+                        ? NetworkImage(studentAvatar)
+                        : null,
+                    child: studentAvatar == null || studentAvatar.isEmpty
+                        ? Text(
+                            studentName.isNotEmpty
+                                ? studentName[0].toUpperCase()
+                                : 'S',
+                            style: TextStyle(
+                              color: ThemeColors.brand700,
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          )
+                        : null,
                   ),
-                ),
-
-                // Quick Call Button
-                if (studentPhone != null && studentPhone.isNotEmpty)
-                  MotionPress(
-                    child: IconButton(
-                      icon: Icon(
-                        Icons.phone_outlined,
-                        size: 18,
-                        color: ThemeColors.brand700,
-                      ),
-                      tooltip: 'Call $studentName',
-                      padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints(
-                        minWidth: 32,
-                        minHeight: 32,
-                      ),
-                      onPressed: () => _callStudent(studentPhone),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          studentName,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                            color: ThemeColors.ink900,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        Text(
+                          studentRoom != null
+                              ? 'Room $studentRoom'
+                              : 'No room assigned',
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: ThemeColors.ink500,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
 
-                const SizedBox(width: 4),
+                  // Quick Call Button
+                  if (studentPhone != null && studentPhone.isNotEmpty)
+                    MotionPress(
+                      child: IconButton(
+                        icon: Icon(
+                          Icons.phone_outlined,
+                          size: 18,
+                          color: ThemeColors.brand700,
+                        ),
+                        tooltip: 'Call $studentName',
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(
+                          minWidth: 32,
+                          minHeight: 32,
+                        ),
+                        onPressed: () => _callStudent(studentPhone),
+                      ),
+                    ),
 
-                // Quick Status Chip / Dropdown
-                _buildQuickStatusDropdown(ticket, status, statusColor),
-              ],
+                  const SizedBox(width: 4),
+
+                  // Quick Status Chip / Dropdown
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth: constraints.maxWidth * 0.6,
+                    ),
+                    child: _buildQuickStatusDropdown(
+                      ticket,
+                      status,
+                      statusColor,
+                    ),
+                  ),
+                ],
+              ),
             ),
           ],
         ),
@@ -1584,12 +1631,14 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
               ),
             ),
             const SizedBox(width: 6),
-            Text(
-              currentStatus,
-              style: TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.bold,
-                color: statusColor,
+            Flexible(
+              child: Text(
+                currentStatus,
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.bold,
+                  color: statusColor,
+                ),
               ),
             ),
             const SizedBox(width: 4),

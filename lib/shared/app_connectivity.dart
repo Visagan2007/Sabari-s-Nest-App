@@ -165,16 +165,16 @@ class _ConnectivityStatusHostState extends State<ConnectivityStatusHost>
                       bottom: false,
                       child: Semantics(
                         liveRegion: true,
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
+                        child: const Padding(
+                          padding: EdgeInsets.symmetric(
                             horizontal: 16,
                             vertical: 10,
                           ),
                           child: Row(
                             children: [
-                              const Icon(Icons.wifi_off, size: 20),
-                              const SizedBox(width: 12),
-                              const Expanded(
+                              Icon(Icons.wifi_off, size: 20),
+                              SizedBox(width: 12),
+                              Expanded(
                                 child: Text(
                                   'No internet. Connect to Wi-Fi or mobile data to load updates.',
                                 ),

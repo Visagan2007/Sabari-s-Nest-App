@@ -1,4 +1,4 @@
-import 'dart:async';
+﻿import 'dart:async';
 
 import 'package:flutter/material.dart';
 
@@ -326,7 +326,7 @@ class NotificationPermissionNotice extends StatelessWidget {
   const NotificationPermissionNotice({super.key});
 
   @override
-  Widget build(BuildContext context) => AnimatedSize(
+  Widget build(BuildContext context) => MotionSize(
     duration: AppMotion.durationOf(context, AppMotion.standard),
     curve: AppMotion.move,
     alignment: Alignment.topCenter,

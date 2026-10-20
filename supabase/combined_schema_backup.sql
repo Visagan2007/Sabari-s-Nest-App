@@ -1,5 +1,5 @@
--- ============================================================================
--- SABARI'S NEST — COMPLETE COMBINED SCHEMA BACKUP
+﻿-- ============================================================================
+-- SABARI'S NEST â€” COMPLETE COMBINED SCHEMA BACKUP
 -- ============================================================================
 -- Combines and reconciles all migrations:
 --   - 20241026000000_add_unique_constraints.sql
@@ -67,6 +67,7 @@ CREATE TABLE IF NOT EXISTS public.profiles (
   bed_no TEXT,
   deposit_paid BOOLEAN DEFAULT false,
   security_deposit INTEGER DEFAULT 10000,
+  is_approved BOOLEAN DEFAULT false,
   created_at TIMESTAMPTZ DEFAULT now() NOT NULL
 );
 
@@ -1076,3 +1077,4 @@ EXCEPTION WHEN OTHERS THEN
 END $$;
 
 COMMIT;
+

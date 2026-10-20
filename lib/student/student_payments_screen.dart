@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../core/motion.dart';
@@ -81,7 +83,7 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
   }) async {
     if (_paymentSheetOpen || !data.hasDues || !mounted) return;
     _paymentSheetOpen = true;
-    HapticFeedback.mediumImpact();
+    unawaited(HapticFeedback.mediumImpact());
     final now = TimeService.now();
     try {
       await PaymentMethodSheet.show(
@@ -103,7 +105,7 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
     final currentData = _controller.data ?? data;
     if (!currentData.hasDues) return;
     setState(() => _launchingPayment = true);
-    HapticFeedback.selectionClick();
+    unawaited(HapticFeedback.selectionClick());
     UpiLaunchResult result;
     try {
       result = await UpiLauncher.launch(
@@ -133,9 +135,9 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
         );
       case UpiLaunchResult.appNotFound:
         showPaymentSnack(context, 'No UPI app found — scan the QR instead.');
-        _openPaymentSheet(currentData, showQr: true);
+        unawaited(_openPaymentSheet(currentData, showQr: true));
       case UpiLaunchResult.unsupportedPlatform:
-        _openPaymentSheet(currentData, showQr: true);
+        unawaited(_openPaymentSheet(currentData, showQr: true));
     }
   }
 
@@ -318,7 +320,7 @@ class _DuesTab extends StatelessWidget {
           child: UPISection(enabled: snapshot.hasDues, onPay: onPayWith),
         ),
         const SizedBox(height: 16),
-        MotionEntrance(index: 4, child: const AutopayCard()),
+        const MotionEntrance(index: 4, child: AutopayCard()),
         const SizedBox(height: 16),
         MotionEntrance(
           index: 5,

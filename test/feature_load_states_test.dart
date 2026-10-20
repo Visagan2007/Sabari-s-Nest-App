@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hostel_admin/features/mess_menu_card.dart';
+import 'package:hostel_admin/features/mess_management_screen.dart';
 import 'package:hostel_admin/features/student_outpass_screen.dart';
 import 'package:hostel_admin/shared/app_state_widgets.dart';
 import 'package:hostel_admin/shared/bouncing_button.dart';
@@ -100,6 +101,102 @@ void main() {
     'status': 'open',
     'created_at': '2026-10-11T10:00:00Z',
   };
+
+  testWidgets(
+    'legacy lowercase open tickets cancel with their original status',
+    (tester) async {
+      var closed = false;
+      var writes = 0;
+      final transport = await initialize(tester, (request) async {
+        if (request.method == 'PATCH') {
+          writes++;
+          expect(request.url.queryParameters['id'], 'eq.ticket-1');
+          expect(request.url.queryParameters['student_id'], 'eq.$userId');
+          expect(request.url.queryParameters['status'], 'eq.open');
+          closed = true;
+          return response(request, {'id': 'ticket-1'});
+        }
+        if (request.method == 'POST') return response(request, <Object>[]);
+        if (request.url.path.endsWith('/profiles')) {
+          return response(request, {'room_no': '101', 'name': 'Resident'});
+        }
+        if (request.url.path.endsWith('/categories')) {
+          return response(request, <Object>[]);
+        }
+        return response(request, closed ? <Object>[] : [ticket()]);
+      });
+      try {
+        await tester.pumpWidget(
+          const MaterialApp(home: StudentTicketsScreen()),
+        );
+        await waitUntil(
+          tester,
+          () => find.text('Broken fan').evaluate().isNotEmpty,
+        );
+        await tester.ensureVisible(find.text('Cancel'));
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Yes, Cancel'));
+        await waitUntil(
+          tester,
+          () => find.text('Ticket cancelled.').evaluate().isNotEmpty,
+        );
+        expect(writes, 1);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await close(tester, transport);
+      }
+    },
+  );
+
+  testWidgets('failed cached meal attendance waits before another refresh', (
+    tester,
+  ) async {
+    var failReads = false;
+    var failedReads = 0;
+    final extraReadGate = Completer<void>();
+    final transport = await initialize(tester, (request) async {
+      if (request.url.path.endsWith('/profiles')) {
+        if (failReads) {
+          failedReads++;
+          if (failedReads > 1) await extraReadGate.future;
+          return response(request, {
+            'code': '22000',
+            'message': 'private backend detail',
+          }, status: 400);
+        }
+        return response(request, [
+          {'id': userId, 'name': '', 'role': 'student', 'avatar_url': null},
+        ]);
+      }
+      return response(request, [
+        {'resident_id': userId, 'meal_type': 'dinner'},
+      ]);
+    });
+    try {
+      await tester.pumpWidget(const MaterialApp(home: MessManagementScreen()));
+      await waitUntil(
+        tester,
+        () => find.text('Unknown Resident').evaluate().isNotEmpty,
+      );
+      failReads = true;
+      final view = tester.widget<LoadStateView>(find.byType(LoadStateView));
+      await tester.runAsync(view.onRetry);
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 30)),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(failedReads, 1);
+      expect(view.state.hasLoaded, isTrue);
+      expect(view.state.error, isNotNull);
+      expect(find.text('Unknown Resident'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      extraReadGate.complete();
+      await close(tester, transport);
+    }
+  });
 
   testWidgets(
     'complaints retry initial failure and preserve a failed refresh',

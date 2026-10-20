@@ -6,8 +6,47 @@ import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hostel_admin/shared/bouncing_button.dart';
 import 'package:hostel_admin/shared/startup_gate.dart';
+import 'package:hostel_admin/shared/theme_mode_slider.dart';
 
 void main() {
+  testWidgets('theme options fit narrow layouts with large text', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    ThemeMode? selected;
+    await tester.pumpWidget(
+      MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: const TextScaler.linear(2)),
+          child: child!,
+        ),
+        home: Scaffold(
+          body: Padding(
+            padding: const EdgeInsets.all(24),
+            child: ThemeModeSlider(
+              currentMode: ThemeMode.light,
+              onModeChanged: (mode) => selected = mode,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    for (final label in ['Light', 'Dark', 'System']) {
+      final option = find.widgetWithText(InkWell, label);
+      expect(option, findsOneWidget);
+      await tester.tap(option);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    }
+    expect(selected, ThemeMode.system);
+  });
+
   testWidgets('wrapped material button exposes one enabled labeled action', (
     tester,
   ) async {

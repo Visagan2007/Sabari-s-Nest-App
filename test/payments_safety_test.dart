@@ -1,21 +1,130 @@
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hostel_admin/student/payments/payments_models.dart';
 import 'package:hostel_admin/student/payments/payments_repository.dart';
 import 'package:hostel_admin/student/payments/upi_launcher.dart';
+import 'package:hostel_admin/student/payments/widgets/hero_statement_card.dart';
 import 'package:hostel_admin/shared/app_failure.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 void main() {
+  testWidgets('payment actions expose one semantics button per action', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    try {
+      final snapshot = PaymentsSnapshot.compute(
+        invoices: [
+          RentInvoice.fromJson(const {'amount_due': 100}),
+        ],
+        profile: ResidentProfile.empty,
+      );
+      var invoiceOpens = 0;
+      for (final enabled in [true, false]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: HeroStatementCard(
+                snapshot: snapshot,
+                now: DateTime.utc(2026, 10, 20),
+                onPay: () {},
+                onShare: () {},
+                onViewInvoice: enabled ? () => invoiceOpens++ : null,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.semantics.byFlag(SemanticsFlag.isButton).evaluate(),
+          hasLength(3),
+        );
+        final invoices = find.semantics.byLabel('View Invoice').evaluate();
+        expect(invoices, hasLength(1));
+        expect(
+          invoices.single
+              .getSemanticsData()
+              .flagsCollection
+              .isEnabled
+              .toBoolOrNull(),
+          enabled,
+        );
+        expect(
+          invoices.single.getSemanticsData().hasAction(SemanticsAction.tap),
+          enabled,
+        );
+        expect(
+          find.semantics.byLabel('Pay ${Money.format(100)} via UPI').evaluate(),
+          hasLength(1),
+        );
+        if (enabled) await tester.tap(find.text('View Invoice'));
+      }
+      expect(invoiceOpens, 1);
+    } finally {
+      semantics.dispose();
+    }
+  });
+
+  testWidgets('payment statement wraps long names and enlarged cleared text', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(360, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    for (final due in [100, 0]) {
+      final snapshot = PaymentsSnapshot.compute(
+        invoices: [
+          RentInvoice.fromJson({
+            'amount_due': due,
+            'month_year': 'October 2026',
+          }),
+        ],
+        profile: const ResidentProfile(
+          name: 'A Resident With A Very Long Registered Family Name',
+          roomNo: '101',
+          bedNo: 'A',
+        ),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: const TextScaler.linear(2)),
+            child: child!,
+          ),
+          home: Scaffold(
+            body: SingleChildScrollView(
+              padding: const EdgeInsets.all(16),
+              child: HeroStatementCard(
+                snapshot: snapshot,
+                now: DateTime.utc(2026, 10, 20),
+                onPay: () {},
+                onShare: () {},
+                onViewInvoice: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+    }
+  });
+
   group('payment input safety', () {
     test('receipt filenames cannot contain external path separators', () {
-      final invoice = RentInvoice.fromJson({'id': '../bad\\id\n'});
+      final invoice = RentInvoice.fromJson(const {'id': '../bad\\id\n'});
       expect(invoice.receiptNumber, 'INV-BADID');
-      expect(RentInvoice.fromJson({'id': '../'}).receiptNumber, 'INV-UNKNOWN');
+      expect(
+        RentInvoice.fromJson(const {'id': '../'}).receiptNumber,
+        'INV-UNKNOWN',
+      );
     });
     test(
       'malformed and nonfinite ledger amounts never become cleared balances',
@@ -39,7 +148,7 @@ void main() {
             throwsFormatException,
           );
         }
-        final invoice = RentInvoice.fromJson({
+        final invoice = RentInvoice.fromJson(const {
           'amount_due': '100.75',
           'amount_paid': '25.50',
         });
@@ -61,14 +170,14 @@ void main() {
         );
       }
       expect(
-        () => PaymentsSnapshot.fromSummaryJson({
+        () => PaymentsSnapshot.fromSummaryJson(const {
           'invoices': [],
           'total_due': 'NaN',
         }),
         throwsFormatException,
       );
       expect(
-        PaymentsSnapshot.fromSummaryJson({'invoices': []}).hasDues,
+        PaymentsSnapshot.fromSummaryJson(const {'invoices': []}).hasDues,
         isFalse,
       );
     });
@@ -76,7 +185,7 @@ void main() {
     test('an explicit overdue invoice without a date remains overdue', () {
       final snapshot = PaymentsSnapshot.compute(
         invoices: [
-          RentInvoice.fromJson({'amount_due': 100, 'status': 'overdue'}),
+          RentInvoice.fromJson(const {'amount_due': 100, 'status': 'overdue'}),
         ],
         profile: ResidentProfile.empty,
       );

@@ -65,6 +65,7 @@ void main() {
         'room_no',
         'bed_no',
         'avatar_url',
+        'is_approved',
       });
       expect(profile.userId, userId);
       expect(profile.role, 'student');

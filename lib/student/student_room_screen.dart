@@ -194,12 +194,14 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
         _roomNo = newRoomNo;
         _myBedNo = newBedNo;
         _allOccupants = occupantsRes
-            .map(
-              (row) => {
+            .map((row) {
+              final name = row['name']?.toString().trim() ?? '';
+              return {
                 ...row,
+                'name': name.isEmpty ? 'Roommate' : name,
                 'avatar_url': parseHttpsUri(row['avatar_url'])?.toString(),
-              },
-            )
+              };
+            })
             .toList(growable: false);
         _dbFloorNumber = roomAndBeds['floor_number'] as int?;
         _dbBeds = roomAndBeds['beds'] as List<Map<String, dynamic>>;
@@ -439,10 +441,14 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 // Top Row: Room Subtitle + Bed Badge
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  spacing: 8,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     Row(
+                      mainAxisSize: MainAxisSize.min,
                       children: [
                         Container(
                           padding: const EdgeInsets.all(8),
@@ -457,27 +463,29 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
                           ),
                         ),
                         const SizedBox(width: 10),
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'ROOM ASSIGNMENT',
-                              style: TextStyle(
-                                fontSize: 10,
-                                fontWeight: FontWeight.w700,
-                                letterSpacing: 1.1,
-                                color: Colors.white.withValues(alpha: 0.7),
+                        Flexible(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'ROOM ASSIGNMENT',
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: 1.1,
+                                  color: Colors.white.withValues(alpha: 0.7),
+                                ),
                               ),
-                            ),
-                            Text(
-                              _floorName,
-                              style: const TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
-                                color: Colors.white,
+                              Text(
+                                _floorName,
+                                style: const TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                  color: Colors.white,
+                                ),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
                       ],
                     ),
@@ -513,14 +521,16 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
                                   : Colors.white,
                             ),
                             const SizedBox(width: 5),
-                            Text(
-                              'Your Bed: #${_formatBedNo(_myBedNo)}',
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.bold,
-                                color: isDark
-                                    ? const Color(0xFF81C784)
-                                    : Colors.white,
+                            Flexible(
+                              child: Text(
+                                'Your Bed: #${_formatBedNo(_myBedNo)}',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.bold,
+                                  color: isDark
+                                      ? const Color(0xFF81C784)
+                                      : Colors.white,
+                                ),
                               ),
                             ),
                           ],
@@ -555,8 +565,10 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
                 Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    Wrap(
+                      alignment: WrapAlignment.spaceBetween,
+                      spacing: 8,
+                      runSpacing: 4,
                       children: [
                         Text(
                           'Occupancy: $occupiedCount of $totalCapacity Beds',
@@ -681,52 +693,59 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
         const SizedBox(height: 12),
 
         // Grid of Beds (Bed 1 first, followed by Bed 2, Bed 3, Bed 4...)
-        Builder(
-          builder: (context) {
-            // Sort beds in natural ascending order
-            final sortedDbBeds = List<Map<String, dynamic>>.from(_dbBeds)
-              ..sort((a, b) {
-                final aStr = _formatBedNo(a['bed_identifier']);
-                final bStr = _formatBedNo(b['bed_identifier']);
-                final aNum = int.tryParse(aStr) ?? 999;
-                final bNum = int.tryParse(bStr) ?? 999;
-                if (aNum != bNum) return aNum.compareTo(bNum);
-                return aStr.compareTo(bStr);
-              });
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final minCardWidth = math.max(
+              150.0,
+              MediaQuery.textScalerOf(context).scale(150),
+            );
+            final columnCount = constraints.maxWidth < minCardWidth * 2 + 10
+                ? 1
+                : 2;
+            // Beds were sorted when fetched. Resolve slots once, before the
+            // builder, which may revisit an index or request them out of order.
+            final slots = List.generate(totalCapacity, (index) {
+              var bedIdentifier = (index + 1).toString();
+              Map<String, dynamic>? occupant;
+              if (index < _dbBeds.length) {
+                final dbBed = _dbBeds[index];
+                bedIdentifier = _formatBedNo(
+                  dbBed['bed_identifier'] ?? bedIdentifier,
+                );
+                occupant = occupantById[dbBed['resident_id']?.toString()];
+              }
+              occupant ??= occupantByBed[bedIdentifier];
+              return (bedIdentifier: bedIdentifier, occupant: occupant);
+            });
+            final allocated = {
+              for (final slot in slots)
+                if (slot.occupant != null) slot.occupant,
+            };
+            final unassigned = unassignedBedOccupants
+                .where((occupant) => !allocated.contains(occupant))
+                .iterator;
+            for (var index = 0; index < slots.length; index++) {
+              if (slots[index].occupant == null && unassigned.moveNext()) {
+                slots[index] = (
+                  bedIdentifier: slots[index].bedIdentifier,
+                  occupant: unassigned.current,
+                );
+              }
+            }
 
             return GridView.builder(
               shrinkWrap: true,
               physics: const NeverScrollableScrollPhysics(),
               itemCount: totalCapacity,
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 2,
+              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: columnCount,
                 crossAxisSpacing: 10,
                 mainAxisSpacing: 10,
                 childAspectRatio: 1.45,
               ),
               itemBuilder: (context, index) {
-                String bedIdentifier = (index + 1).toString();
-                Map<String, dynamic>? occupant;
-
-                if (sortedDbBeds.isNotEmpty && index < sortedDbBeds.length) {
-                  final dbBed = sortedDbBeds[index];
-                  final raw =
-                      dbBed['bed_identifier']?.toString() ??
-                      (index + 1).toString();
-                  bedIdentifier = _formatBedNo(raw);
-                  final residentId = dbBed['resident_id']?.toString();
-                  if (residentId != null &&
-                      occupantById.containsKey(residentId)) {
-                    occupant = occupantById[residentId];
-                  }
-                } else {
-                  bedIdentifier = (index + 1).toString();
-                }
-
-                occupant ??= occupantByBed[bedIdentifier];
-                if (occupant == null && unassignedBedOccupants.isNotEmpty) {
-                  occupant = unassignedBedOccupants.removeAt(0);
-                }
+                final bedIdentifier = slots[index].bedIdentifier;
+                final occupant = slots[index].occupant;
 
                 final isMe =
                     occupant != null && occupant['id'] == currentUserId;
@@ -1482,9 +1501,9 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
                   color: ThemeColors.brand700,
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: Row(
+                child: const Row(
                   mainAxisSize: MainAxisSize.min,
-                  children: const [
+                  children: [
                     Icon(Icons.refresh_rounded, size: 16, color: Colors.white),
                     SizedBox(width: 8),
                     Text(
@@ -1518,27 +1537,29 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
       children: [
         Icon(icon, size: 16, color: ThemeColors.brand700),
         const SizedBox(width: 8),
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              title,
-              style: TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.bold,
-                letterSpacing: 0.8,
-                color: ThemeColors.brand700,
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                title,
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.bold,
+                  letterSpacing: 0.8,
+                  color: ThemeColors.brand700,
+                ),
               ),
-            ),
-            Text(
-              subtitle,
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w500,
-                color: ThemeColors.ink500,
+              Text(
+                subtitle,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                  color: ThemeColors.ink500,
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ],
     );

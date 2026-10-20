@@ -242,10 +242,7 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
   }
 
   Future<void> _runRoomAction(Future<void> Function() action) async {
-    if (!mounted ||
-        _isChoosingRoom ||
-        _isUpdatingRoom ||
-        !_loadState.hasLoaded) {
+    if (!mounted || _roomActionsDisabled) {
       return;
     }
     setState(() => _isChoosingRoom = true);
@@ -1245,7 +1242,7 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
                           ),
                           MotionPress(
                             child: IconButton(
-                              icon: Icon(
+                              icon: const Icon(
                                 Icons.chat,
                                 size: 18,
                                 color: Colors.green,
@@ -2030,24 +2027,26 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Room Matrix',
-              style: TextStyle(
-                fontSize: 24,
-                fontWeight: FontWeight.bold,
-                color: ThemeColors.ink900,
-                letterSpacing: -0.5,
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Room Matrix',
+                style: TextStyle(
+                  fontSize: 24,
+                  fontWeight: FontWeight.bold,
+                  color: ThemeColors.ink900,
+                  letterSpacing: -0.5,
+                ),
               ),
-            ),
-            const SizedBox(height: 2),
-            Text(
-              'Live occupancy & bed allocations',
-              style: TextStyle(fontSize: 13, color: ThemeColors.ink500),
-            ),
-          ],
+              const SizedBox(height: 2),
+              Text(
+                'Live occupancy & bed allocations',
+                style: TextStyle(fontSize: 13, color: ThemeColors.ink500),
+              ),
+            ],
+          ),
         ),
         BouncingButton(
           onTap: _fetchData,
@@ -2226,26 +2225,28 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
         children: [
           Icon(icon, size: 16, color: color),
           const SizedBox(width: 6),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              MotionSwitcher(
-                retainOutgoing: false,
-                child: Text(
-                  key: ValueKey(value),
-                  value,
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.bold,
-                    color: ThemeColors.ink900,
+          Flexible(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                MotionSwitcher(
+                  retainOutgoing: false,
+                  child: Text(
+                    key: ValueKey(value),
+                    value,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
+                      color: ThemeColors.ink900,
+                    ),
                   ),
                 ),
-              ),
-              Text(
-                label,
-                style: TextStyle(fontSize: 10, color: ThemeColors.ink500),
-              ),
-            ],
+                Text(
+                  label,
+                  style: TextStyle(fontSize: 10, color: ThemeColors.ink500),
+                ),
+              ],
+            ),
           ),
         ],
       ),
@@ -2349,87 +2350,190 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
           ),
         ),
         const SizedBox(height: 12),
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Row(
-            children: [
-              _buildFloorFilterChip('All Floors', null),
-              const SizedBox(width: 8),
-              _buildFloorFilterChip('1st Floor', 1),
-              const SizedBox(width: 8),
-              _buildFloorFilterChip('2nd Floor', 2),
-              const SizedBox(width: 12),
-              Container(
-                height: 20,
-                width: 1,
-                color: ThemeColors.surfaceContainer,
-              ),
-              const SizedBox(width: 12),
-              _buildOccupancyFilterChip('All Rooms', 'all'),
-              const SizedBox(width: 8),
-              _buildOccupancyFilterChip('Available Beds', 'available'),
-              const SizedBox(width: 8),
-              _buildOccupancyFilterChip('Full Rooms', 'full'),
-            ],
-          ),
-        ),
+        _buildFilterDropdowns(),
       ],
     );
   }
 
-  Widget _buildFloorFilterChip(String label, int? floorNum) {
-    final isSelected = _selectedFloorFilter == floorNum;
-    return BouncingButton(
-      onTap: () => setState(() => _selectedFloorFilter = floorNum),
-      child: AnimatedContainer(
-        duration: AppMotion.durationOf(context, AppMotion.micro),
-        curve: AppMotion.enter,
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-        decoration: BoxDecoration(
-          color: isSelected ? ThemeColors.brand700 : ThemeColors.surface0,
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(
-            color: isSelected
-                ? ThemeColors.brand700
-                : ThemeColors.surfaceContainer,
-          ),
+  Widget _buildFilterDropdowns() {
+    return Row(
+      children: [
+        Expanded(child: _buildFloorDropdown()),
+        const SizedBox(width: 10),
+        Expanded(child: _buildOccupancyDropdown()),
+      ],
+    );
+  }
+
+  Widget _buildFloorDropdown() {
+    final isFiltered = _selectedFloorFilter != null;
+    return Container(
+      height: 44,
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      decoration: BoxDecoration(
+        color: ThemeColors.surface0,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: isFiltered
+              ? ThemeColors.brand700
+              : ThemeColors.surfaceContainer,
+          width: isFiltered ? 1.5 : 1.0,
         ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 12,
-            fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
-            color: isSelected ? Colors.white : ThemeColors.ink700,
+      ),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<int?>(
+          value: _selectedFloorFilter,
+          isExpanded: true,
+          dropdownColor: ThemeColors.surface0,
+          borderRadius: BorderRadius.circular(12),
+          icon: Icon(
+            Icons.keyboard_arrow_down_rounded,
+            color: ThemeColors.ink500,
+            size: 20,
           ),
+          style: TextStyle(
+            color: ThemeColors.ink900,
+            fontSize: 13,
+            fontWeight: isFiltered ? FontWeight.bold : FontWeight.w600,
+          ),
+          items: [
+            DropdownMenuItem<int?>(
+              value: null,
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.layers_rounded,
+                    size: 16,
+                    color: ThemeColors.brand700,
+                  ),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Text('All Floors', overflow: TextOverflow.ellipsis),
+                  ),
+                ],
+              ),
+            ),
+            ..._floorsTemplate.map((floor) {
+              final floorNum = floor['floor_number'] as int;
+              final floorName =
+                  floor['floor_name']?.toString() ?? 'Floor $floorNum';
+              return DropdownMenuItem<int?>(
+                value: floorNum,
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.stairs_rounded,
+                      size: 16,
+                      color: ThemeColors.brand700,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(floorName, overflow: TextOverflow.ellipsis),
+                    ),
+                  ],
+                ),
+              );
+            }),
+          ],
+          onChanged: (val) => setState(() => _selectedFloorFilter = val),
         ),
       ),
     );
   }
 
-  Widget _buildOccupancyFilterChip(String label, String key) {
-    final isSelected = _occupancyFilter == key;
-    return BouncingButton(
-      onTap: () => setState(() => _occupancyFilter = key),
-      child: AnimatedContainer(
-        duration: AppMotion.durationOf(context, AppMotion.micro),
-        curve: AppMotion.enter,
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        decoration: BoxDecoration(
-          color: isSelected ? ThemeColors.mint100 : ThemeColors.surface0,
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(
-            color: isSelected
-                ? ThemeColors.brand700
-                : ThemeColors.surfaceContainer,
-          ),
+  Widget _buildOccupancyDropdown() {
+    final isFiltered = _occupancyFilter != 'all';
+    return Container(
+      height: 44,
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      decoration: BoxDecoration(
+        color: ThemeColors.surface0,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: isFiltered
+              ? ThemeColors.brand700
+              : ThemeColors.surfaceContainer,
+          width: isFiltered ? 1.5 : 1.0,
         ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 12,
-            fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
-            color: isSelected ? ThemeColors.brand700 : ThemeColors.ink700,
+      ),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<String>(
+          value: _occupancyFilter,
+          isExpanded: true,
+          dropdownColor: ThemeColors.surface0,
+          borderRadius: BorderRadius.circular(12),
+          icon: Icon(
+            Icons.keyboard_arrow_down_rounded,
+            color: ThemeColors.ink500,
+            size: 20,
           ),
+          style: TextStyle(
+            color: ThemeColors.ink900,
+            fontSize: 13,
+            fontWeight: isFiltered ? FontWeight.bold : FontWeight.w600,
+          ),
+          items: [
+            DropdownMenuItem(
+              value: 'all',
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.meeting_room_rounded,
+                    size: 16,
+                    color: ThemeColors.brand700,
+                  ),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Text('All Rooms', overflow: TextOverflow.ellipsis),
+                  ),
+                ],
+              ),
+            ),
+            DropdownMenuItem(
+              value: 'available',
+              child: Row(
+                children: [
+                  Container(
+                    width: 8,
+                    height: 8,
+                    decoration: BoxDecoration(
+                      color: ThemeColors.brand700,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Text(
+                      'Available Beds',
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            DropdownMenuItem(
+              value: 'full',
+              child: Row(
+                children: [
+                  Container(
+                    width: 8,
+                    height: 8,
+                    decoration: BoxDecoration(
+                      color: ThemeColors.ink500,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Text('Full Rooms', overflow: TextOverflow.ellipsis),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          onChanged: (val) {
+            if (val != null) setState(() => _occupancyFilter = val);
+          },
         ),
       ),
     );
@@ -2585,47 +2689,61 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
           child: Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(6),
-                    decoration: BoxDecoration(
-                      color: ThemeColors.mint100,
-                      borderRadius: BorderRadius.circular(8),
+              Expanded(
+                child: Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(6),
+                      decoration: BoxDecoration(
+                        color: ThemeColors.mint100,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Icon(
+                        Icons.stairs_rounded,
+                        color: ThemeColors.brand700,
+                        size: 18,
+                      ),
                     ),
-                    child: Icon(
-                      Icons.stairs_rounded,
-                      color: ThemeColors.brand700,
-                      size: 18,
+                    const SizedBox(width: 10),
+                    Flexible(
+                      child: Text(
+                        floorName,
+                        style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.bold,
+                          color: ThemeColors.ink900,
+                        ),
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 10),
-                  Text(
-                    floorName,
-                    style: TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.bold,
-                      color: ThemeColors.ink900,
-                    ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 4,
+              const SizedBox(width: 8),
+              ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: MediaQuery.sizeOf(context).width * 0.6,
                 ),
-                decoration: BoxDecoration(
-                  color: ThemeColors.surface0,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: ThemeColors.surfaceContainer),
-                ),
-                child: Text(
-                  '$floorOccupiedBeds / $floorTotalBeds Beds ($floorPercent%)',
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                    color: ThemeColors.ink700,
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: ThemeColors.surface0,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: ThemeColors.surfaceContainer),
+                    ),
+                    child: Text(
+                      '$floorOccupiedBeds / $floorTotalBeds Beds ($floorPercent%)',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: ThemeColors.ink700,
+                      ),
+                    ),
                   ),
                 ),
               ),
@@ -2688,52 +2806,60 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(8),
-                      decoration: BoxDecoration(
-                        color: isFull
-                            ? ThemeColors.surfaceContainer
-                            : ThemeColors.mint100,
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Icon(
-                        Icons.meeting_room_rounded,
-                        color: isFull
-                            ? ThemeColors.ink500
-                            : ThemeColors.brand700,
-                        size: 20,
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Room $roomNo',
-                          style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.bold,
-                            color: ThemeColors.ink900,
-                          ),
+                Expanded(
+                  child: Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: isFull
+                              ? ThemeColors.surfaceContainer
+                              : ThemeColors.mint100,
+                          borderRadius: BorderRadius.circular(10),
                         ),
-                        Text(
-                          '$roomType • $occupiedCount/$capacity Occupied',
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: ThemeColors.ink500,
-                          ),
+                        child: Icon(
+                          Icons.meeting_room_rounded,
+                          color: isFull
+                              ? ThemeColors.ink500
+                              : ThemeColors.brand700,
+                          size: 20,
                         ),
-                      ],
-                    ),
-                  ],
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Room $roomNo',
+                              style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.bold,
+                                color: ThemeColors.ink900,
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            Text(
+                              '$roomType \u2022 $occupiedCount/$capacity Occupied',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: ThemeColors.ink500,
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
+                const SizedBox(width: 8),
                 Row(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
                     Container(
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
+                        horizontal: 8,
                         vertical: 4,
                       ),
                       decoration: BoxDecoration(
@@ -2753,7 +2879,7 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
                         ),
                       ),
                     ),
-                    const SizedBox(width: 4),
+                    const SizedBox(width: 2),
                     MotionPress(
                       child: IconButton(
                         icon: Icon(
@@ -2793,7 +2919,12 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
             padding: const EdgeInsets.all(14),
             child: LayoutBuilder(
               builder: (context, constraints) {
-                final columns = constraints.maxWidth > 550 ? 3 : 2;
+                final standardColumns = constraints.maxWidth > 550 ? 3 : 2;
+                final textScale =
+                    MediaQuery.textScalerOf(context).scale(12) / 12;
+                final columns = (constraints.maxWidth / (140 * textScale))
+                    .floor()
+                    .clamp(1, standardColumns);
                 final itemWidth =
                     (constraints.maxWidth - (columns - 1) * 10) / columns;
                 return Wrap(
@@ -2804,7 +2935,11 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
                     final occupant = _getOccupant(roomNo, bedNo);
                     return SizedBox(
                       width: itemWidth,
-                      height: 96,
+                      height:
+                          96 +
+                          (MediaQuery.textScalerOf(context).scale(12) - 12)
+                                  .clamp(0, double.infinity) *
+                              4,
                       child: _buildBedTile(roomNo, bedNo, occupant),
                     );
                   }),

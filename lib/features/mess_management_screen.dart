@@ -13,6 +13,7 @@ import '../shared/time_service.dart';
 import '../shared/app_failure.dart';
 import '../shared/app_state_widgets.dart';
 import '../shared/load_state.dart';
+import '../shared/external_uri.dart';
 
 class MessManagementScreen extends StatefulWidget {
   const MessManagementScreen({super.key});
@@ -21,7 +22,8 @@ class MessManagementScreen extends StatefulWidget {
   State<MessManagementScreen> createState() => _MessManagementScreenState();
 }
 
-class _MessManagementScreenState extends State<MessManagementScreen> {
+class _MessManagementScreenState extends State<MessManagementScreen>
+    with WidgetsBindingObserver {
   final _supabase = Supabase.instance.client;
   final _loadState = LoadStateController();
   DateTime _selectedDate = TimeService.now();
@@ -34,13 +36,22 @@ class _MessManagementScreenState extends State<MessManagementScreen> {
   List<Map<String, dynamic>> _optInUsers = [];
   RealtimeChannel? _realtimeChannel;
   Timer? _refreshDebounce;
+  Timer? _autoRefreshTimer;
   int _fetchVersion = 0;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _loadState.addListener(_onLoadChanged);
     _fetchData();
+
+    // Auto-reload periodically so data is continuously up-to-date without manual interaction
+    _autoRefreshTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (mounted && !_loadState.isLoading) {
+        _fetchData();
+      }
+    });
 
     // Listen to real-time changes instead of polling
     _realtimeChannel = _supabase
@@ -72,7 +83,16 @@ class _MessManagementScreenState extends State<MessManagementScreen> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      _fetchData();
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _autoRefreshTimer?.cancel();
     _refreshDebounce?.cancel();
     _loadState.dispose();
     // Bug 2 Fix: Use removeChannel instead of unsubscribe to fully
@@ -142,10 +162,12 @@ class _MessManagementScreenState extends State<MessManagementScreen> {
         final meals = entry.value;
         meals.sort((a, b) => (mealOrder[a] ?? 4).compareTo(mealOrder[b] ?? 4));
         final profile = residentsById[entry.key];
+        final name = profile?['name']?.toString().trim() ?? '';
 
         optInList.add({
-          'name': profile?['name']?.toString() ?? 'Unknown Resident',
-          'avatar_url': profile?['avatar_url']?.toString(),
+          'id': entry.key,
+          'name': name.isEmpty ? 'Unknown Resident' : name,
+          'avatar_url': parseHttpsUri(profile?['avatar_url'])?.toString(),
           'meals': meals,
         });
       }
@@ -168,7 +190,14 @@ class _MessManagementScreenState extends State<MessManagementScreen> {
   }
 
   void _onLoadChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    if (_loadState.isStale &&
+        !_loadState.isLoading &&
+        _loadState.error == null) {
+      _fetchData();
+      return;
+    }
+    setState(() {});
   }
 
   Future<void> _selectDate(BuildContext context) async {
@@ -208,7 +237,7 @@ class _MessManagementScreenState extends State<MessManagementScreen> {
         _dinnerOptIns = 0;
         _optInUsers = [];
       });
-      _fetchData();
+      await _fetchData();
     }
   }
 
@@ -231,7 +260,7 @@ class _MessManagementScreenState extends State<MessManagementScreen> {
       child: Row(
         children: [
           Container(
-            padding: EdgeInsets.all(12),
+            padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
               color: ThemeColors.mint100,
               borderRadius: BorderRadius.circular(12),
@@ -251,7 +280,7 @@ class _MessManagementScreenState extends State<MessManagementScreen> {
                     color: ThemeColors.ink900,
                   ),
                 ),
-                SizedBox(height: 4),
+                const SizedBox(height: 4),
                 Text(
                   '$optIns Opt-ins',
                   style: TextStyle(
@@ -263,26 +292,28 @@ class _MessManagementScreenState extends State<MessManagementScreen> {
               ],
             ),
           ),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Text(
-                '$optIns',
-                style: TextStyle(
-                  fontSize: 28,
-                  fontWeight: FontWeight.bold,
-                  color: ThemeColors.brand700,
+          Flexible(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Text(
+                  '$optIns',
+                  style: TextStyle(
+                    fontSize: 28,
+                    fontWeight: FontWeight.bold,
+                    color: ThemeColors.brand700,
+                  ),
                 ),
-              ),
-              Text(
-                'to prepare',
-                style: TextStyle(
-                  fontSize: 11,
-                  color: ThemeColors.ink500,
-                  fontWeight: FontWeight.w600,
+                Text(
+                  'to prepare',
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: ThemeColors.ink500,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ],
       ),
@@ -294,7 +325,7 @@ class _MessManagementScreenState extends State<MessManagementScreen> {
     return Scaffold(
       backgroundColor: ThemeColors.surface,
       appBar: AppBar(
-        title: Text(
+        title: const Text(
           'Mess Management',
           style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
         ),
@@ -305,6 +336,7 @@ class _MessManagementScreenState extends State<MessManagementScreen> {
       ),
       body: LoadStateView(
         state: _loadState,
+        showCachedBanner: false,
         onRetry: _fetchData,
         loadingLabel: 'Loading meal attendance',
         errorFallback: 'Could not load meal attendance.',
@@ -336,24 +368,29 @@ class _MessManagementScreenState extends State<MessManagementScreen> {
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          Row(
-                            children: [
-                              Icon(
-                                Icons.calendar_month,
-                                color: ThemeColors.brand700,
-                                size: 20,
-                              ),
-                              const SizedBox(width: 8),
-                              Text(
-                                DateFormat('EEEE, MMM d, yyyy')
-                                    .format(_selectedDate),
-                                style: TextStyle(
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.bold,
-                                  color: ThemeColors.ink900,
+                          Expanded(
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.calendar_month,
+                                  color: ThemeColors.brand700,
+                                  size: 20,
                                 ),
-                              ),
-                            ],
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    DateFormat('EEEE, MMM d, yyyy')
+                                        .format(_selectedDate),
+                                    style: TextStyle(
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.bold,
+                                      color: ThemeColors.ink900,
+                                    ),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
                           Icon(
                             Icons.arrow_drop_down,
@@ -368,29 +405,34 @@ class _MessManagementScreenState extends State<MessManagementScreen> {
 
                 // Stats Summary
                 Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text(
-                      'Meal Preparation Count',
-                      style: TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold,
-                        color: ThemeColors.ink900,
+                    Expanded(
+                      child: Text(
+                        'Meal Preparation Count',
+                        style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.bold,
+                          color: ThemeColors.ink900,
+                        ),
                       ),
                     ),
+                    const SizedBox(width: 8),
                     Container(
-                      padding: EdgeInsets.symmetric(
+                      padding: const EdgeInsets.symmetric(
                         horizontal: 10,
                         vertical: 4,
                       ),
                       decoration: BoxDecoration(
-                        color: ThemeColors.brand700,
+                        color: ThemeColors.brand700.withValues(alpha: 0.12),
                         borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: ThemeColors.brand700.withValues(alpha: 0.25),
+                        ),
                       ),
                       child: Text(
-                        'Total Residents: $_totalResidents',
-                        style: const TextStyle(
-                          color: Colors.white,
+                        '$_totalResidents ${_totalResidents == 1 ? 'Resident' : 'Residents'}',
+                        style: TextStyle(
+                          color: ThemeColors.brand700,
                           fontSize: 12,
                           fontWeight: FontWeight.bold,
                         ),
@@ -499,8 +541,15 @@ class _MessManagementScreenState extends State<MessManagementScreen> {
                               CircleAvatar(
                                 backgroundColor: ThemeColors.surface50,
                                 backgroundImage: user['avatar_url'] != null
-                                    ? NetworkImage(user['avatar_url'])
+                                    ? ResizeImage(
+                                        NetworkImage(user['avatar_url']),
+                                        width: 128,
+                                      )
                                     : null,
+                                onBackgroundImageError:
+                                    user['avatar_url'] == null
+                                    ? null
+                                    : (_, _) {},
                                 child: user['avatar_url'] == null
                                     ? Text(
                                         user['name']
@@ -522,34 +571,39 @@ class _MessManagementScreenState extends State<MessManagementScreen> {
                                     fontWeight: FontWeight.bold,
                                     color: ThemeColors.ink900,
                                   ),
+                                  overflow: TextOverflow.ellipsis,
+                                  maxLines: 1,
                                 ),
                               ),
-                              Wrap(
-                                spacing: 8,
-                                children: (user['meals'] as List<String>).map((
-                                  meal,
-                                ) {
-                                  return Container(
-                                    padding: EdgeInsets.symmetric(
-                                      horizontal: 10,
-                                      vertical: 4,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: ThemeColors.brand700.withValues(
-                                        alpha: 0.1,
-                                      ),
-                                      borderRadius: BorderRadius.circular(12),
-                                    ),
-                                    child: Text(
-                                      meal,
-                                      style: TextStyle(
-                                        color: ThemeColors.brand700,
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.bold,
-                                      ),
-                                    ),
-                                  );
-                                }).toList(),
+                              Flexible(
+                                child: Wrap(
+                                  spacing: 8,
+                                  children: (user['meals'] as List<String>).map(
+                                    (meal) {
+                                      return Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 10,
+                                          vertical: 4,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: ThemeColors.brand700
+                                              .withValues(alpha: 0.1),
+                                          borderRadius: BorderRadius.circular(
+                                            12,
+                                          ),
+                                        ),
+                                        child: Text(
+                                          meal,
+                                          style: TextStyle(
+                                            color: ThemeColors.brand700,
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.bold,
+                                          ),
+                                        ),
+                                      );
+                                    },
+                                  ).toList(),
+                                ),
                               ),
                             ],
                           ),

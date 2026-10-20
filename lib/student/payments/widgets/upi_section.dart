@@ -125,52 +125,55 @@ class _UpiPill extends StatelessWidget {
     // Decode the logo at its on-screen size instead of full resolution.
     final cacheWidth = (28 * MediaQuery.devicePixelRatioOf(context)).round();
 
-    return Semantics(
-      button: true,
-      enabled: onTap != null,
-      label: 'Pay with ${app.label}',
-      child: BouncingButton(
-        onTap: onTap,
-        child: Column(
-          children: [
-            Container(
-              width: 48,
-              height: 48,
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: p.isDark ? const Color(0xFF19251D) : p.surface0,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: p.border),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(
-                      alpha: p.isDark ? 0.3 : 0.04,
+    return Expanded(
+      child: Semantics(
+        button: true,
+        enabled: onTap != null,
+        label: 'Pay with ${app.label}',
+        child: BouncingButton(
+          onTap: onTap,
+          child: Column(
+            children: [
+              Container(
+                width: 48,
+                height: 48,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: p.isDark ? const Color(0xFF19251D) : p.surface0,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: p.border),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(
+                        alpha: p.isDark ? 0.3 : 0.04,
+                      ),
+                      blurRadius: 6,
+                      offset: const Offset(0, 2),
                     ),
-                    blurRadius: 6,
-                    offset: const Offset(0, 2),
-                  ),
-                ],
+                  ],
+                ),
+                child: asset == null
+                    ? fallback
+                    : Image.asset(
+                        asset!,
+                        frameBuilder: MotionImage.frameBuilder,
+                        fit: BoxFit.contain,
+                        cacheWidth: cacheWidth,
+                        errorBuilder: (_, _, _) => fallback,
+                      ),
               ),
-              child: asset == null
-                  ? fallback
-                  : Image.asset(
-                      asset!,
-                      frameBuilder: MotionImage.frameBuilder,
-                      fit: BoxFit.contain,
-                      cacheWidth: cacheWidth,
-                      errorBuilder: (_, _, _) => fallback,
-                    ),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              app.shortLabel,
-              style: TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.w600,
-                color: p.ink700,
+              const SizedBox(height: 6),
+              Text(
+                app.shortLabel,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: p.ink700,
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );

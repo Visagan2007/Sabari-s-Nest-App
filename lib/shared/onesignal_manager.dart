@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:onesignal_flutter/onesignal_flutter.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -58,7 +60,7 @@ class OneSignalManager {
     }
 
     // Automatically ask for permission so the user becomes part of the Audience
-    requestPermission();
+    unawaited(requestPermission());
   }
 
   void login(String userId) {

@@ -23,7 +23,7 @@ abstract final class AppMotion {
   );
 
   static bool reducedOf(BuildContext context) =>
-      MediaQuery.maybeOf(context)?.disableAnimations ??
+      MediaQuery.maybeDisableAnimationsOf(context) ??
       WidgetsBinding
           .instance
           .platformDispatcher
@@ -178,7 +178,7 @@ class MotionSwitcher extends StatelessWidget {
       ),
       child: child,
     );
-    return animateSize
+    return animateSize && !AppMotion.reducedOf(context)
         ? AnimatedSize(
             duration: AppMotion.durationOf(context, AppMotion.standard),
             curve: AppMotion.move,
@@ -187,6 +187,36 @@ class MotionSwitcher extends StatelessWidget {
           )
         : switcher;
   }
+}
+
+/// Zero-duration AnimatedSize can dirty its own layout when constraints change.
+/// Reduced motion uses the child's immediate size; normal size motion is kept.
+class MotionSize extends StatelessWidget {
+  const MotionSize({
+    super.key,
+    required this.child,
+    required this.duration,
+    this.reverseDuration,
+    this.curve = Curves.linear,
+    this.alignment = Alignment.center,
+  });
+
+  final Widget child;
+  final Duration duration;
+  final Duration? reverseDuration;
+  final Curve curve;
+  final AlignmentGeometry alignment;
+
+  @override
+  Widget build(BuildContext context) => AppMotion.reducedOf(context)
+      ? child
+      : AnimatedSize(
+          duration: duration,
+          reverseDuration: reverseDuration,
+          curve: curve,
+          alignment: alignment,
+          child: child,
+        );
 }
 
 /// Reparented outgoing controls may already hold focus before exclusion is
@@ -521,7 +551,7 @@ class _MotionPressState extends State<MotionPress>
   @override
   void didUpdateWidget(MotionPress oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!widget.enabled) {
+    if (!_enabled) {
       _pointers.clear();
       _pressure.value = 0;
     }

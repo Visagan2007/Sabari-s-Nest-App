@@ -5,10 +5,11 @@ import 'core/motion.dart';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-import 'student/student_dashboard.dart';
+import 'student/student_dashboard.dart' deferred as student_dashboard;
 import 'auth/login_screen.dart';
+import 'auth/pending_approval_screen.dart';
 import 'shared/time_service.dart';
-import 'admin/admin_dashboard.dart';
+import 'admin/admin_dashboard.dart' deferred as admin_dashboard;
 import 'shared/onesignal_manager.dart';
 import 'shared/account_role.dart';
 import 'shared/theme_preferences.dart';
@@ -332,6 +333,17 @@ class _AuthGateState extends State<AuthGate> {
         userId,
         timeout: const Duration(seconds: 10),
       );
+      // Keep dashboard code off the sign-in path. The existing account loading
+      // and retry states also cover a failed or slow feature download.
+      if (isStaffRole(profile.role)) {
+        await admin_dashboard.loadLibrary().timeout(
+          const Duration(seconds: 15),
+        );
+      } else if (profile.isApproved) {
+        await student_dashboard.loadLibrary().timeout(
+          const Duration(seconds: 15),
+        );
+      }
       if (mounted && _profileUserId == userId) _profileState.succeed();
       return profile;
     } catch (error) {
@@ -413,7 +425,7 @@ class _AuthGateState extends State<AuthGate> {
                   body: AnimatedBuilder(
                     animation: _profileState,
                     builder: (context, _) => AppLoadingState(
-                      label: 'Opening your account…',
+                      label: 'Opening your account...',
                       slow: _profileState.isSlow,
                     ),
                   ),
@@ -436,7 +448,9 @@ class _AuthGateState extends State<AuthGate> {
                       ),
                       TextButton(
                         onPressed: _signingOut ? null : _signOut,
-                        child: Text(_signingOut ? 'Signing out…' : 'Sign out'),
+                        child: Text(
+                          _signingOut ? 'Signing out...' : 'Sign out',
+                        ),
                       ),
                     ],
                   ),
@@ -444,12 +458,22 @@ class _AuthGateState extends State<AuthGate> {
               }
 
               final profile = profileSnapshot.data!;
-              return isStaffRole(profile.role)
-                  ? AdminDashboardScreen(key: ValueKey(userId))
-                  : StudentDashboardScreen(
-                      key: ValueKey(userId),
-                      initialProfile: profile,
-                    );
+              if (isStaffRole(profile.role)) {
+                return admin_dashboard.AdminDashboardScreen(
+                  key: ValueKey(userId),
+                );
+              }
+              if (!profile.isApproved) {
+                return PendingApprovalScreen(
+                  profile: profile,
+                  onSignOut: _signOut,
+                  onRefresh: _retryProfile,
+                );
+              }
+              return student_dashboard.StudentDashboardScreen(
+                key: ValueKey(userId),
+                initialProfile: profile,
+              );
             },
           );
         } else {

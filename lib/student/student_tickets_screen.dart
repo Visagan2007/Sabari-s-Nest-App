@@ -653,7 +653,7 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
     }
 
     setState(() => _isSubmitting = true);
-    HapticFeedback.mediumImpact();
+    unawaited(HapticFeedback.mediumImpact());
 
     try {
       final ticketData = <String, dynamic>{
@@ -696,7 +696,7 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
       }
 
       if (mounted) {
-        HapticFeedback.heavyImpact();
+        unawaited(HapticFeedback.heavyImpact());
         ScaffoldMessenger.of(context)
             .showSnackBar(const SnackBar(content: Text('Ticket submitted.')));
 
@@ -735,7 +735,11 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
     }
   }
 
-  Future<void> _cancelTicket(String ticketId, String title) async {
+  Future<void> _cancelTicket(
+    String ticketId,
+    String title,
+    String status,
+  ) async {
     final user = _supabase.auth.currentUser;
     if (!mounted) return;
     if (user == null) {
@@ -812,7 +816,7 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
               .update({'status': 'Closed'})
               .eq('id', ticketId)
               .eq('student_id', user.id)
-              .eq('status', 'Open')
+              .eq('status', status)
               .select('id')
               .single()
               .timeout(const Duration(seconds: 15));
@@ -827,9 +831,9 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
                 })
                 .timeout(const Duration(seconds: 15));
           } catch (_) {}
-          _fetchTickets();
+          unawaited(_fetchTickets());
           if (mounted) {
-            HapticFeedback.lightImpact();
+            unawaited(HapticFeedback.lightImpact());
             ScaffoldMessenger.of(
               context,
             ).showSnackBar(const SnackBar(content: Text('Ticket cancelled.')));
@@ -1506,30 +1510,32 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
             child: Icon(icon, size: 14, color: color),
           ),
           const SizedBox(width: 8),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                value,
-                style: TextStyle(
-                  fontFamily: 'Inter',
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold,
-                  color: ThemeColors.ink900,
-                  height: 1.1,
+          Flexible(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  value,
+                  style: TextStyle(
+                    fontFamily: 'Inter',
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold,
+                    color: ThemeColors.ink900,
+                    height: 1.1,
+                  ),
                 ),
-              ),
-              Text(
-                label,
-                style: TextStyle(
-                  fontFamily: 'Inter',
-                  fontSize: 10.5,
-                  fontWeight: FontWeight.w500,
-                  color: ThemeColors.ink500,
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontFamily: 'Inter',
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w500,
+                    color: ThemeColors.ink500,
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ],
       ),
@@ -1755,9 +1761,9 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
                     ),
                   ],
                 ),
-                child: Row(
+                child: const Row(
                   mainAxisSize: MainAxisSize.min,
-                  children: const [
+                  children: [
                     Icon(
                       Icons.add_circle_outline_rounded,
                       size: 18,
@@ -1871,7 +1877,9 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
                         children: [
                           Text(
                             displayId,
@@ -1883,7 +1891,6 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
                               color: ThemeColors.ink700,
                             ),
                           ),
-                          const SizedBox(width: 6),
                           Text(
                             '• $catName',
                             style: TextStyle(
@@ -1903,11 +1910,13 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
                             color: ThemeColors.ink300,
                           ),
                           const SizedBox(width: 4),
-                          Text(
-                            timeAgo,
-                            style: TextStyle(
-                              fontSize: 11,
-                              color: ThemeColors.ink300,
+                          Flexible(
+                            child: Text(
+                              timeAgo,
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: ThemeColors.ink300,
+                              ),
                             ),
                           ),
                           const SizedBox(width: 8),
@@ -2012,8 +2021,10 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
             const SizedBox(height: 12),
 
             // Footer: Status Pill + Actions
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              spacing: 8,
+              runSpacing: 8,
               children: [
                 Container(
                   padding: const EdgeInsets.symmetric(
@@ -2049,8 +2060,10 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
                   ),
                 ),
 
-                Row(
-                  mainAxisSize: MainAxisSize.min,
+                Wrap(
+                  alignment: WrapAlignment.end,
+                  spacing: 8,
+                  runSpacing: 4,
                   children: [
                     if (s == 'open') ...[
                       BouncingButton(
@@ -2058,7 +2071,7 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
                             _cancellingTicketIds.contains(rawId) ||
                                 _uncertainTicketIds.contains(rawId)
                             ? null
-                            : () => _cancelTicket(rawId, title),
+                            : () => _cancelTicket(rawId, title, status),
                         child: Padding(
                           padding: const EdgeInsets.symmetric(
                             horizontal: 8,
@@ -2076,19 +2089,20 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
                           ),
                         ),
                       ),
-                      const SizedBox(width: 8),
                     ],
                     Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Text(
-                          'View Details',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            color: isDark
-                                ? const Color(0xFF81C784)
-                                : ThemeColors.brand700,
+                        Flexible(
+                          child: Text(
+                            'View Details',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: isDark
+                                  ? const Color(0xFF81C784)
+                                  : ThemeColors.brand700,
+                            ),
                           ),
                         ),
                         Icon(
@@ -2160,34 +2174,39 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
     bool isDone,
     Color activeColor,
   ) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Container(
-          width: 14,
-          height: 14,
-          decoration: BoxDecoration(
-            color: isDone ? activeColor : Colors.transparent,
-            shape: BoxShape.circle,
-            border: Border.all(
-              color: isDone ? activeColor : ThemeColors.ink300,
-              width: 1.5,
+    return Flexible(
+      flex: 3,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 14,
+            height: 14,
+            decoration: BoxDecoration(
+              color: isDone ? activeColor : Colors.transparent,
+              shape: BoxShape.circle,
+              border: Border.all(
+                color: isDone ? activeColor : ThemeColors.ink300,
+                width: 1.5,
+              ),
+            ),
+            child: isDone
+                ? const Icon(Icons.check, size: 9, color: Colors.white)
+                : null,
+          ),
+          const SizedBox(width: 4),
+          Flexible(
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: 10,
+                fontWeight: isDone ? FontWeight.bold : FontWeight.normal,
+                color: isDone ? ThemeColors.ink900 : ThemeColors.ink300,
+              ),
             ),
           ),
-          child: isDone
-              ? const Icon(Icons.check, size: 9, color: Colors.white)
-              : null,
-        ),
-        const SizedBox(width: 4),
-        Text(
-          label,
-          style: TextStyle(
-            fontSize: 10,
-            fontWeight: isDone ? FontWeight.bold : FontWeight.normal,
-            color: isDone ? ThemeColors.ink900 : ThemeColors.ink300,
-          ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -2227,12 +2246,14 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
             index: 1,
             child: Row(
               children: [
-                Text(
-                  'Quick Issue Presets',
-                  style: TextStyle(
-                    fontWeight: FontWeight.bold,
-                    fontSize: 13,
-                    color: ThemeColors.ink900,
+                Flexible(
+                  child: Text(
+                    'Quick Issue Presets',
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 13,
+                      color: ThemeColors.ink900,
+                    ),
                   ),
                 ),
                 const SizedBox(width: 6),
@@ -2475,12 +2496,13 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
             index: 7,
             child: SizedBox(
               width: double.infinity,
-              height: 52,
               child: BouncingButton(
                 onTap: _isSubmitting || _submissionUncertain
                     ? null
                     : _submitTicket,
                 child: Container(
+                  constraints: const BoxConstraints(minHeight: 52),
+                  padding: const EdgeInsets.symmetric(vertical: 12),
                   decoration: BoxDecoration(
                     gradient: LinearGradient(
                       colors: isDark
@@ -2509,21 +2531,24 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
                                 ),
                               ),
                             )
-                          : Row(
+                          : const Row(
                               mainAxisAlignment: MainAxisAlignment.center,
-                              children: const [
+                              children: [
                                 Icon(
                                   Icons.send_rounded,
                                   color: Colors.white,
                                   size: 18,
                                 ),
                                 SizedBox(width: 8),
-                                Text(
-                                  'Submit Complaint Ticket',
-                                  style: TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.bold,
+                                Flexible(
+                                  child: Text(
+                                    'Submit Complaint Ticket',
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.bold,
+                                    ),
                                   ),
                                 ),
                               ],
@@ -2582,12 +2607,14 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
                   color: isSelected ? color : ThemeColors.ink500,
                 ),
                 const SizedBox(width: 5),
-                Text(
-                  catName,
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: isSelected ? color : ThemeColors.ink700,
+                Flexible(
+                  child: Text(
+                    catName,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: isSelected ? color : ThemeColors.ink700,
+                    ),
                   ),
                 ),
               ],
@@ -2660,16 +2687,18 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
                           : ThemeColors.ink500,
                     ),
                     const SizedBox(width: 5),
-                    Text(
-                      loc,
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: isSelected
-                            ? (ThemeColors.isDark
-                                  ? const Color(0xFF81C784)
-                                  : ThemeColors.brand700)
-                            : ThemeColors.ink700,
+                    Flexible(
+                      child: Text(
+                        loc,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: isSelected
+                              ? (ThemeColors.isDark
+                                    ? const Color(0xFF81C784)
+                                    : ThemeColors.brand700)
+                              : ThemeColors.ink700,
+                        ),
                       ),
                     ),
                   ],

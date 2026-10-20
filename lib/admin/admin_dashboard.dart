@@ -23,6 +23,7 @@ import '../features/student_outpass_screen.dart';
 import '../student/student_profile_screen.dart';
 import 'admin_tickets_screen.dart';
 import 'manage_users_screen.dart';
+import 'admin_approvals_screen.dart';
 import 'rent_ledger_screen.dart' as rent;
 import 'room_matrix_screen.dart';
 
@@ -33,7 +34,8 @@ class AdminDashboardScreen extends StatefulWidget {
   State<AdminDashboardScreen> createState() => _AdminDashboardScreenState();
 }
 
-class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
+class _AdminDashboardScreenState extends State<AdminDashboardScreen>
+    with WidgetsBindingObserver {
   final _supabase = Supabase.instance.client;
   int _occupiedBeds = 0;
   final int _totalBeds = 44;
@@ -50,6 +52,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   late final _dinersRefresh = RefreshCoordinator(_fetchDiners);
   late final _collectionsRefresh = RefreshCoordinator(_fetchCollections);
   late final _outpassesRefresh = RefreshCoordinator(_fetchPendingOutpasses);
+  int _pendingApprovals = 0;
+  late final _approvalsRefresh = RefreshCoordinator(_fetchPendingApprovals);
 
   StreamSubscription<AdminAction>? _adminSub;
   RealtimeChannel? _messChannel;
@@ -111,6 +115,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
             if (mounted) {
               _occupancyRefresh.schedule();
               _dinersRefresh.schedule();
+              _approvalsRefresh.schedule();
             }
           },
         )
@@ -142,6 +147,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     _dinersRefresh.dispose();
     _collectionsRefresh.dispose();
     _outpassesRefresh.dispose();
+    _approvalsRefresh.dispose();
     _adminSub?.cancel();
     if (_messChannel != null) {
       _supabase.removeChannel(_messChannel!);
@@ -165,7 +171,27 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
       _collectionsRefresh.refresh(),
       _dinersRefresh.refresh(),
       _outpassesRefresh.refresh(),
+      _approvalsRefresh.refresh(),
     ]);
+  }
+
+  Future<void> _fetchPendingApprovals() async {
+    if (!mounted) return;
+    try {
+      final countRes = await _supabase
+          .from('profiles')
+          .count(CountOption.exact)
+          .inFilter('role', ['student', 'professional'])
+          .eq('is_approved', false)
+          .timeout(const Duration(seconds: 15));
+      if (mounted) {
+        setState(() {
+          _pendingApprovals = countRes;
+        });
+      }
+    } catch (e) {
+      reportAppError(e, source: 'Admin pending approvals');
+    }
   }
 
   Future<void> _fetchProfile() async {
@@ -332,14 +358,17 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
 
   String _formatAmount(num amount) {
     if (amount >= 100000) {
-      return '₹${(amount / 100000).toStringAsFixed(2)}L'.replaceAll(
+      return '\u20B9${(amount / 100000).toStringAsFixed(2)}L'.replaceAll(
         '.00L',
         'L',
       );
     } else if (amount >= 1000) {
-      return '₹${(amount / 1000).toStringAsFixed(1)}k'.replaceAll('.0k', 'k');
+      return '\u20B9${(amount / 1000).toStringAsFixed(1)}k'.replaceAll(
+        '.0k',
+        'k',
+      );
     }
-    return '₹$amount';
+    return '\u20B9$amount';
   }
 
   @override
@@ -412,6 +441,11 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
             backgroundColor: ThemeColors.surface,
             extendBody: true,
             appBar: AppBar(
+              toolbarHeight:
+                  (MediaQuery.textScalerOf(context).scale(30) * 1.2 + 8).clamp(
+                    kToolbarHeight,
+                    double.infinity,
+                  ),
               backgroundColor: ThemeColors.surface0,
               elevation: 1,
               shadowColor: Colors.black.withValues(alpha: 0.2),
@@ -420,26 +454,32 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                   children: [
                     Icon(pageIcon, color: brandColor),
                     const SizedBox(width: 8),
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          "Sabari's Nest Admin",
-                          style: TextStyle(
-                            fontWeight: FontWeight.bold,
-                            fontSize: 14,
-                            color: brandColor,
+                    Flexible(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            "Sabari's Nest Admin",
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 14,
+                              color: brandColor,
+                            ),
                           ),
-                        ),
-                        Text(
-                          pageTitle,
-                          style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w600,
-                            color: ink900,
+                          Text(
+                            pageTitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w600,
+                              color: ink900,
+                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ],
                 ),
@@ -519,13 +559,15 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                                 ),
                               ),
                               const SizedBox(width: 6),
-                              Text(
-                                "SANCTUARY LIVE",
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.bold,
-                                  color: brandColor,
-                                  letterSpacing: 1.2,
+                              Flexible(
+                                child: Text(
+                                  "SANCTUARY LIVE",
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.bold,
+                                    color: brandColor,
+                                    letterSpacing: 1.2,
+                                  ),
                                 ),
                               ),
                             ],
@@ -541,7 +583,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                                 listenable: _profileState,
                                 builder: (context, _) => Text(
                                   _profileState.hasLoaded
-                                      ? '$greeting, $_adminName 👋'
+                                      ? '$greeting, $_adminName \u{1F44B}'
                                       : greeting,
                                   style: TextStyle(
                                     fontSize: 26,
@@ -724,6 +766,32 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                         MotionEntrance(
                           index: 5,
                           child: _buildActionTile(
+                            title: 'Resident Approvals',
+                            subtitle: _pendingApprovals > 0
+                                ? '$_pendingApprovals pending verification'
+                                : 'Approve new signups',
+                            icon: Icons.how_to_reg_rounded,
+                            bgColor: actionTileBg,
+                            iconColor: actionTileIconColor,
+                            cardColor: cardColor,
+                            ink900: ink900,
+                            ink500: ink500,
+                            ink300: ink700,
+                            badgeCount: _pendingApprovals,
+                            onTap: () async {
+                              await Navigator.push(
+                                context,
+                                MotionPageRoute(
+                                  builder: (_) => const AdminApprovalsScreen(),
+                                ),
+                              );
+                              await _approvalsRefresh.refresh();
+                            },
+                          ),
+                        ),
+                        MotionEntrance(
+                          index: 6,
+                          child: _buildActionTile(
                             title: 'Broadcast',
                             subtitle: 'Announce to all',
                             icon: Icons.campaign_rounded,
@@ -821,7 +889,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
             Text(
               state.isSlow
                   ? 'This briefing is taking longer than expected. Please wait or check your connection.'
-                  : 'Loading briefing…',
+                  : 'Loading briefing...',
               textAlign: TextAlign.center,
             ),
           ],
@@ -892,12 +960,14 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(
-                title,
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: ink900,
+              Expanded(
+                child: Text(
+                  title,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: ink900,
+                  ),
                 ),
               ),
               Container(
@@ -983,6 +1053,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     required Color ink900,
     required Color ink500,
     required Color ink300,
+    int? badgeCount,
     VoidCallback? onTap,
   }) {
     return BouncingButton(
@@ -1023,6 +1094,31 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                 ],
               ),
             ),
+            if (badgeCount != null && badgeCount > 0) ...[
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF59E0B),
+                  borderRadius: BorderRadius.circular(12),
+                  boxShadow: [
+                    BoxShadow(
+                      color: const Color(0xFFF59E0B).withValues(alpha: 0.35),
+                      blurRadius: 8,
+                      offset: const Offset(0, 2),
+                    ),
+                  ],
+                ),
+                child: Text(
+                  '$badgeCount',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 12,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+            ],
             Icon(Icons.arrow_forward_rounded, size: 22, color: ink300),
           ],
         ),
