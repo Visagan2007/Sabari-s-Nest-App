@@ -157,7 +157,7 @@ tooling/                      Verification and Android release helpers
 
 ## Get started
 
-**Prerequisite:** Flutter with Dart **3.13.4 or later, below 4.0.0**, matching [pubspec.yaml](pubspec.yaml). The local verification baseline is Flutter **3.47.5** / Dart **3.13.4**.
+**Prerequisite:** Flutter with Dart **3.13.4 or later, below 4.0.0**, matching [pubspec.yaml](pubspec.yaml). The local verification baseline is Flutter **3.47.8** / Dart **3.13.7**.
 
 ### 1. Prepare the project
 

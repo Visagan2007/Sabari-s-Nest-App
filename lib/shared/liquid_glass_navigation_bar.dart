@@ -5,6 +5,10 @@ import 'package:flutter/material.dart';
 
 import '../main.dart';
 import 'liquid_glass_backdrop.dart';
+import 'liquid_glass_settings.dart';
+import 'liquid_glass_surface.dart';
+
+export 'liquid_glass_settings.dart' show LiquidGlassSettings;
 
 class LiquidGlassDestination {
   const LiquidGlassDestination({
@@ -23,12 +27,14 @@ class LiquidGlassNavigationBar extends StatefulWidget {
     required this.currentIndex,
     required this.onTap,
     required this.destinations,
+    this.glass = const LiquidGlassSettings(),
   }) : assert(destinations.length >= 2),
        assert(currentIndex >= 0 && currentIndex < destinations.length);
 
   final int currentIndex;
   final ValueChanged<int> onTap;
   final List<LiquidGlassDestination> destinations;
+  final LiquidGlassSettings glass;
 
   @override
   State<LiquidGlassNavigationBar> createState() =>
@@ -70,6 +76,7 @@ class _LiquidGlassNavigationBarState extends State<LiquidGlassNavigationBar>
       if (!mounted) return;
       setState(() => _shader = program.fragmentShader());
     } catch (error) {
+      _program = null;
       debugPrint('Liquid Glass shader unavailable: $error');
     }
   }
@@ -129,19 +136,8 @@ class _LiquidGlassNavigationBarState extends State<LiquidGlassNavigationBar>
             heightFactor: 1,
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 560),
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  borderRadius: radius,
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(
-                        alpha: isDark ? 0.45 : 0.12,
-                      ),
-                      blurRadius: 24,
-                      offset: const Offset(0, 8),
-                    ),
-                  ],
-                ),
+              child: CustomPaint(
+                painter: LiquidGlassShadowPainter(isDark: isDark),
                 child: ClipRRect(
                   borderRadius: radius,
                   child: Listener(
@@ -179,46 +175,13 @@ class _LiquidGlassNavigationBarState extends State<LiquidGlassNavigationBar>
                         final fraction = _position.value;
                         final rtl =
                             Directionality.of(context) == TextDirection.rtl;
-                        final content = CustomPaint(
-                          foregroundPainter: _GlassLightPainter(
-                            isDark: isDark,
-                            highContrast: highContrast,
-                            touch: _touch,
-                            press: _pressure.value,
-                          ),
+                        final content = LiquidGlassSurface(
+                          isDark: isDark,
+                          highContrast: highContrast,
+                          touch: _touch,
+                          press: _pressure.value,
                           child: Container(
                             height: height,
-                            decoration: BoxDecoration(
-                              borderRadius: radius,
-                              color: highContrast
-                                  ? (isDark
-                                        ? const Color(0xFF101012)
-                                        : Colors.white)
-                                  : null,
-                              gradient: highContrast
-                                  ? null
-                                  : LinearGradient(
-                                      begin: Alignment.topCenter,
-                                      end: Alignment.bottomCenter,
-                                      colors: isDark
-                                          ? [
-                                              Colors.white.withValues(
-                                                alpha: 0.075,
-                                              ),
-                                              Colors.black.withValues(
-                                                alpha: 0.24,
-                                              ),
-                                            ]
-                                          : [
-                                              Colors.white.withValues(
-                                                alpha: 0.72,
-                                              ),
-                                              Colors.white.withValues(
-                                                alpha: 0.43,
-                                              ),
-                                            ],
-                                    ),
-                            ),
                             padding: const EdgeInsets.all(5),
                             child: Stack(
                               fit: StackFit.expand,
@@ -254,15 +217,40 @@ class _LiquidGlassNavigationBarState extends State<LiquidGlassNavigationBar>
                                                     )
                                                   : Colors.white.withValues(
                                                       alpha: isDark
-                                                          ? 0.10
-                                                          : 0.40,
+                                                          ? 0.025
+                                                          : 0.08,
                                                     ),
                                               border: highContrast
                                                   ? Border.all(
                                                       color: accent,
                                                       width: 1.5,
                                                     )
-                                                  : null,
+                                                  : Border.all(
+                                                      color: Colors.white
+                                                          .withValues(
+                                                            alpha: isDark
+                                                                ? 0.12
+                                                                : 0.72,
+                                                          ),
+                                                      width: 0.7,
+                                                    ),
+                                              boxShadow: highContrast
+                                                  ? null
+                                                  : [
+                                                      BoxShadow(
+                                                        color: Colors.black
+                                                            .withValues(
+                                                              alpha: isDark
+                                                                  ? 0.14
+                                                                  : 0.045,
+                                                            ),
+                                                        blurRadius: 8,
+                                                        offset: const Offset(
+                                                          0,
+                                                          2,
+                                                        ),
+                                                      ),
+                                                    ],
                                               gradient: highContrast
                                                   ? null
                                                   : LinearGradient(
@@ -272,13 +260,13 @@ class _LiquidGlassNavigationBarState extends State<LiquidGlassNavigationBar>
                                                       colors: [
                                                         Colors.white.withValues(
                                                           alpha: isDark
-                                                              ? 0.18
-                                                              : 0.68,
+                                                              ? 0.07
+                                                              : 0.48,
                                                         ),
                                                         Colors.white.withValues(
                                                           alpha: isDark
-                                                              ? 0.11
-                                                              : 0.32,
+                                                              ? 0.025
+                                                              : 0.12,
                                                         ),
                                                       ],
                                                     ),
@@ -304,11 +292,15 @@ class _LiquidGlassNavigationBarState extends State<LiquidGlassNavigationBar>
                             destinationCount: widget.destinations.length,
                             touch: _touch,
                             press: _pressure.value,
+                            settings: widget.glass,
                             child: content,
                           );
                         }
                         return BackdropFilter(
-                          filter: ui.ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                          filter: ui.ImageFilter.blur(
+                            sigmaX: widget.glass.blurSigma,
+                            sigmaY: widget.glass.blurSigma,
+                          ),
                           child: content,
                         );
                       },
@@ -322,87 +314,6 @@ class _LiquidGlassNavigationBarState extends State<LiquidGlassNavigationBar>
       );
     },
   );
-}
-
-class _GlassLightPainter extends CustomPainter {
-  const _GlassLightPainter({
-    required this.isDark,
-    required this.highContrast,
-    required this.touch,
-    required this.press,
-  });
-  final bool isDark;
-  final bool highContrast;
-  final Offset touch;
-  final double press;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final rect = (Offset.zero & size).deflate(0.5);
-    final shape = RRect.fromRectAndRadius(
-      rect,
-      Radius.circular(rect.height / 2),
-    );
-    final colors = highContrast
-        ? [ThemeColors.ink700, ThemeColors.ink700]
-        : [
-            Colors.white.withValues(
-              alpha: (isDark ? 0.26 : 0.90) + press * 0.08,
-            ),
-            Colors.white.withValues(alpha: isDark ? 0.06 : 0.16),
-            Colors.white.withValues(alpha: isDark ? 0.12 : 0.56),
-          ];
-    canvas.drawRRect(
-      shape,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = highContrast ? 1.5 : 0.8
-        ..shader = LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: colors,
-          stops: highContrast ? null : const [0, 0.55, 1],
-        ).createShader(rect),
-    );
-    if (highContrast) return;
-    final innerRect = rect.deflate(1.2);
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(innerRect, Radius.circular(innerRect.height / 2)),
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 0.6
-        ..shader = LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [
-            Colors.white.withValues(alpha: isDark ? 0.06 : 0.22),
-            Colors.transparent,
-          ],
-        ).createShader(rect),
-    );
-    if (press > 0) {
-      canvas.save();
-      canvas.clipRRect(shape);
-      canvas.drawRect(
-        rect,
-        Paint()
-          ..shader = RadialGradient(
-            colors: [
-              Colors.white.withValues(alpha: 0.11 * press),
-              Colors.transparent,
-            ],
-          ).createShader(Rect.fromCircle(center: touch, radius: 95)),
-      );
-      canvas.restore();
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _GlassLightPainter oldDelegate) =>
-      isDark != oldDelegate.isDark ||
-      highContrast != oldDelegate.highContrast ||
-      touch != oldDelegate.touch ||
-      press != oldDelegate.press;
 }
 
 class _GlassTab extends StatefulWidget {

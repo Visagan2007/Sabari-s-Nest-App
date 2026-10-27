@@ -3,6 +3,8 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 
+import 'liquid_glass_settings.dart';
+
 /// Uses the live composited backdrop, without capturing app screenshots.
 class LiquidGlassBackdrop extends SingleChildRenderObjectWidget {
   const LiquidGlassBackdrop({
@@ -13,6 +15,7 @@ class LiquidGlassBackdrop extends SingleChildRenderObjectWidget {
     required this.destinationCount,
     required this.touch,
     required this.press,
+    this.settings = const LiquidGlassSettings(),
     required super.child,
   });
 
@@ -22,6 +25,7 @@ class LiquidGlassBackdrop extends SingleChildRenderObjectWidget {
   final int destinationCount;
   final Offset touch;
   final double press;
+  final LiquidGlassSettings settings;
 
   @override
   RenderObject createRenderObject(BuildContext context) =>
@@ -32,6 +36,7 @@ class LiquidGlassBackdrop extends SingleChildRenderObjectWidget {
         destinationCount,
         touch,
         press,
+        settings,
       );
 
   @override
@@ -46,6 +51,7 @@ class LiquidGlassBackdrop extends SingleChildRenderObjectWidget {
       destinationCount,
       touch,
       press,
+      settings,
     );
   }
 }
@@ -58,6 +64,7 @@ class RenderLiquidGlassBackdrop extends RenderProxyBox {
     this._count,
     this._touch,
     this._press,
+    this._settings,
   );
 
   ui.FragmentShader _shader;
@@ -66,6 +73,7 @@ class RenderLiquidGlassBackdrop extends RenderProxyBox {
   int _count;
   Offset _touch;
   double _press;
+  LiquidGlassSettings _settings;
   final _layer = LayerHandle<BackdropFilterLayer>();
 
   void update(
@@ -75,6 +83,7 @@ class RenderLiquidGlassBackdrop extends RenderProxyBox {
     int count,
     Offset touch,
     double press,
+    LiquidGlassSettings settings,
   ) {
     _shader = shader;
     _pixelRatio = pixelRatio;
@@ -82,6 +91,7 @@ class RenderLiquidGlassBackdrop extends RenderProxyBox {
     _count = count;
     _touch = touch;
     _press = press;
+    _settings = settings;
     markNeedsPaint();
   }
 
@@ -96,8 +106,9 @@ class RenderLiquidGlassBackdrop extends RenderProxyBox {
     final height = size.height * _pixelRatio;
     final inset = 5 * _pixelRatio;
     final lane = (width - inset * 2) / _count;
-    final lensWidth = lane - 2 * _pixelRatio;
-    final lensHeight = height - 18 * _pixelRatio;
+    // Match the visible selection pill, including its press deformation.
+    final lensWidth = (lane - 2 * _pixelRatio) * (1 + _press * 0.025);
+    final lensHeight = (height - 18 * _pixelRatio) * (1 - _press * 0.025);
     // The first two floats and sampler zero belong to the rendering engine.
     final values = [
       origin.dx,
@@ -105,22 +116,37 @@ class RenderLiquidGlassBackdrop extends RenderProxyBox {
       width,
       height,
       _pixelRatio,
-      inset + lane * (_count - 1) * _fraction + _pixelRatio,
+      inset + lane * (_count - 1) * _fraction + (lane - lensWidth) / 2,
       (height - lensHeight) / 2,
       lensWidth,
       lensHeight,
       _touch.dx * _pixelRatio,
       _touch.dy * _pixelRatio,
       _press,
+      _settings.edgeIntensity,
+      _settings.rimIntensity,
+      _settings.baseIntensity,
+      _settings.cornerBoost,
+      _settings.edgeDistance,
+      _settings.rimDistance,
+      _settings.baseDistance,
+      _settings.rippleEffect,
     ];
     for (var i = 0; i < values.length; i++) {
       _shader.setFloat(i + 2, values[i]);
     }
     _layer.layer ??= BackdropFilterLayer();
-    _layer.layer!.filter = ui.ImageFilter.compose(
-      outer: ui.ImageFilter.blur(sigmaX: 8, sigmaY: 8),
-      inner: ui.ImageFilter.shader(_shader),
-    );
+    final refraction = ui.ImageFilter.shader(_shader);
+    // Native image filters inherit the layer's device transform themselves.
+    final sigma = _settings.blurSigma;
+    // Blur the input before bending it. Blurring the refracted result erases
+    // the source library's narrow rim and its nested selection lens.
+    _layer.layer!.filter = sigma == 0
+        ? refraction
+        : ui.ImageFilter.compose(
+            outer: refraction,
+            inner: ui.ImageFilter.blur(sigmaX: sigma, sigmaY: sigma),
+          );
     _layer.layer!.blendMode = BlendMode.srcOver;
     context.pushLayer(_layer.layer!, super.paint, offset);
   }

@@ -1002,6 +1002,17 @@ CREATE POLICY avatars_delete_own ON storage.objects FOR DELETE TO authenticated
 -- 9. PERMISSIONS & ROLES
 -- ============================================================================
 
+-- Explicit Data API access for fresh restores after 2026-10-30. Grants allow
+-- table access; the RLS policies above still decide which rows are accessible.
+-- Only grant operations supported by those policies. No anon access is needed.
+GRANT SELECT, UPDATE ON public.profiles TO authenticated;
+GRANT SELECT ON public.rooms, public.beds, public.categories TO authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON
+  public.rent_ledger, public.outpasses, public.complaints TO authenticated;
+GRANT SELECT, INSERT, UPDATE ON public.tickets, public.notifications TO authenticated;
+GRANT SELECT, INSERT ON public.ticket_comments, public.ticket_activity TO authenticated;
+GRANT SELECT, INSERT, DELETE ON public.mess_opt_ins TO authenticated;
+
 GRANT SELECT ON public.current_month_rent_summary,
                 public.today_diner_summary,
                 public.occupancy_summary,

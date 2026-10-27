@@ -105,3 +105,6 @@ keystore.properties
 !/supabase/combined_schema_backup.sql
 /migrate_storage.js
 /scratch/
+
+# Graphify generated knowledge graph and caches
+graphify-out/
