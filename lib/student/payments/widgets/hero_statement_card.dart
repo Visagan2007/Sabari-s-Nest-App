@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../../core/motion.dart';
 import '../../../shared/bouncing_button.dart';
 import '../payments_models.dart';
 import 'payments_theme.dart';
@@ -84,7 +85,16 @@ class HeroStatementCard extends StatelessWidget {
                   icon: Icons.calendar_month_rounded,
                   label: snapshot.billingLabel(now).toUpperCase(),
                 ),
-                _StatusBadge(label: status.label, color: statusColor),
+                MotionSwitcher(
+                  retainOutgoing: false,
+                  child: KeyedSubtree(
+                    key: ValueKey(status.label),
+                    child: _StatusBadge(
+                      label: status.label,
+                      color: statusColor,
+                    ),
+                  ),
+                ),
               ],
             ),
             const SizedBox(height: 18),
@@ -132,7 +142,33 @@ class HeroStatementCard extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 14),
-            _BreakdownPanel(snapshot: snapshot, profile: profile),
+            ExpansionTile(
+              key: const PageStorageKey('payment-balance-breakdown'),
+              tilePadding: const EdgeInsets.symmetric(horizontal: 4),
+              childrenPadding: const EdgeInsets.only(top: 4),
+              shape: const Border(),
+              collapsedShape: const Border(),
+              textColor: Colors.white,
+              collapsedTextColor: Colors.white,
+              iconColor: Colors.white70,
+              collapsedIconColor: Colors.white70,
+              expansionAnimationStyle: AnimationStyle(
+                duration: AppMotion.durationOf(context, AppMotion.standard),
+                reverseDuration: AppMotion.durationOf(context, AppMotion.micro),
+                curve: AppMotion.enter,
+              ),
+              title: const Text(
+                'Balance breakdown',
+                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+              ),
+              subtitle: Text(
+                snapshot.unpaid.length > 1
+                    ? '${snapshot.unpaid.length} unpaid months included'
+                    : 'Rent, dining and resident details',
+                style: const TextStyle(color: Colors.white70, fontSize: 12),
+              ),
+              children: [_BreakdownPanel(snapshot: snapshot, profile: profile)],
+            ),
             const SizedBox(height: 18),
             if (hasDues)
               _PayButton(amount: snapshot.totalDue, onTap: onPay)

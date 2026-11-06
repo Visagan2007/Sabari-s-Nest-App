@@ -6,9 +6,11 @@ import '../core/motion.dart';
 
 import 'package:flutter/services.dart';
 
-import '../main.dart';
+import '../core/app_theme.dart';
 import '../shared/time_service.dart';
 import '../shared/app_state_widgets.dart';
+import '../shared/loading_skeletons.dart';
+import '../shared/tab_activity_scope.dart';
 import 'payments/payment_config.dart';
 import 'payments/payments_controller.dart';
 import 'payments/payments_models.dart';
@@ -54,7 +56,20 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
     _controller.start();
     // Returning from a UPI app (or the background) is the most likely moment
     // for a payment to have been reconciled — re-sync once, debounced.
-    _lifecycle = AppLifecycleListener(onResume: _controller.requestRefresh);
+    _lifecycle = AppLifecycleListener(
+      onStateChange: (state) =>
+          _controller.setForeground(state == AppLifecycleState.resumed),
+    );
+    final state = WidgetsBinding.instance.lifecycleState;
+    _controller.setForeground(
+      state == null || state == AppLifecycleState.resumed,
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _controller.setActive(TabActivityScope.isActiveOf(context));
   }
 
   @override
@@ -199,6 +214,7 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
       state: _controller.loadState,
       onRetry: _controller.refresh,
       loadingLabel: 'Loading payments…',
+      loadingSkeleton: const AppLoadingSkeleton.payments(),
       child: Column(
         children: [
           MotionEntrance(

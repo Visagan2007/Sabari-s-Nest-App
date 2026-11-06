@@ -11,6 +11,7 @@ canonical destination. Tests use an alias for launch arguments; Windows
 CMake uses a short temporary drive with a workspace subdirectory.
 Only aliases and temporary files created here are removed. Build verification
 starts with flutter clean to discard generated caches from earlier aliases.
+The package configuration from dependency resolution is restored before exit.
 
 .PARAMETER SkipBuilds
 Runs dependency resolution and Dart checks without platform builds.
@@ -83,6 +84,8 @@ $temporaryRoot = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath()).
 $junctionContainer = Join-Path $temporaryRoot ('sabari-flutter-check-' + [Guid]::NewGuid().ToString('N'))
 $junctionPath = Join-Path $junctionContainer 'workspace'
 $packagePathScript = Join-Path $junctionContainer 'package_root.dart'
+$packageConfigPath = Join-Path $projectRoot '.dart_tool\package_config.json'
+$packageConfigBackup = $null
 $createdContainer = $false
 $createdJunction = $false
 $createdPackageScript = $false
@@ -150,6 +153,7 @@ void main(List<String> arguments) {
         $packagePathScript, $dartSource, (New-Object System.Text.UTF8Encoding($false))
     )
     $createdPackageScript = $true
+    $packageConfigBackup = [System.IO.File]::ReadAllBytes($packageConfigPath)
     Invoke-VerificationStep 'native package paths' 'dart' @($packagePathScript)
     $aliasPackages = Join-Path $junctionPath '.dart_tool\package_config.json'
     $aliasTests = Join-Path $junctionPath 'test'
@@ -201,7 +205,13 @@ void main(List<String> arguments) {
     Write-Host 'Verification completed successfully.'
 } finally {
     try {
-        Set-Location -LiteralPath $originalLocation.Path
+        try {
+            Set-Location -LiteralPath $originalLocation.Path
+        } finally {
+            if ($null -ne $packageConfigBackup) {
+                [System.IO.File]::WriteAllBytes($packageConfigPath, $packageConfigBackup)
+            }
+        }
     } finally {
         if ($createdDrive) {
             $mappings = Get-SubstMappings

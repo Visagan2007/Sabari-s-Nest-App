@@ -117,6 +117,53 @@ void main() {
     }
   });
 
+  testWidgets('balance breakdown expands without initiating a payment', (
+    tester,
+  ) async {
+    final snapshot = PaymentsSnapshot.compute(
+      invoices: [
+        RentInvoice.fromJson(const {
+          'amount_due': 100,
+          'month_year': 'September 2026',
+        }),
+        RentInvoice.fromJson(const {
+          'amount_due': 200,
+          'month_year': 'October 2026',
+        }),
+      ],
+      profile: const ResidentProfile(
+        name: 'Resident Example',
+        roomNo: '101',
+        bedNo: 'A',
+      ),
+    );
+    var payments = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: HeroStatementCard(
+              snapshot: snapshot,
+              now: DateTime.utc(2026, 10, 20),
+              onPay: () => payments++,
+              onShare: () {},
+              onViewInvoice: () {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('2 unpaid months included'), findsOneWidget);
+    expect(find.text('Resident Example'), findsNothing);
+    await tester.tap(find.text('Balance breakdown'));
+    await tester.pumpAndSettle();
+    expect(find.text('Resident Example'), findsOneWidget);
+    expect(find.text('Months pending'), findsOneWidget);
+    expect(payments, 0);
+    expect(tester.takeException(), isNull);
+  });
+
   group('payment input safety', () {
     test('receipt filenames cannot contain external path separators', () {
       final invoice = RentInvoice.fromJson(const {'id': '../bad\\id\n'});

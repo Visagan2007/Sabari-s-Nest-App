@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../core/motion.dart';
+import 'tab_activity_scope.dart';
 
 /// Builds each tab once, preserves its state, and retargets overlapping body
 /// motion from the current frame. The navigation bar remains independent.
@@ -75,9 +76,12 @@ class _LazyIndexedStackState extends State<LazyIndexedStack> {
                     excluding: !active,
                     child: ExcludeFocus(
                       excluding: !active,
-                      child: _visited.contains(index)
-                          ? widget.children[index]
-                          : const SizedBox.shrink(),
+                      child: TabActivityScope(
+                        active: active,
+                        child: _visited.contains(index)
+                            ? widget.children[index]
+                            : const SizedBox.shrink(),
+                      ),
                     ),
                   ),
                 ),

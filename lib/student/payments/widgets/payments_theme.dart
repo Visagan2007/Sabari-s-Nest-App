@@ -8,7 +8,7 @@ import 'package:flutter/services.dart';
 
 import '../../../shared/app_state_widgets.dart';
 
-import '../../../main.dart';
+import '../../../core/app_theme.dart';
 
 /// Colours resolved once per theme change instead of on every getter call
 /// (each `ThemeColors.x` getter re-evaluates `isDark` through the platform

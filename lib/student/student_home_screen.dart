@@ -6,14 +6,16 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../core/motion.dart';
-import '../main.dart';
+import '../core/app_theme.dart';
 import '../shared/admin_actions_bus.dart';
 import '../shared/account_role.dart';
+import '../shared/bed_number.dart';
 import '../shared/bouncing_button.dart';
 import '../shared/frosted_glass_card.dart';
 import '../shared/time_service.dart';
 import '../features/mess_menu_card.dart';
 import 'payments/payments_models.dart';
+import 'payments/payments_repository.dart';
 import '../shared/refresh_coordinator.dart';
 import '../shared/app_error_handler.dart';
 import '../shared/app_failure.dart';
@@ -39,7 +41,8 @@ class StudentHomeScreen extends StatefulWidget {
 
 class _StudentHomeScreenState extends State<StudentHomeScreen> {
   final _supabase = Supabase.instance.client;
-  AccountProfile? _initialProfile;
+  late final _payments = PaymentsRepository(_supabase);
+  AccountProfile? _launchProfile;
 
   String _firstName = 'Student';
   String? _roomNo;
@@ -67,10 +70,19 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
     super.initState();
     final profile = widget.initialProfile;
     if (profile != null && profile.userId == _supabase.auth.currentUser?.id) {
-      _initialProfile = profile;
+      _launchProfile = profile;
+      final name = profile.name?.trim() ?? '';
+      _firstName = name.isEmpty ? 'Student' : name.split(RegExp(r'\s+')).first;
+      _roomNo = profile.roomNo;
     }
-    _fetchHomeData();
+    _refresh.refresh();
     _setupRealtime();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _refresh.bindTo(context);
   }
 
   @override
@@ -90,6 +102,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
         .on('rent_updated')
         .where((action) => action.targets(user.id))
         .listen((_) {
+          _payments.invalidate(user.id);
           _refresh.schedule();
         });
 
@@ -115,7 +128,10 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
             column: 'resident_id',
             value: user.id,
           ),
-          callback: (_) => _refresh.schedule(),
+          callback: (_) {
+            _payments.invalidate(user.id);
+            _refresh.schedule();
+          },
         )
         .onPostgresChanges(
           event: PostgresChangeEvent.all,
@@ -127,16 +143,24 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
             value: user.id,
           ),
           callback: (_) {
+            _payments.invalidate(user.id);
             _refresh.schedule();
             widget.onProfileRefresh?.call();
           },
         )
         .subscribe((status, _) {
-          if (status == RealtimeSubscribeStatus.subscribed) _refresh.schedule();
+          if (status == RealtimeSubscribeStatus.subscribed) {
+            _payments.invalidate(user.id);
+            _refresh.schedule();
+          }
         });
   }
 
-  Future<void> _fetchHomeData() => _refresh.refresh();
+  Future<void> _fetchHomeData() {
+    final uid = _supabase.auth.currentUser?.id;
+    if (uid != null) _payments.invalidate(uid);
+    return _refresh.refresh();
+  }
 
   Future<void> _loadHomeData() async {
     if (!mounted) return;
@@ -146,36 +170,19 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
       _load.fail(const AppSessionExpiredException());
       return;
     }
+    // Keep the authenticated launch snapshot for the first Home presentation.
+    // The shared billing snapshot still contains the complete server profile;
+    // subsequent refreshes display those current details, including after a
+    // failed first load. Never seed another account's details.
+    final launchProfile = _launchProfile?.userId == user.id
+        ? _launchProfile
+        : null;
+    _launchProfile = null;
 
     try {
       final todayStr = DateFormat('yyyy-MM-dd').format(TimeService.now());
-      final initialProfile = _initialProfile?.userId == user.id
-          ? _initialProfile
-          : null;
-      // Consume the launch snapshot once; refreshes always read the server.
-      _initialProfile = null;
-
-      // The launch profile was already fetched by AuthGate.
       final results = await Future.wait<dynamic>([
-        if (initialProfile != null)
-          Future<Map<String, dynamic>?>.value({
-            'name': initialProfile.name,
-            'room_no': initialProfile.roomNo,
-            'bed_no': initialProfile.bedNo,
-          })
-        else
-          _supabase
-              .from('profiles')
-              .select('name, room_no, bed_no')
-              .eq('id', user.id)
-              .maybeSingle(),
-        _supabase
-            .from('rent_ledger')
-            .select(
-              'status, amount_due, amount_paid, month_year, due_date, created_at',
-            )
-            .eq('resident_id', user.id)
-            .order('created_at', ascending: false),
+        _payments.fetch(user.id, force: true),
         _supabase
             .from('mess_opt_ins')
             .select('meal_type')
@@ -189,33 +196,19 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
         return;
       }
 
-      final profileRes = results[0] as Map<String, dynamic>?;
-      final rentRes = results[1] as List;
-      final messRes = List<Map<String, dynamic>>.from(results[2] as List);
-      // Validate the billing snapshot before committing any Home fields.
-      _processRent(rentRes);
-
-      if (profileRes != null) {
-        if (profileRes['name'] != null) {
-          final fullName = profileRes['name'].toString().trim();
-          _firstName = fullName.isEmpty
-              ? 'Student'
-              : fullName.split(RegExp(r'\s+')).first;
-        }
-        _roomNo = profileRes['room_no']?.toString();
-        _bedNo = null;
-        if (profileRes['bed_no'] != null) {
-          final raw = profileRes['bed_no'].toString().trim();
-          final upper = raw.toUpperCase();
-          if (upper.length == 1 &&
-              upper.codeUnitAt(0) >= 65 &&
-              upper.codeUnitAt(0) <= 90) {
-            _bedNo = (upper.codeUnitAt(0) - 64).toString();
-          } else {
-            _bedNo = raw;
-          }
-        }
-      }
+      final snapshot = results[0] as PaymentsSnapshot;
+      final messRes = List<Map<String, dynamic>>.from(results[1] as List);
+      _processRent(snapshot);
+      final profile = snapshot.profile;
+      final fullName = (launchProfile?.name ?? profile.name).trim();
+      _firstName = fullName.isEmpty
+          ? 'Student'
+          : fullName.split(RegExp(r'\s+')).first;
+      _roomNo = launchProfile == null ? profile.roomNo : launchProfile.roomNo;
+      final rawBed = launchProfile == null
+          ? profile.bedNo
+          : launchProfile.bedNo;
+      _bedNo = rawBed == null ? null : legacyBedNumber(rawBed) ?? rawBed;
 
       _processMess(messRes);
 
@@ -229,8 +222,8 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
     }
   }
 
-  void _processRent(List rentRes) {
-    if (rentRes.isEmpty) {
+  void _processRent(PaymentsSnapshot snapshot) {
+    if (snapshot.invoices.isEmpty) {
       _amountDue = null;
       _rentMonth = null;
       _dueDateStr = null;
@@ -238,12 +231,6 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
       return;
     }
 
-    final snapshot = PaymentsSnapshot.compute(
-      invoices: rentRes
-          .map((row) => RentInvoice.fromJson(Map<String, dynamic>.from(row)))
-          .toList(growable: false),
-      profile: ResidentProfile.empty,
-    );
     final displayInv = snapshot.primaryInvoice!;
     _amountDue = snapshot.hasDues ? snapshot.totalDue : displayInv.amountDue;
     _rentMonth = displayInv.monthYear;

@@ -6,7 +6,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../core/motion.dart';
-import '../main.dart'; // AppColors, ThemeColors
+import '../core/app_theme.dart';
 import '../shared/admin_actions_bus.dart';
 import '../shared/app_error_handler.dart';
 
@@ -68,6 +68,12 @@ class _AdminApprovalsScreenState extends State<AdminApprovalsScreen>
             _refresh.schedule();
           }
         });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _refresh.bindTo(context);
   }
 
   @override

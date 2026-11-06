@@ -6,15 +6,19 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../core/motion.dart';
-import '../main.dart';
+import '../core/app_theme.dart';
 import '../shared/refresh_coordinator.dart';
 import '../shared/load_state.dart';
 import '../shared/app_state_widgets.dart';
+import '../shared/loading_skeletons.dart';
 import '../shared/app_failure.dart';
 import '../shared/app_error_handler.dart';
 import '../shared/bouncing_button.dart';
 import '../shared/time_service.dart';
 import 'admin_ticket_detail_screen.dart';
+import 'tickets_repository.dart';
+import '../shared/app_avatar.dart';
+import '../shared/swipe_action_reveal.dart';
 
 class AdminTicketsScreen extends StatefulWidget {
   const AdminTicketsScreen({super.key, this.onReturnHome});
@@ -31,6 +35,15 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
   final _actionState = LoadStateController();
   final Set<String> _uncertainUpdates = {};
   late final _refresh = RefreshCoordinator(_loadTickets);
+  late final _repository = TicketsRepository(_supabase);
+  final _scrollController = ScrollController();
+  Timer? _searchDebounce;
+  int _queryRevision = 0;
+  TicketCursor? _nextPage;
+  bool _loadingMore = false;
+  Object? _pageError;
+  bool _statsAvailable = false;
+  Object? _statsError;
   final Set<String> _updatingTickets = {};
 
   List<Map<String, dynamic>> _tickets = [];
@@ -71,10 +84,20 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
     _setupRealtime();
 
     _searchController.addListener(() {
+      _searchDebounce?.cancel();
       setState(() {
-        _searchQuery = _searchController.text.trim().toLowerCase();
+        _searchQuery = _searchController.text.trim();
+        _queryRevision++;
+        _nextPage = null;
       });
+      _searchDebounce = Timer(const Duration(milliseconds: 300), _fetchTickets);
     });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _refresh.bindTo(context);
   }
 
   void _setupRealtime() {
@@ -111,61 +134,122 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
     if (_realtimeChannel != null) {
       _supabase.removeChannel(_realtimeChannel!);
     }
+    _searchDebounce?.cancel();
+    _scrollController.dispose();
+    _queryRevision++;
     _searchController.dispose();
     super.dispose();
   }
 
   Future<void> _fetchTickets() => _refresh.refresh();
 
+  TicketFilters get _filters => TicketFilters(
+    status: _statusFilter,
+    category: _categoryFilter,
+    search: _searchQuery,
+    sort: _sortBy,
+  );
+
+  void _changeFilters(VoidCallback change) {
+    _searchDebounce?.cancel();
+    setState(() {
+      change();
+      _queryRevision++;
+      _nextPage = null;
+    });
+    _searchDebounce?.cancel();
+    _fetchTickets();
+  }
+
   Future<void> _loadTickets() async {
     if (!mounted) return;
+    final revision = ++_queryRevision;
+    final filters = _filters;
     _loadState.begin();
+    setState(() {
+      _loadingMore = false;
+      _pageError = null;
+    });
     final uncertainAtStart = Set<String>.of(_uncertainUpdates);
-
+    // Stats describe all accessible tickets, independently of the current page
+    // or filters. A stats failure must not discard a successfully loaded list.
+    final statsFuture = _repository.fetchStats().then<TicketStats?>(
+      (value) {
+        if (mounted && revision == _queryRevision) {
+          setState(() {
+            _openCount = value.open;
+            _inProgressCount = value.inProgress;
+            _urgentCount = value.urgent;
+            _statsAvailable = true;
+            _statsError = null;
+          });
+        }
+        return value;
+      },
+      onError: (Object error, StackTrace stack) {
+        reportAppError(error, source: 'Ticket counts');
+        if (mounted && revision == _queryRevision) {
+          setState(() => _statsError = error);
+        }
+        return null;
+      },
+    );
     try {
-      final res = await _supabase
-          .from('tickets')
-          .select(
-            'id, display_id, title, description, location, status, priority, created_at, updated_at, categories(id, name), profiles:student_id(id, name, room_no, bed_no, phone, avatar_url)',
-          )
-          .order('created_at', ascending: false)
-          .timeout(const Duration(seconds: 15));
-
-      if (mounted) {
-        setState(() {
-          _tickets = List<Map<String, dynamic>>.from(res);
-          _uncertainUpdates.removeAll(uncertainAtStart);
-          _calculateStats();
-        });
-        _loadState.succeed(empty: _tickets.isEmpty);
+      final page = await _repository.fetchPage(filters);
+      if (!mounted || revision != _queryRevision) return;
+      setState(() {
+        _tickets = page.items;
+        _nextPage = page.next;
+      });
+      _loadState.succeed(empty: _tickets.isEmpty);
+      // A changed ticket may live on a later page. Confirm those specific rows
+      // before lifting ambiguity guards instead of treating page one as proof.
+      if (uncertainAtStart.isNotEmpty) {
+        await _supabase
+            .from('tickets')
+            .select('id, status')
+            .inFilter('id', uncertainAtStart.toList())
+            .timeout(const Duration(seconds: 15));
+        if (mounted && revision == _queryRevision) {
+          setState(() => _uncertainUpdates.removeAll(uncertainAtStart));
+        }
       }
     } catch (e) {
       reportAppError(e, source: 'Admin tickets');
-      if (mounted) {
-        _loadState.fail(e);
-      }
+      if (mounted && revision == _queryRevision) _loadState.fail(e);
     }
+    unawaited(statsFuture.then<void>((_) {}));
   }
 
-  void _calculateStats() {
-    int open = 0;
-    int inProgress = 0;
-    int urgent = 0;
-
-    for (final t in _tickets) {
-      final s = (t['status'] ?? '').toString().trim().toLowerCase();
-      final p = (t['priority'] ?? '').toString().trim().toLowerCase();
-
-      if (s != 'resolved' && s != 'closed') {
-        if (s == 'open') open++;
-        if (s == 'in progress' || s == 'assigned') inProgress++;
-        if (p == 'urgent' || p == 'high') urgent++;
+  Future<void> _loadMore() async {
+    final cursor = _nextPage;
+    if (cursor == null || _loadingMore || _loadState.isLoading) return;
+    final revision = _queryRevision;
+    final filters = _filters;
+    setState(() {
+      _loadingMore = true;
+      _pageError = null;
+    });
+    try {
+      final page = await _repository.fetchPage(filters, after: cursor);
+      if (!mounted || revision != _queryRevision) return;
+      final known = _tickets.map((t) => t['id'].toString()).toSet();
+      setState(() {
+        _tickets = [
+          ..._tickets,
+          ...page.items.where((t) => known.add(t['id'].toString())),
+        ];
+        _nextPage = page.next;
+      });
+    } catch (error) {
+      if (mounted && revision == _queryRevision) {
+        setState(() => _pageError = error);
+      }
+    } finally {
+      if (mounted && revision == _queryRevision) {
+        setState(() => _loadingMore = false);
       }
     }
-
-    _openCount = open;
-    _inProgressCount = inProgress;
-    _urgentCount = urgent;
   }
 
   Color _getStatusColor(String status) {
@@ -309,7 +393,6 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
     _actionState.begin();
     setState(() {
       ticket['status'] = newStatus;
-      _calculateStats();
     });
 
     try {
@@ -367,7 +450,6 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
               current['status'] = oldStatus;
             }
           }
-          _calculateStats();
         });
         showActionFailure(
           context,
@@ -399,93 +481,9 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
     });
   }
 
-  List<Map<String, dynamic>> _getFilteredTickets() {
-    final filtered = _tickets.where((t) {
-      final s = (t['status'] ?? '').toString().trim().toLowerCase();
-      // Exclude resolved and closed tickets
-      if (s == 'resolved' || s == 'closed') return false;
-
-      // 2. Status filter
-      if (_statusFilter == 'Open' && s != 'open') return false;
-      if (_statusFilter == 'In Progress' &&
-          s != 'in progress' &&
-          s != 'assigned') {
-        return false;
-      }
-      final p = (t['priority'] ?? '').toString().trim().toLowerCase();
-      if (_statusFilter == 'Urgent' && p != 'urgent' && p != 'high') {
-        return false;
-      }
-      if (_statusFilter == 'On Hold' && s != 'on hold') return false;
-
-      // 3. Category filter
-      if (_categoryFilter != 'All') {
-        final cat = t['categories'] is Map
-            ? (t['categories']['name'] ?? '')
-            : '';
-        if (!cat.toString().toLowerCase().contains(
-          _categoryFilter.toLowerCase(),
-        )) {
-          return false;
-        }
-      }
-
-      // 4. Search query
-      if (_searchQuery.isNotEmpty) {
-        final q = _searchQuery;
-        final displayId = (t['display_id'] ?? '').toString().toLowerCase();
-        final title = (t['title'] ?? '').toString().toLowerCase();
-        final desc = (t['description'] ?? '').toString().toLowerCase();
-        final location = (t['location'] ?? '').toString().toLowerCase();
-        final profile = t['profiles'] is Map ? t['profiles'] as Map : null;
-        final studentName = (profile?['name'] ?? '').toString().toLowerCase();
-        final roomNo = (profile?['room_no'] ?? '').toString().toLowerCase();
-
-        final matches =
-            displayId.contains(q) ||
-            title.contains(q) ||
-            desc.contains(q) ||
-            location.contains(q) ||
-            studentName.contains(q) ||
-            roomNo.contains(q);
-        if (!matches) return false;
-      }
-
-      return true;
-    }).toList();
-
-    if (filtered.length < 2) return filtered;
-
-    final fallbackDate = DateTime(2000);
-    final createdAtByTicket = {
-      for (final ticket in filtered)
-        ticket:
-            DateTime.tryParse(ticket['created_at']?.toString() ?? '') ??
-            fallbackDate,
-    };
-    const priorityWeights = {'urgent': 4, 'high': 3, 'medium': 2, 'low': 1};
-
-    filtered.sort((a, b) {
-      if (_sortBy == 'priority') {
-        final pA =
-            priorityWeights[(a['priority'] ?? '').toString().toLowerCase()] ??
-            0;
-        final pB =
-            priorityWeights[(b['priority'] ?? '').toString().toLowerCase()] ??
-            0;
-        if (pA != pB) return pB.compareTo(pA);
-      } else if (_sortBy == 'oldest') {
-        return createdAtByTicket[a]!.compareTo(createdAtByTicket[b]!);
-      }
-      return createdAtByTicket[b]!.compareTo(createdAtByTicket[a]!);
-    });
-
-    return filtered;
-  }
-
   @override
   Widget build(BuildContext context) {
-    final filteredTickets = _getFilteredTickets();
+    final filteredTickets = _tickets;
 
     return Scaffold(
       backgroundColor: ThemeColors.surface,
@@ -493,6 +491,7 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
         state: _loadState,
         onRetry: _fetchTickets,
         loadingLabel: 'Loading tickets…',
+        loadingSkeleton: const AppLoadingSkeleton.tickets(),
         child: Column(
           children: [
             MotionSwitcher(
@@ -541,106 +540,165 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
                 onRefresh: _fetchTickets,
                 color: ThemeColors.brand700,
                 backgroundColor: ThemeColors.surface0,
-                child: CustomScrollView(
-                  physics: const AlwaysScrollableScrollPhysics(),
-                  slivers: [
-                    SliverToBoxAdapter(
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            MotionEntrance(index: 0, child: _buildHeader()),
-                            const SizedBox(height: 20),
-                            MotionEntrance(
-                              index: 1,
-                              child: _buildStatsOverview(),
-                            ),
-                            const SizedBox(height: 20),
-                            MotionEntrance(index: 2, child: _buildSearchBar()),
-                            const SizedBox(height: 14),
-                            MotionEntrance(
-                              index: 3,
-                              child: _buildFilterDropdowns(),
-                            ),
-                            const SizedBox(height: 16),
-                            MotionEntrance(
-                              index: 4,
-                              child: _buildResultsHeader(
-                                filteredTickets.length,
+                child: Scrollbar(
+                  controller: _scrollController,
+                  interactive: true,
+                  thumbVisibility: MediaQuery.sizeOf(context).width >= 900,
+                  child: CustomScrollView(
+                    controller: _scrollController,
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    slivers: [
+                      SliverToBoxAdapter(
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              MotionEntrance(index: 0, child: _buildHeader()),
+                              const SizedBox(height: 20),
+                              MotionEntrance(
+                                index: 1,
+                                child: _buildStatsOverview(),
                               ),
-                            ),
-                            const SizedBox(height: 12),
-                          ],
-                        ),
-                      ),
-                    ),
-
-                    // Tickets Grid / List
-                    SliverPadding(
-                      padding: filteredTickets.isEmpty
-                          ? EdgeInsets.zero
-                          : const EdgeInsets.fromLTRB(20, 0, 20, 120),
-                      sliver: SliverLayoutBuilder(
-                        builder: (context, constraints) {
-                          final isWide = constraints.crossAxisExtent >= 900;
-                          if (isWide) {
-                            final cardHeight =
-                                ((constraints.crossAxisExtent - 16) / 2 / 2.1)
-                                    .clamp(
-                                      MediaQuery.textScalerOf(context)
-                                              .scale(140) +
-                                          60,
-                                      double.infinity,
-                                    );
-                            return SliverGrid(
-                              gridDelegate:
-                                  SliverGridDelegateWithFixedCrossAxisCount(
-                                    crossAxisCount: 2,
-                                    mainAxisExtent: cardHeight,
-                                    crossAxisSpacing: 16,
-                                    mainAxisSpacing: 16,
-                                  ),
-                              delegate: SliverChildBuilderDelegate(
-                                (context, index) => MotionEntrance(
-                                  key: ValueKey(filteredTickets[index]['id']),
-                                  index: index,
-                                  child: _buildAdminTicketCard(
-                                    filteredTickets[index],
+                              const SizedBox(height: 20),
+                              if (_statsError != null)
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 8),
+                                  child: Text(
+                                    _statsAvailable
+                                        ? 'Ticket totals could not be refreshed. Previous totals are shown.'
+                                        : 'Ticket totals are unavailable. Refresh to try again.',
+                                    style: TextStyle(color: ThemeColors.ink500),
                                   ),
                                 ),
-                                childCount: filteredTickets.length,
-                                findChildIndexCallback: (key) {
-                                  if (key is! ValueKey) return null;
-                                  final index = filteredTickets.indexWhere(
-                                    (ticket) => ticket['id'] == key.value,
-                                  );
-                                  return index < 0 ? null : index;
-                                },
-                              ),
-                            );
-                          } else {
-                            return MotionSliverList<Map<String, dynamic>>(
-                              items: filteredTickets,
-                              itemKey: (ticket) => ticket['id'].toString(),
-                              itemBuilder: (context, ticket, index) => Padding(
-                                padding: const EdgeInsets.only(bottom: 14),
-                                child: _buildAdminTicketCard(ticket),
-                              ),
-                            );
-                          }
-                        },
-                      ),
-                    ),
-                    if (filteredTickets.isEmpty)
-                      SliverFillRemaining(
-                        hasScrollBody: false,
-                        child: Padding(
-                          padding: const EdgeInsets.only(bottom: 120),
-                          child: MotionEntrance(child: _buildEmptyState()),
+                            ],
+                          ),
                         ),
                       ),
-                  ],
+
+                      PinnedHeaderSliver(
+                        child: Container(
+                          color: ThemeColors.surface,
+                          padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              _buildSearchBar(),
+                              const SizedBox(height: 12),
+                              _buildFilterDropdowns(),
+                              const SizedBox(height: 12),
+                              _buildResultsHeader(filteredTickets.length),
+                            ],
+                          ),
+                        ),
+                      ),
+
+                      // Tickets Grid / List
+                      SliverPadding(
+                        padding: filteredTickets.isEmpty
+                            ? EdgeInsets.zero
+                            : const EdgeInsets.fromLTRB(20, 0, 20, 0),
+                        sliver: SliverLayoutBuilder(
+                          builder: (context, constraints) {
+                            final isWide = constraints.crossAxisExtent >= 900;
+                            if (isWide) {
+                              final cardHeight =
+                                  ((constraints.crossAxisExtent - 16) / 2 / 2.1)
+                                      .clamp(
+                                        MediaQuery.textScalerOf(context)
+                                                .scale(140) +
+                                            60,
+                                        double.infinity,
+                                      );
+                              return SliverGrid(
+                                gridDelegate:
+                                    SliverGridDelegateWithFixedCrossAxisCount(
+                                      crossAxisCount: 2,
+                                      mainAxisExtent: cardHeight,
+                                      crossAxisSpacing: 16,
+                                      mainAxisSpacing: 16,
+                                    ),
+                                delegate: SliverChildBuilderDelegate(
+                                  (context, index) => MotionEntrance(
+                                    key: ValueKey(filteredTickets[index]['id']),
+                                    index: index,
+                                    child: _buildAdminTicketItem(
+                                      filteredTickets[index],
+                                    ),
+                                  ),
+                                  childCount: filteredTickets.length,
+                                  findChildIndexCallback: (key) {
+                                    if (key is! ValueKey) return null;
+                                    final index = filteredTickets.indexWhere(
+                                      (ticket) => ticket['id'] == key.value,
+                                    );
+                                    return index < 0 ? null : index;
+                                  },
+                                ),
+                              );
+                            } else {
+                              return MotionSliverList<Map<String, dynamic>>(
+                                items: filteredTickets,
+                                itemKey: (ticket) => ticket['id'].toString(),
+                                itemBuilder: (context, ticket, index) =>
+                                    Padding(
+                                      padding: const EdgeInsets.only(
+                                        bottom: 14,
+                                      ),
+                                      child: _buildAdminTicketItem(ticket),
+                                    ),
+                              );
+                            }
+                          },
+                        ),
+                      ),
+                      if (filteredTickets.isNotEmpty)
+                        SliverToBoxAdapter(
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(20, 12, 20, 120),
+                            child: Column(
+                              children: [
+                                if (_pageError != null)
+                                  const Padding(
+                                    padding: EdgeInsets.only(bottom: 8),
+                                    child: Text(
+                                      'More tickets could not be loaded. Your current list is kept.',
+                                    ),
+                                  ),
+                                if (_nextPage != null)
+                                  FilledButton.tonalIcon(
+                                    onPressed: _loadingMore ? null : _loadMore,
+                                    icon: _loadingMore
+                                        ? const SizedBox(
+                                            width: 18,
+                                            height: 18,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 2,
+                                            ),
+                                          )
+                                        : const Icon(Icons.expand_more_rounded),
+                                    label: Text(
+                                      _loadingMore
+                                          ? 'Loading tickets…'
+                                          : _pageError != null
+                                          ? 'Retry loading more'
+                                          : 'Load more tickets',
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      if (filteredTickets.isEmpty)
+                        SliverFillRemaining(
+                          hasScrollBody: false,
+                          child: Padding(
+                            padding: const EdgeInsets.only(bottom: 120),
+                            child: MotionEntrance(child: _buildEmptyState()),
+                          ),
+                        ),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -743,7 +801,7 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
                   color: ThemeColors.ink700,
                 ),
               ),
-              onSelected: (val) => setState(() => _sortBy = val),
+              onSelected: (val) => _changeFilters(() => _sortBy = val),
               itemBuilder: (context) => [
                 const PopupMenuItem(
                   value: 'newest',
@@ -799,7 +857,7 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
             color: const Color(0xFFF59E0B),
             isActive: _statusFilter == 'Open',
             onTap: () {
-              setState(() {
+              _changeFilters(() {
                 _statusFilter = _statusFilter == 'Open' ? 'All' : 'Open';
               });
             },
@@ -813,7 +871,7 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
             color: const Color(0xFF0284C7),
             isActive: _statusFilter == 'In Progress',
             onTap: () {
-              setState(() {
+              _changeFilters(() {
                 _statusFilter = _statusFilter == 'In Progress'
                     ? 'All'
                     : 'In Progress';
@@ -830,7 +888,7 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
             hasPulseDot: _urgentCount > 0,
             isActive: _statusFilter == 'Urgent',
             onTap: () {
-              setState(() {
+              _changeFilters(() {
                 _statusFilter = _statusFilter == 'Urgent' ? 'All' : 'Urgent';
               });
             },
@@ -909,7 +967,7 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
               retainOutgoing: false,
               child: Text(
                 key: ValueKey(count),
-                count.toString(),
+                _statsAvailable ? count.toString() : '—',
                 style: TextStyle(
                   fontSize: 22,
                   fontWeight: FontWeight.bold,
@@ -1110,7 +1168,7 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
           onChanged: (val) {
             if (val != null) {
               HapticFeedback.selectionClick();
-              setState(() => _statusFilter = val);
+              _changeFilters(() => _statusFilter = val);
             }
           },
         ),
@@ -1175,7 +1233,7 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
           onChanged: (val) {
             if (val != null) {
               HapticFeedback.selectionClick();
-              setState(() => _categoryFilter = val);
+              _changeFilters(() => _categoryFilter = val);
             }
           },
         ),
@@ -1189,7 +1247,7 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
       children: [
         Expanded(
           child: Text(
-            '$count ${count == 1 ? 'ticket' : 'tickets'} found',
+            '$count ${count == 1 ? 'ticket' : 'tickets'} loaded${_nextPage != null ? ' · more available' : ''}',
             style: TextStyle(
               fontSize: 13,
               fontWeight: FontWeight.bold,
@@ -1202,7 +1260,7 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
             _categoryFilter != 'All')
           GestureDetector(
             onTap: () {
-              setState(() {
+              _changeFilters(() {
                 _searchController.clear();
                 _statusFilter = 'All';
                 _categoryFilter = 'All';
@@ -1221,12 +1279,19 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
     );
   }
 
+  Widget _buildAdminTicketItem(Map<String, dynamic> ticket) =>
+      SwipeActionReveal(
+        key: ValueKey('ticket-actions-${ticket['id']}'),
+        borderRadius: 18,
+        onAction: () => _openTicketDetail(ticket),
+        child: _buildAdminTicketCard(ticket),
+      );
+
   Widget _buildAdminTicketCard(Map<String, dynamic> ticket) {
     final status = ticket['status']?.toString() ?? 'Open';
     final priority = ticket['priority']?.toString() ?? 'Medium';
     final displayId = ticket['display_id']?.toString() ?? 'TKT-0000';
     final title = ticket['title']?.toString() ?? 'Untitled Request';
-    final description = ticket['description']?.toString() ?? '';
     final location = ticket['location']?.toString();
 
     final profile = ticket['profiles'] is Map
@@ -1406,20 +1471,6 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
                   overflow: TextOverflow.ellipsis,
                 ),
 
-                if (description.isNotEmpty) ...[
-                  const SizedBox(height: 4),
-                  Text(
-                    description,
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: ThemeColors.ink500,
-                      height: 1.3,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ],
-
                 const SizedBox(height: 8),
 
                 // Location & Category chip
@@ -1485,27 +1536,16 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
               builder: (context, constraints) => Row(
                 children: [
                   // Resident Avatar
-                  CircleAvatar(
+                  AppAvatar(
+                    imageUrl: studentAvatar,
+                    name: studentName,
                     radius: 14,
                     backgroundColor: ThemeColors.brand700.withValues(
                       alpha: 0.15,
                     ),
-                    backgroundImage:
-                        studentAvatar != null && studentAvatar.isNotEmpty
-                        ? NetworkImage(studentAvatar)
-                        : null,
-                    child: studentAvatar == null || studentAvatar.isEmpty
-                        ? Text(
-                            studentName.isNotEmpty
-                                ? studentName[0].toUpperCase()
-                                : 'S',
-                            style: TextStyle(
-                              color: ThemeColors.brand700,
-                              fontSize: 11,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          )
-                        : null,
+                    foregroundColor: ThemeColors.brand700,
+                    fontSize: 11,
+                    fallback: 'S',
                   ),
                   const SizedBox(width: 8),
                   Expanded(
@@ -1730,7 +1770,7 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
                   elevation: 0,
                 ),
                 onPressed: () {
-                  setState(() {
+                  _changeFilters(() {
                     _searchController.clear();
                     _statusFilter = 'All';
                     _categoryFilter = 'All';

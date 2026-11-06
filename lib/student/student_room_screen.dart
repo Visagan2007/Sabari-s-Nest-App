@@ -6,7 +6,8 @@ import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../core/motion.dart';
-import '../main.dart';
+import '../core/app_theme.dart';
+import '../shared/bed_number.dart';
 import '../shared/bouncing_button.dart';
 import '../shared/refresh_coordinator.dart';
 import '../shared/admin_actions_bus.dart';
@@ -58,6 +59,12 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
     _adminSub = AdminActionsBus.instance
         .on('room_updated')
         .listen((_) => _refresh.schedule());
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _refresh.bindTo(context);
   }
 
   @override
@@ -276,18 +283,9 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
     }
   }
 
-  String _formatBedNo(dynamic bedNo) {
-    if (bedNo == null) return '?';
-    final str = bedNo.toString().trim();
-    if (str.isEmpty) return '?';
-    final upper = str.toUpperCase();
-    if (upper.length == 1 &&
-        upper.codeUnitAt(0) >= 65 &&
-        upper.codeUnitAt(0) <= 90) {
-      return (upper.codeUnitAt(0) - 64).toString();
-    }
-    final clean = str.replaceAll(RegExp(r'[^0-9]'), '');
-    return clean.isNotEmpty ? clean : str;
+  String _formatBedNo(Object? bedNo) {
+    final identifier = bedNo?.toString().trim() ?? '';
+    return identifier.isEmpty ? '?' : normalizedBedNumber(identifier);
   }
 
   int get _roomCapacity {
@@ -662,21 +660,14 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
       final b = o['bed_no']?.toString().trim();
       if (b != null && b.isNotEmpty) {
         occupantByBed[b] = o;
-        // Also support pure number match
-        final clean = b.replaceAll(RegExp(r'[^0-9]'), '');
-        if (clean.isNotEmpty) {
-          occupantByBed[clean] = o;
+        final digits = bedNumberDigits(b);
+        if (digits != null) {
+          occupantByBed[digits] = o;
         }
-        // Support legacy letter matching (e.g. 'A' -> '1', 'B' -> '2')
-        final upper = b.toUpperCase();
-        if (upper.length == 1 &&
-            upper.codeUnitAt(0) >= 65 &&
-            upper.codeUnitAt(0) <= 90) {
-          final mappedNum = (upper.codeUnitAt(0) - 64).toString();
-          occupantByBed.putIfAbsent(mappedNum, () => o);
+        final legacyNumber = legacyBedNumber(b);
+        if (legacyNumber != null) {
+          occupantByBed.putIfAbsent(legacyNumber, () => o);
         }
-        final formatted = _formatBedNo(b);
-        occupantByBed.putIfAbsent(formatted, () => o);
       } else {
         unassignedBedOccupants.add(o);
       }

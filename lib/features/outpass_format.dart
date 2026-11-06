@@ -1,3 +1,9 @@
+import 'package:intl/intl.dart';
+
+final _outpassTimeFormat = DateFormat('h:mm a');
+
+String formatOutpassTime(DateTime value) => _outpassTimeFormat.format(value);
+
 /// Keeps the existing short pass identifier without assuming a UUID length.
 String shortOutpassId(Object? value) {
   final id = value?.toString().trim() ?? '';

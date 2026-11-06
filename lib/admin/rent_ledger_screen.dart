@@ -5,7 +5,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:intl/intl.dart';
 
 import '../core/motion.dart';
-import '../main.dart'; // AppColors, ThemeColors
+import '../core/app_theme.dart';
 import '../shared/admin_actions_bus.dart';
 import '../shared/time_service.dart';
 import '../shared/bouncing_button.dart';
@@ -113,6 +113,12 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
             _refresh.schedule();
           }
         });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _refresh.bindTo(context);
   }
 
   @override

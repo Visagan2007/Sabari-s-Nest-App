@@ -10,6 +10,7 @@ analyzer:
     - macos/**
     - linux/**
     - scratch/**
+    - tmp/verification/**
 
 linter:
   rules:

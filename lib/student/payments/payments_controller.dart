@@ -47,9 +47,42 @@ class PaymentsController extends ChangeNotifier {
   bool _refetchQueued = false;
   bool _resyncOnJoin = true;
   bool _disposed = false;
+  bool _active = true;
+  bool _foreground = true;
+  bool _dirty = false;
+  bool _automaticReady = false;
+  bool _forceNextFetch = false;
+
+  bool get _canSchedule => _active && _foreground;
 
   /// Last successfully loaded data (kept on screen if a later refresh fails).
-  PaymentsSnapshot? get data => _data;
+  PaymentsSnapshot? get data =>
+      _client.auth.currentUser?.id == _userId ? _data : null;
+
+  void setActive(bool active) {
+    _active = active;
+    _schedulePendingRefresh();
+  }
+
+  void setForeground(bool foreground) {
+    if (_foreground == foreground) return;
+    _foreground = foreground;
+    // A resumed tab may have missed realtime events (including UPI handoff).
+    if (foreground) requestRefresh();
+    _schedulePendingRefresh();
+  }
+
+  void _schedulePendingRefresh() {
+    _debounceTimer?.cancel();
+    _automaticReady = false;
+    if (_disposed || !_canSchedule || !_dirty) return;
+    _debounceTimer = Timer(_debounce, () {
+      if (_disposed || !_canSchedule || !_dirty) return;
+      _automaticReady = true;
+      if (_inFlight != null) return;
+      refresh();
+    });
+  }
 
   void start() {
     if (_disposed || _userId != null) return;
@@ -59,7 +92,7 @@ class PaymentsController extends ChangeNotifier {
       return;
     }
     _userId = user.id;
-    refresh();
+    refresh(force: false);
     _subscribe(user.id);
   }
 
@@ -114,14 +147,17 @@ class PaymentsController extends ChangeNotifier {
   /// Debounced refresh for realtime / lifecycle triggers.
   void requestRefresh() {
     if (_disposed) return;
-    _debounceTimer?.cancel();
-    _debounceTimer = Timer(_debounce, refresh);
+    final uid = _userId;
+    if (uid != null) _repository.invalidate(uid);
+    _dirty = true;
+    _schedulePendingRefresh();
   }
 
   /// Immediate refresh (pull-to-refresh, retry). Concurrent calls share one
   /// in-flight request plus at most one follow-up.
-  Future<void> refresh() {
+  Future<void> refresh({bool force = true}) {
     if (_disposed || _userId == null) return Future.value();
+    _forceNextFetch = _forceNextFetch || force;
     _debounceTimer?.cancel();
     final inFlight = _inFlight;
     if (inFlight != null) {
@@ -135,9 +171,13 @@ class PaymentsController extends ChangeNotifier {
     try {
       do {
         _refetchQueued = false;
+        _dirty = false;
+        _automaticReady = false;
+        final force = _forceNextFetch;
+        _forceNextFetch = false;
         loadState.begin();
         try {
-          final snapshot = await _repository.fetch(uid);
+          final snapshot = await _repository.fetch(uid, force: force);
           if (_disposed) return;
           if (_client.auth.currentUser?.id != uid) {
             _data = null;
@@ -154,7 +194,8 @@ class PaymentsController extends ChangeNotifier {
           _clearUnavailableData(error);
           loadState.fail(error);
         }
-      } while (_refetchQueued && !_disposed);
+      } while (!_disposed &&
+          (_refetchQueued || (_dirty && _canSchedule && _automaticReady)));
     } catch (e) {
       if (kDebugMode) debugPrint('[payments] fetch failed (${e.runtimeType}).');
       if (_disposed) return;

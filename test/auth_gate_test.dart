@@ -8,6 +8,7 @@ import 'package:hostel_admin/admin/admin_dashboard.dart'
 import 'package:hostel_admin/auth/login_screen.dart';
 import 'package:hostel_admin/auth/pending_approval_screen.dart';
 import 'package:hostel_admin/main.dart';
+import 'package:hostel_admin/shared/animated_startup_splash.dart';
 import 'package:hostel_admin/student/student_dashboard.dart'
     deferred as student_features;
 import 'package:http/http.dart' as http;
@@ -263,12 +264,15 @@ void main() {
           ),
           isTrue,
         );
+        expect(find.byType(AnimatedStartupSplash), findsOneWidget);
+        expect(find.text('Opening your account…'), findsOneWidget);
         await tester.runAsync(
           () => Supabase.instance.client.auth.setInitialSession(
             jsonEncode(_session('new-account')),
           ),
         );
         await _waitFor(tester, find.byType(PendingApprovalScreen));
+        expect(find.byType(AnimatedStartupSplash), findsNothing);
         expect(
           tester
               .widget<PendingApprovalScreen>(find.byType(PendingApprovalScreen))

@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../core/motion.dart';
-import '../main.dart';
+import '../core/app_theme.dart';
 
 class ThemeModeSlider extends StatefulWidget {
   final ThemeMode currentMode;

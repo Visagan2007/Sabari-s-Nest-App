@@ -33,13 +33,13 @@ void main() {
   Future<MockClient> initialize(
     WidgetTester tester,
     List<http.Request> requests, {
-    bool Function()? failRent,
+    bool Function()? failSummary,
   }) async {
     SharedPreferences.setMockInitialValues({});
     final transport = MockClient((request) async {
       requests.add(request);
-      if (request.url.path.endsWith('/rent_ledger') &&
-          failRent?.call() == true) {
+      final summary = request.url.path.endsWith('/rpc/get_my_payment_summary');
+      if (summary && failSummary?.call() == true) {
         return http.Response(
           jsonEncode({'code': '503', 'message': 'service unavailable'}),
           503,
@@ -47,7 +47,9 @@ void main() {
           request: request,
         );
       }
-      final Object body = request.url.path.endsWith('/profiles')
+      final Object body = summary
+          ? {'invoices': <Object>[], 'profile': freshProfile}
+          : request.url.path.endsWith('/profiles')
           ? freshProfile
           : <Object>[];
       return http.Response(
@@ -92,8 +94,7 @@ void main() {
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 10)),
       );
-      // Table reads keep SDK GET backoff (1 + 2 + 4 seconds); the current
-      // SDK does not propagate the client retry option to from() builders.
+      // Advance motion and debounced refresh work alongside the HTTP isolate.
       await tester.pump(const Duration(milliseconds: 200));
       if (find.text(label).evaluate().isNotEmpty) return;
     }
@@ -127,12 +128,18 @@ void main() {
         isEmpty,
       );
       expect(
-        requests.where((request) => request.url.path.endsWith('/rent_ledger')),
+        requests.where(
+          (request) => request.url.path.endsWith('/rpc/get_my_payment_summary'),
+        ),
         hasLength(1),
       );
       expect(
         requests.where((request) => request.url.path.endsWith('/mess_opt_ins')),
         hasLength(1),
+      );
+      expect(
+        requests.where((request) => request.url.path.endsWith('/rent_ledger')),
+        isEmpty,
       );
 
       final refresh = tester.widget<RefreshIndicator>(
@@ -148,10 +155,16 @@ void main() {
       final profileRequests = requests
           .where((request) => request.url.path.endsWith('/profiles'))
           .toList();
-      expect(profileRequests, hasLength(2));
+      expect(profileRequests, hasLength(1));
       expect(
         profileRequests.map((request) => request.url.queryParameters['select']),
-        containsAll(['name,room_no,bed_no', 'avatar_url']),
+        ['avatar_url'],
+      );
+      expect(
+        requests.where(
+          (request) => request.url.path.endsWith('/rpc/get_my_payment_summary'),
+        ),
+        hasLength(2),
       );
     } finally {
       await close(tester, transport);
@@ -178,7 +191,7 @@ void main() {
       final profileRequests = requests
           .where((request) => request.url.path.endsWith('/profiles'))
           .toList();
-      expect(profileRequests, hasLength(2));
+      expect(profileRequests, hasLength(1));
       expect(
         profileRequests.every(
           (request) => request.url.queryParameters['id'] == 'eq.$userId',
@@ -220,12 +233,12 @@ void main() {
   testWidgets(
     'failed initial Home data shows Retry and a fresh read recovers',
     (tester) async {
-      var failRent = true;
+      var failSummary = true;
       final requests = <http.Request>[];
       final transport = await initialize(
         tester,
         requests,
-        failRent: () => failRent,
+        failSummary: () => failSummary,
       );
       try {
         await tester.pumpWidget(
@@ -244,10 +257,13 @@ void main() {
           isEmpty,
         );
 
-        final rentReadsBeforeRetry = requests
-            .where((request) => request.url.path.endsWith('/rent_ledger'))
+        final summaryReadsBeforeRetry = requests
+            .where(
+              (request) =>
+                  request.url.path.endsWith('/rpc/get_my_payment_summary'),
+            )
             .length;
-        failRent = false;
+        failSummary = false;
         await tester.tap(find.text('Retry'));
         await tester.pump();
         await waitForText(tester, 'Room 102 • Bed 2');
@@ -257,16 +273,13 @@ void main() {
         final profileRequests = requests
             .where((request) => request.url.path.endsWith('/profiles'))
             .toList();
-        expect(profileRequests, hasLength(1));
-        expect(
-          profileRequests.single.url.queryParameters['select'],
-          'name,room_no,bed_no',
-        );
+        expect(profileRequests, isEmpty);
         expect(
           requests.where(
-            (request) => request.url.path.endsWith('/rent_ledger'),
+            (request) =>
+                request.url.path.endsWith('/rpc/get_my_payment_summary'),
           ),
-          hasLength(rentReadsBeforeRetry + 1),
+          hasLength(summaryReadsBeforeRetry + 1),
         );
       } finally {
         await close(tester, transport);

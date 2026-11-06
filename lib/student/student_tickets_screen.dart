@@ -5,13 +5,15 @@ import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../core/motion.dart';
-import '../main.dart';
+import '../core/app_theme.dart';
 import '../shared/refresh_coordinator.dart';
+import '../shared/swipe_action_reveal.dart';
 import '../shared/bouncing_button.dart';
 import '../shared/time_service.dart';
 import '../shared/app_error_handler.dart';
 import '../shared/app_failure.dart';
 import '../shared/app_state_widgets.dart';
+import '../shared/loading_skeletons.dart';
 import '../shared/load_state.dart';
 import 'student_ticket_detail_screen.dart';
 
@@ -70,6 +72,7 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
   // Active Tab Filters
   String _activeFilter = 'All'; // All, Open, In Progress, Urgent
   final _activeSearchController = TextEditingController();
+  final _activeScrollController = ScrollController();
   String _activeSearchQuery = '';
 
   // User Profile Data
@@ -173,6 +176,13 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _refresh.bindTo(context);
+    _formRefresh.bindTo(context);
+  }
+
+  @override
   void dispose() {
     _refresh.dispose();
     _formRefresh.dispose();
@@ -185,6 +195,7 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
       _supabase.removeChannel(_profileChannel!);
     }
     _activeSearchController.dispose();
+    _activeScrollController.dispose();
     _titleController.dispose();
     _descController.dispose();
     _customLocationController.dispose();
@@ -1021,6 +1032,9 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
               loadingLabel: _selectedTab == 0
                   ? 'Loading complaints…'
                   : 'Loading ticket form…',
+              loadingSkeleton: _selectedTab == 0
+                  ? const AppLoadingSkeleton.tickets()
+                  : null,
               child: RefreshIndicator(
                 onRefresh: _selectedTab == 0 ? _fetchTickets : _fetchFormData,
                 color: ThemeColors.brand700,
@@ -1390,69 +1404,76 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
       filtered.add(ticket);
     }
 
-    return CustomScrollView(
-      physics: const AlwaysScrollableScrollPhysics(
-        parent: BouncingScrollPhysics(),
-      ),
-      slivers: [
-        SliverPadding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 100),
-          sliver: SliverMainAxisGroup(
-            slivers: [
-              SliverToBoxAdapter(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    MotionEntrance(
-                      index: 0,
-                      child: _buildActiveStatsBar(
-                        openCount,
-                        inProgressCount,
-                        urgentCount,
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    MotionEntrance(
-                      index: 1,
-                      child: _buildActiveFilters(
-                        openCount,
-                        inProgressCount,
-                        urgentCount,
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    MotionSwitcher(
-                      animateSize: true,
-                      child: filtered.isEmpty
-                          ? KeyedSubtree(
-                              key: const ValueKey('filtered-empty'),
-                              child: _buildEmptyActiveState(isFiltered: true),
-                            )
-                          : const SizedBox.shrink(
-                              key: ValueKey('filtered-filled'),
-                            ),
-                    ),
-                  ],
-                ),
-              ),
-              MotionSliverList<Map<String, dynamic>>(
-                items: filtered,
-                itemKey: (ticket) =>
-                    ticket['id'] ??
-                    ticket['display_id'] ??
-                    '${ticket['created_at']}-${ticket['title']}',
-                itemBuilder: (context, ticket, index) => Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    _buildTicketCard(ticket, isActive: true),
-                    if (index < filtered.length - 1) const SizedBox(height: 14),
-                  ],
-                ),
-              ),
-            ],
-          ),
+    return Scrollbar(
+      controller: _activeScrollController,
+      interactive: true,
+      thumbVisibility: MediaQuery.sizeOf(context).width >= 900,
+      child: CustomScrollView(
+        controller: _activeScrollController,
+        physics: const AlwaysScrollableScrollPhysics(
+          parent: BouncingScrollPhysics(),
         ),
-      ],
+        slivers: [
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 100),
+            sliver: SliverMainAxisGroup(
+              slivers: [
+                SliverToBoxAdapter(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      MotionEntrance(
+                        index: 0,
+                        child: _buildActiveStatsBar(
+                          openCount,
+                          inProgressCount,
+                          urgentCount,
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                    ],
+                  ),
+                ),
+                PinnedHeaderSliver(
+                  child: Container(
+                    color: ThemeColors.surface,
+                    padding: const EdgeInsets.only(bottom: 16),
+                    child: _buildActiveFilters(
+                      openCount,
+                      inProgressCount,
+                      urgentCount,
+                    ),
+                  ),
+                ),
+                if (filtered.isEmpty)
+                  SliverToBoxAdapter(
+                    child: _buildEmptyActiveState(isFiltered: true),
+                  ),
+                MotionSliverList<Map<String, dynamic>>(
+                  items: filtered,
+                  itemKey: (ticket) =>
+                      ticket['id'] ??
+                      ticket['display_id'] ??
+                      '${ticket['created_at']}-${ticket['title']}',
+                  itemBuilder: (context, ticket, index) => Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      SwipeActionReveal(
+                        key: ValueKey('student-ticket-actions-${ticket['id']}'),
+                        onAction: () =>
+                            _openTicketDetail(ticket['id'].toString()),
+                        child: _buildTicketCard(ticket, isActive: true),
+                      ),
+                      if (index < filtered.length - 1)
+                        const SizedBox(height: 14),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -1791,6 +1812,19 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
   // TICKET CARD COMPONENT (Digital Pass Look)
   // ==========================================
 
+  void _openTicketDetail(String ticketId) {
+    Navigator.push(
+      context,
+      MotionPageRoute(
+        builder: (context) => StudentTicketDetailScreen(ticketId: ticketId),
+      ),
+    ).then((_) {
+      if (!mounted) return;
+      widget.onReturnHome?.call();
+      _fetchTickets();
+    });
+  }
+
   Widget _buildTicketCard(
     Map<String, dynamic> ticket, {
     required bool isActive,
@@ -1826,18 +1860,7 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
     final priorityColor = _getPriorityColor(priority);
 
     return BouncingButton(
-      onTap: () {
-        Navigator.push(
-          context,
-          MotionPageRoute(
-            builder: (context) => StudentTicketDetailScreen(ticketId: rawId),
-          ),
-        ).then((_) {
-          if (!mounted) return;
-          widget.onReturnHome?.call();
-          _fetchTickets();
-        });
-      },
+      onTap: () => _openTicketDetail(rawId),
       child: Container(
         decoration: BoxDecoration(
           color: ThemeColors.cardColor,
@@ -2090,29 +2113,10 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
                         ),
                       ),
                     ],
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Flexible(
-                          child: Text(
-                            'View Details',
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              color: isDark
-                                  ? const Color(0xFF81C784)
-                                  : ThemeColors.brand700,
-                            ),
-                          ),
-                        ),
-                        Icon(
-                          Icons.arrow_forward_ios_rounded,
-                          size: 10,
-                          color: isDark
-                              ? const Color(0xFF81C784)
-                              : ThemeColors.brand700,
-                        ),
-                      ],
+                    TextButton.icon(
+                      onPressed: () => _openTicketDetail(rawId),
+                      icon: const Icon(Icons.arrow_forward_rounded, size: 16),
+                      label: const Text('View Details'),
                     ),
                   ],
                 ),

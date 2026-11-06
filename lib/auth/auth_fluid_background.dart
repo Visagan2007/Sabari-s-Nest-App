@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../core/motion.dart';
-import '../main.dart';
+import '../core/app_theme.dart';
 
 /// An organic fluid background with smooth ambient floating gradient orbs
 /// that creates a living, liquid visual aesthetic.
@@ -30,12 +30,14 @@ class FluidBackground extends StatefulWidget {
 }
 
 class _FluidBackgroundState extends State<FluidBackground>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   late final AnimationController _controller;
+  bool _canAnimate = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _controller = AnimationController(
       vsync: this,
       duration: const Duration(seconds: 14),
@@ -48,17 +50,31 @@ class _FluidBackgroundState extends State<FluidBackground>
     final inTest = WidgetsBinding.instance.runtimeType.toString().contains(
       'Test',
     );
-    if (AppMotion.reducedOf(context) || inTest) {
+    _canAnimate =
+        !AppMotion.reducedOf(context) &&
+        !inTest &&
+        TickerMode.valuesOf(context).enabled;
+    _updateAnimation();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _updateAnimation(state);
+  }
+
+  void _updateAnimation([AppLifecycleState? lifecycle]) {
+    final state = lifecycle ?? WidgetsBinding.instance.lifecycleState;
+    if (!_canAnimate || (state != null && state != AppLifecycleState.resumed)) {
       _controller.stop();
-      _controller.value = 0.5;
-    } else if (!_controller.isAnimating &&
-        TickerMode.valuesOf(context).enabled) {
+      if (!_canAnimate) _controller.value = 0.5;
+    } else if (!_controller.isAnimating) {
       _controller.repeat(reverse: true);
     }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _controller.dispose();
     super.dispose();
   }
@@ -73,28 +89,28 @@ class _FluidBackgroundState extends State<FluidBackground>
         // Solid background base
         Positioned.fill(child: Container(color: baseBg)),
 
-        // Animated fluid mesh orbs
+        // Filter only the mesh rather than sampling the entire backdrop.
         Positioned.fill(
-          child: CustomPaint(
-            painter: _FluidMeshPainter(
-              animation: _controller,
-              primaryColor: widget.primaryColor,
-              secondaryColor: widget.secondaryColor,
-              accentColor: widget.accentColor,
-              blushColor: widget.blushColor,
-              isDark: isDark,
+          child: ImageFiltered(
+            imageFilter: ImageFilter.blur(sigmaX: 55, sigmaY: 55),
+            child: CustomPaint(
+              painter: _FluidMeshPainter(
+                animation: _controller,
+                primaryColor: widget.primaryColor,
+                secondaryColor: widget.secondaryColor,
+                accentColor: widget.accentColor,
+                blushColor: widget.blushColor,
+                isDark: isDark,
+              ),
             ),
           ),
         ),
 
-        // Backdrop blur layer to blend into smooth liquid aura
+        // Preserve the original tint independently of the filtered mesh.
         Positioned.fill(
-          child: BackdropFilter(
-            filter: ImageFilter.blur(sigmaX: 55, sigmaY: 55),
-            child: Container(
-              color: (isDark ? Colors.black : Colors.white).withValues(
-                alpha: 0.15,
-              ),
+          child: ColoredBox(
+            color: (isDark ? Colors.black : Colors.white).withValues(
+              alpha: 0.15,
             ),
           ),
         ),

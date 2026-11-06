@@ -3,11 +3,72 @@ import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../core/motion.dart';
-import '../main.dart'; // To access AppColors
+import '../core/app_theme.dart';
 import 'input_validation.dart';
 import '../shared/load_state.dart';
 import '../shared/app_state_widgets.dart';
 import 'auth_fluid_background.dart';
+
+/// Shows field-specific feedback after leaving a field or attempting submit.
+/// The input remains mounted so editing, autofill and selection are preserved.
+class _SignupFieldValidation extends StatefulWidget {
+  const _SignupFieldValidation({
+    required this.controller,
+    required this.validate,
+    required this.showErrors,
+    required this.child,
+  });
+
+  final TextEditingController controller;
+  final String? Function(String) validate;
+  final bool showErrors;
+  final Widget child;
+
+  @override
+  State<_SignupFieldValidation> createState() => _SignupFieldValidationState();
+}
+
+class _SignupFieldValidationState extends State<_SignupFieldValidation> {
+  bool _visited = false;
+
+  @override
+  Widget build(BuildContext context) => Focus(
+    canRequestFocus: false,
+    skipTraversal: true,
+    onFocusChange: (focused) {
+      if (!focused && !_visited) setState(() => _visited = true);
+    },
+    child: ListenableBuilder(
+      listenable: widget.controller,
+      builder: (context, child) {
+        final error = _visited || widget.showErrors
+            ? widget.validate(widget.controller.text)
+            : null;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            child!,
+            if (error != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 6, left: 4),
+                child: Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    error,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                      fontSize: 12,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
+      child: widget.child,
+    ),
+  );
+}
 
 class SignupScreen extends StatefulWidget {
   const SignupScreen({super.key});
@@ -22,6 +83,7 @@ class _SignupScreenState extends State<SignupScreen> {
   bool isLoading = false;
   final _submitState = LoadStateController();
   String? _successMessage;
+  bool _showValidation = false;
 
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
@@ -32,6 +94,31 @@ class _SignupScreenState extends State<SignupScreen> {
   final _guardianPhoneController = TextEditingController();
 
   final _supabase = Supabase.instance.client;
+
+  late final _progressChanges = Listenable.merge([
+    _nameController,
+    _phoneController,
+    _emailController,
+    _passwordController,
+  ]);
+
+  int get _completedRequiredFields => [
+    _nameController.text.trim().isNotEmpty,
+    isValidMobileNumber(_phoneController.text.trim()),
+    isValidEmailAddress(_emailController.text.trim()),
+    _passwordController.text.length >= 6,
+  ].where((complete) => complete).length;
+
+  Widget _validatedField({
+    required TextEditingController controller,
+    required String? Function(String) validate,
+    required Widget child,
+  }) => _SignupFieldValidation(
+    controller: controller,
+    validate: validate,
+    showErrors: _showValidation,
+    child: child,
+  );
 
   @override
   void dispose() {
@@ -47,6 +134,8 @@ class _SignupScreenState extends State<SignupScreen> {
   }
 
   Future<void> _handleSignUp() async {
+    if (isLoading || _successMessage != null) return;
+    setState(() => _showValidation = true);
     final email = _emailController.text.trim();
     final password = _passwordController.text;
     final name = _nameController.text.trim();
@@ -66,6 +155,15 @@ class _SignupScreenState extends State<SignupScreen> {
     if (!isValidEmailAddress(email)) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Please enter a valid email address.')),
+      );
+      return;
+    }
+
+    if (password.length < 6) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Use at least 6 characters for your password.'),
+        ),
       );
       return;
     }
@@ -340,6 +438,60 @@ class _SignupScreenState extends State<SignupScreen> {
 
                     const SizedBox(height: 16),
 
+                    ListenableBuilder(
+                      listenable: _progressChanges,
+                      builder: (context, _) {
+                        final completed = _completedRequiredFields;
+                        return Semantics(
+                          label:
+                              'Resident details, $completed of 4 required fields complete',
+                          child: FluidGlassCard(
+                            padding: const EdgeInsets.all(16),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Resident details · $completed of 4 ready',
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.w600,
+                                    color: isDark
+                                        ? Colors.white
+                                        : AppColors.ink900,
+                                  ),
+                                ),
+                                const SizedBox(height: 8),
+                                TweenAnimationBuilder<double>(
+                                  tween: Tween(end: completed / 4),
+                                  duration: AppMotion.durationOf(
+                                    context,
+                                    AppMotion.standard,
+                                  ),
+                                  builder: (context, value, _) =>
+                                      LinearProgressIndicator(
+                                        value: value,
+                                        minHeight: 5,
+                                        borderRadius: BorderRadius.circular(8),
+                                        color: AppColors.brand700,
+                                      ),
+                                ),
+                                const SizedBox(height: 8),
+                                Text(
+                                  'Add your details, then review the emergency contact and resident guidelines.',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: isDark
+                                        ? Colors.white70
+                                        : AppColors.ink500,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                    const SizedBox(height: 16),
+
                     // Main Form Card
                     MotionEntrance(
                       index: 1,
@@ -376,82 +528,110 @@ class _SignupScreenState extends State<SignupScreen> {
                             const SizedBox(height: 22),
 
                             // Form Fields
-                            FluidTextField(
-                              label: 'Full Legal Name',
-                              hint: 'Enter your legal full name',
-                              icon: Icons.person_rounded,
+                            _validatedField(
                               controller: _nameController,
-                              enabled: !isLoading,
-                              autofillHints: const [AutofillHints.name],
-                              textInputAction: TextInputAction.next,
+                              validate: (value) => value.trim().isEmpty
+                                  ? 'Enter your full name.'
+                                  : null,
+                              child: FluidTextField(
+                                label: 'Full Legal Name',
+                                hint: 'Enter your legal full name',
+                                icon: Icons.person_rounded,
+                                controller: _nameController,
+                                enabled: !isLoading,
+                                autofillHints: const [AutofillHints.name],
+                                textInputAction: TextInputAction.next,
+                              ),
                             ),
                             const SizedBox(height: 16),
 
                             // Phone Field with +91 indicator
-                            FluidTextField(
-                              label: 'Mobile Phone Number',
-                              hint: '10-digit mobile number',
-                              icon: Icons.phone_iphone_rounded,
+                            _validatedField(
                               controller: _phoneController,
-                              enabled: !isLoading,
-                              keyboardType: TextInputType.phone,
-                              autofillHints: const [
-                                AutofillHints.telephoneNumberNational,
-                              ],
-                              inputFormatters: [
-                                FilteringTextInputFormatter.digitsOnly,
-                                LengthLimitingTextInputFormatter(10),
-                              ],
-                              prefixWidget: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 4,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: isDark
-                                      ? const Color(0xFF2A3430)
-                                      : AppColors.surface100,
-                                  borderRadius: BorderRadius.circular(8),
-                                ),
-                                child: Text(
-                                  '+91',
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.bold,
+                              validate: (value) =>
+                                  isValidMobileNumber(value.trim())
+                                  ? null
+                                  : 'Enter a valid 10-digit phone number.',
+                              child: FluidTextField(
+                                label: 'Mobile Phone Number',
+                                hint: '10-digit mobile number',
+                                icon: Icons.phone_iphone_rounded,
+                                controller: _phoneController,
+                                enabled: !isLoading,
+                                keyboardType: TextInputType.phone,
+                                autofillHints: const [
+                                  AutofillHints.telephoneNumberNational,
+                                ],
+                                inputFormatters: [
+                                  FilteringTextInputFormatter.digitsOnly,
+                                  LengthLimitingTextInputFormatter(10),
+                                ],
+                                prefixWidget: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 4,
+                                  ),
+                                  decoration: BoxDecoration(
                                     color: isDark
-                                        ? Colors.white
-                                        : AppColors.brand700,
+                                        ? const Color(0xFF2A3430)
+                                        : AppColors.surface100,
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: Text(
+                                    '+91',
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.bold,
+                                      color: isDark
+                                          ? Colors.white
+                                          : AppColors.brand700,
+                                    ),
                                   ),
                                 ),
+                                textInputAction: TextInputAction.next,
                               ),
-                              textInputAction: TextInputAction.next,
                             ),
                             const SizedBox(height: 16),
 
-                            FluidTextField(
-                              label: 'Email Address',
-                              hint: 'name@example.com',
-                              icon: Icons.alternate_email_rounded,
+                            _validatedField(
                               controller: _emailController,
-                              enabled: !isLoading,
-                              keyboardType: TextInputType.emailAddress,
-                              autofillHints: const [AutofillHints.email],
-                              autocorrect: false,
-                              textInputAction: TextInputAction.next,
+                              validate: (value) =>
+                                  isValidEmailAddress(value.trim())
+                                  ? null
+                                  : 'Enter a valid email address.',
+                              child: FluidTextField(
+                                label: 'Email Address',
+                                hint: 'name@example.com',
+                                icon: Icons.alternate_email_rounded,
+                                controller: _emailController,
+                                enabled: !isLoading,
+                                keyboardType: TextInputType.emailAddress,
+                                autofillHints: const [AutofillHints.email],
+                                autocorrect: false,
+                                textInputAction: TextInputAction.next,
+                              ),
                             ),
                             const SizedBox(height: 16),
 
-                            FluidTextField(
-                              label: 'Create Password',
-                              hint: 'Minimum 6 characters',
-                              icon: Icons.lock_outline_rounded,
+                            _validatedField(
                               controller: _passwordController,
-                              isPassword: true,
-                              enabled: !isLoading,
-                              autofillHints: const [AutofillHints.newPassword],
-                              autocorrect: false,
-                              enableSuggestions: false,
-                              textInputAction: TextInputAction.next,
+                              validate: (value) => value.length >= 6
+                                  ? null
+                                  : 'Use at least 6 characters.',
+                              child: FluidTextField(
+                                label: 'Create Password',
+                                hint: 'Minimum 6 characters',
+                                icon: Icons.lock_outline_rounded,
+                                controller: _passwordController,
+                                isPassword: true,
+                                enabled: !isLoading,
+                                autofillHints: const [
+                                  AutofillHints.newPassword,
+                                ],
+                                autocorrect: false,
+                                enableSuggestions: false,
+                                textInputAction: TextInputAction.next,
+                              ),
                             ),
                             const SizedBox(height: 16),
 
@@ -490,7 +670,7 @@ class _SignupScreenState extends State<SignupScreen> {
                                 const SizedBox(width: 10),
                                 Expanded(
                                   child: Text(
-                                    'Guardian & Emergency Contact',
+                                    'Emergency Contact (optional)',
                                     style: TextStyle(
                                       fontWeight: FontWeight.bold,
                                       fontSize: 15,
@@ -514,18 +694,26 @@ class _SignupScreenState extends State<SignupScreen> {
                             ),
                             const SizedBox(height: 16),
 
-                            FluidTextField(
-                              label: 'Guardian Contact Number',
-                              hint: '10-digit emergency number',
-                              icon: Icons.phone_enabled_rounded,
+                            _validatedField(
                               controller: _guardianPhoneController,
-                              enabled: !isLoading,
-                              keyboardType: TextInputType.phone,
-                              inputFormatters: [
-                                FilteringTextInputFormatter.digitsOnly,
-                                LengthLimitingTextInputFormatter(10),
-                              ],
-                              textInputAction: TextInputAction.done,
+                              validate: (value) =>
+                                  value.trim().isEmpty ||
+                                      isValidMobileNumber(value.trim())
+                                  ? null
+                                  : 'Enter a valid 10-digit guardian phone number.',
+                              child: FluidTextField(
+                                label: 'Guardian Contact Number',
+                                hint: '10-digit emergency number',
+                                icon: Icons.phone_enabled_rounded,
+                                controller: _guardianPhoneController,
+                                enabled: !isLoading,
+                                keyboardType: TextInputType.phone,
+                                inputFormatters: [
+                                  FilteringTextInputFormatter.digitsOnly,
+                                  LengthLimitingTextInputFormatter(10),
+                                ],
+                                textInputAction: TextInputAction.done,
+                              ),
                             ),
                             const SizedBox(height: 22),
 

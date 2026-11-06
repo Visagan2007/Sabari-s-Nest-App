@@ -4,7 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../core/motion.dart';
-import '../main.dart'; // To access AppColors
+import '../shared/app_avatar.dart';
+import '../core/app_theme.dart';
 import '../shared/admin_actions_bus.dart';
 import '../shared/refresh_coordinator.dart';
 import '../shared/load_state.dart';
@@ -58,6 +59,12 @@ class _ManageUsersScreenState extends State<ManageUsersScreen> {
             _refresh.schedule();
           }
         });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _refresh.bindTo(context);
   }
 
   @override
@@ -307,22 +314,12 @@ class _ManageUsersScreenState extends State<ManageUsersScreen> {
                                 horizontal: 16,
                                 vertical: 8,
                               ),
-                              leading: CircleAvatar(
+                              leading: AppAvatar(
+                                imageUrl: avatarUrl,
+                                name: name,
                                 backgroundColor: ThemeColors.mint100,
-                                backgroundImage: avatarUrl != null
-                                    ? NetworkImage(avatarUrl)
-                                    : null,
-                                child: avatarUrl == null
-                                    ? Text(
-                                        name.isNotEmpty
-                                            ? name[0].toUpperCase()
-                                            : 'U',
-                                        style: TextStyle(
-                                          color: ThemeColors.brand700,
-                                          fontWeight: FontWeight.bold,
-                                        ),
-                                      )
-                                    : null,
+                                foregroundColor: ThemeColors.brand700,
+                                fallback: 'U',
                               ),
                               title: Text(
                                 name,

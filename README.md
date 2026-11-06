@@ -147,7 +147,7 @@ lib/
 └── shared/                   Read states, connectivity, sessions, UI, services
 
 assets/images/                Hostel logo and payment-app images
-shaders/                      Liquid-glass fragment shader
+shaders/                      Liquid-glass fragment shaders
 test/                         Unit and widget regression coverage
 supabase/                     Local configuration and SQL test fixtures
 tooling/                      Verification and Android release helpers
@@ -205,34 +205,22 @@ flutter run -d chrome --dart-define-from-file=.env.client.json
 
 | Platform | Tooling and integration requirements |
 |:---|:---|
-| **Android** | Android SDK 36 and compatible build tools. Java/Kotlin target 17; project configuration uses Gradle 9.3.1, AGP 9.1.0, and Kotlin 2.4.0. Current Flutter defaults set minimum API 24. |
+| **Android** | Install the Android SDK and build tools required by your Flutter SDK. Java/Kotlin target 17; see the [Gradle wrapper](android/gradle/wrapper/gradle-wrapper.properties) and [plugin settings](android/settings.gradle.kts) for pinned versions. The Flutter SDK supplies the compile, minimum, and target API levels. |
 | **Web** | A supported browser. Serve production builds over HTTPS. |
 | **Windows** | Visual Studio with Desktop development with C++, CMake tools, a Windows SDK, and C++ ATL for secure storage. |
 | **iOS** | A Mac with Xcode 26.1.1 or later and the iOS SDK. Deployment target: iOS 15.0. Signing and push capabilities require host configuration. |
 | **macOS** | A Mac with Xcode 26.1.1 or later. Deployment target: macOS 12.0. Avatar selection needs user-selected file access in sandboxed builds. |
 | **Linux** | Flutter Linux/GTK build tooling, `libsecret-1-dev` for compilation, `libsecret-1-0` at runtime, and an unlocked Secret Service keyring. |
 
-All six platform runners are present. The recorded build checks below cover Android and web; other platforms require verification on their configured hosts.
+All six platform runners are present. The Windows verification script builds Android, web, and Windows. Verify iOS, macOS, and Linux on their respective hosts.
 
 </details>
 
 <a id="quality"></a>
 
-## Quality backed by checks
+## Verification
 
-**Latest recorded verification · 13 October 2026**
-
-| Check | Recorded result |
-|:---|:---|
-| 🧹 **Formatting** | Passed without formatting changes. |
-| 🔎 **Flutter analyzer** | No issues found. |
-| 🧪 **Regression suite** | 145 tests passed; one unsupported shader-backdrop test skipped. |
-| 🤖 **Android debug build** | Passed, including resource linking. |
-| 🌐 **Web release build** | Passed. |
-
-Coverage includes startup and account routing, session storage, loading and error states, access revocation, uncertain actions, payments, motion, and accessibility. The [cleanup record](CLEANUP_REPORT.md) documents the completed checks and source optimizations. These are local verification results, not a hosted CI status.
-
-### Repeat the checks
+The test suite covers startup and account routing, session storage, loading and error states, access revocation, uncertain actions, payments, motion, and accessibility.
 
 Use the included Windows runner for this checkout:
 

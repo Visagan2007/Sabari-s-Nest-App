@@ -1,6 +1,65 @@
 import 'package:flutter/material.dart';
 
-import '../main.dart';
+import '../core/app_theme.dart';
+
+class LiquidGlassSelectionLens extends StatelessWidget {
+  const LiquidGlassSelectionLens({
+    super.key,
+    required this.height,
+    required this.isDark,
+    required this.highContrast,
+    required this.accent,
+    required this.drag,
+    required this.frosted,
+  });
+
+  final double height;
+  final bool isDark;
+  final bool highContrast;
+  final Color accent;
+  final double drag;
+  final bool frosted;
+
+  @override
+  Widget build(BuildContext context) {
+    final radius = BorderRadius.circular(height / 2);
+    final lift = drag.clamp(0.0, 1.0);
+    return Container(
+      height: height,
+      decoration: BoxDecoration(
+        borderRadius: radius,
+        color: highContrast
+            ? accent.withValues(alpha: isDark ? 0.18 : 0.12)
+            : null,
+        border: Border.all(
+          color: highContrast
+              ? accent
+              : Colors.white.withValues(
+                  alpha: (isDark ? 0.08 : 0.10) * (1 - lift),
+                ),
+          width: highContrast ? 1.5 : 0.45,
+        ),
+        gradient: highContrast
+            ? null
+            : LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  Colors.white.withValues(
+                    alpha: (isDark ? 0.055 : 0.075) + lift * 0.015,
+                  ),
+                  Colors.transparent,
+                  Colors.black.withValues(alpha: isDark ? 0.025 : 0.012),
+                  Colors.white.withValues(
+                    alpha: (isDark ? 0.025 : 0.035) + lift * 0.008,
+                  ),
+                ],
+                stops: const [0, 0.30, 0.72, 1],
+              ),
+      ),
+    );
+  }
+}
 
 /// Casts the floating shadow outside the glass so it cannot tint the backdrop.
 class LiquidGlassShadowPainter extends CustomPainter {

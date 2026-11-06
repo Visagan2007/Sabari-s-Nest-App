@@ -16,7 +16,7 @@ dependencies:
   intl: ^0.20.3
   supabase_flutter: ^2.18.3
   shared_preferences: ^2.5.6
-  onesignal_flutter: ^5.7.1
+  onesignal_flutter: ^5.7.2
   url_launcher: ^6.3.3
   pdf: ^3.13.1
   printing: ^5.15.1
@@ -39,6 +39,8 @@ flutter:
         - asset: assets/fonts/Roboto-Regular.ttf
   shaders:
     - shaders/liquid_glass.frag
+    - shaders/liquid_glass_bubble.frag
+    - shaders/liquid_glass_ripple.frag
   assets:
     - THIRD_PARTY_NOTICES.md
     - assets/images/

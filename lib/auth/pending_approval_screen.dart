@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../core/motion.dart';
-import '../main.dart'; // AppColors, ThemeColors
+import '../core/app_theme.dart';
 import '../shared/account_role.dart';
 import '../shared/app_error_handler.dart';
 import '../shared/app_state_widgets.dart';

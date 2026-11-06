@@ -3,7 +3,7 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 
 import '../core/motion.dart';
-import '../main.dart'; // isBlackAndWhiteTheme, AppColors
+import '../core/app_theme.dart';
 
 class FrostedGlassCard extends StatelessWidget {
   final Widget child;

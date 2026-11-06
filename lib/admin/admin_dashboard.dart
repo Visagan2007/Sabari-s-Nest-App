@@ -6,9 +6,10 @@ import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../shared/lazy_indexed_stack.dart';
+import '../shared/adaptive_navigation_scaffold.dart';
 import '../shared/liquid_glass_navigation_bar.dart';
 import '../core/motion.dart';
-import '../main.dart';
+import '../core/app_theme.dart';
 import '../shared/admin_actions_bus.dart';
 import '../shared/bouncing_button.dart';
 import '../shared/time_service.dart';
@@ -137,6 +138,35 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    for (final refresh in [
+      _occupancyRefresh,
+      _dinersRefresh,
+      _collectionsRefresh,
+      _outpassesRefresh,
+      _approvalsRefresh,
+    ]) {
+      refresh.bindTo(context);
+      refresh.setActive(_currentIndex == 0);
+    }
+  }
+
+  void _selectTab(int index) {
+    if (index == _currentIndex) return;
+    setState(() => _currentIndex = index);
+    for (final refresh in [
+      _occupancyRefresh,
+      _dinersRefresh,
+      _collectionsRefresh,
+      _outpassesRefresh,
+      _approvalsRefresh,
+    ]) {
+      refresh.setActive(index == 0);
+    }
+  }
+
+  @override
   void dispose() {
     _profileState.dispose();
     _occupancyState.dispose();
@@ -223,9 +253,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
 
   void _returnHome() {
     if (!mounted || _currentIndex == 0) return;
-    setState(() {
-      _currentIndex = 0;
-    });
+    _selectTab(0);
   }
 
   /// Optimization 1: Uses a server-side count-only query instead of fetching all profile
@@ -437,7 +465,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
           onPopInvokedWithResult: (bool didPop, dynamic result) {
             if (!didPop) _returnHome();
           },
-          child: Scaffold(
+          child: AdaptiveNavigationScaffold(
             backgroundColor: ThemeColors.surface,
             extendBody: true,
             appBar: AppBar(
@@ -614,9 +642,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                                 Expanded(
                                   child: BouncingButton(
                                     onTap: () {
-                                      setState(() {
-                                        _currentIndex = 1;
-                                      });
+                                      _selectTab(1);
                                     },
                                     child: _trackedStatCard(
                                       state: _occupancyState,
@@ -642,9 +668,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                                 Expanded(
                                   child: BouncingButton(
                                     onTap: () {
-                                      setState(() {
-                                        _currentIndex = 2;
-                                      });
+                                      _selectTab(2);
                                     },
                                     child: _trackedStatCard(
                                       state: _collectionsState,
@@ -684,9 +708,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                                 Expanded(
                                   child: BouncingButton(
                                     onTap: () {
-                                      setState(() {
-                                        _currentIndex = 4;
-                                      });
+                                      _selectTab(4);
                                     },
                                     child: _trackedStatCard(
                                       state: _outpassesState,
@@ -815,37 +837,35 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
                 const StudentOutpassScreen(),
               ],
             ),
-            bottomNavigationBar: LiquidGlassNavigationBar(
-              currentIndex: _currentIndex,
-              onTap: (index) => setState(() => _currentIndex = index),
-              destinations: const [
-                LiquidGlassDestination(
-                  icon: CupertinoIcons.house,
-                  selectedIcon: CupertinoIcons.house_fill,
-                  label: 'Home',
-                ),
-                LiquidGlassDestination(
-                  icon: CupertinoIcons.bed_double,
-                  selectedIcon: CupertinoIcons.bed_double_fill,
-                  label: 'Rooms',
-                ),
-                LiquidGlassDestination(
-                  icon: CupertinoIcons.doc_text,
-                  selectedIcon: CupertinoIcons.doc_text_fill,
-                  label: 'Ledger',
-                ),
-                LiquidGlassDestination(
-                  icon: CupertinoIcons.ticket,
-                  selectedIcon: CupertinoIcons.ticket_fill,
-                  label: 'Tickets',
-                ),
-                LiquidGlassDestination(
-                  icon: CupertinoIcons.person_crop_rectangle,
-                  selectedIcon: CupertinoIcons.person_crop_rectangle_fill,
-                  label: 'Outpass',
-                ),
-              ],
-            ),
+            currentIndex: _currentIndex,
+            onDestinationSelected: _selectTab,
+            destinations: const [
+              LiquidGlassDestination(
+                icon: CupertinoIcons.house,
+                selectedIcon: CupertinoIcons.house_fill,
+                label: 'Home',
+              ),
+              LiquidGlassDestination(
+                icon: CupertinoIcons.bed_double,
+                selectedIcon: CupertinoIcons.bed_double_fill,
+                label: 'Rooms',
+              ),
+              LiquidGlassDestination(
+                icon: CupertinoIcons.doc_text,
+                selectedIcon: CupertinoIcons.doc_text_fill,
+                label: 'Ledger',
+              ),
+              LiquidGlassDestination(
+                icon: CupertinoIcons.ticket,
+                selectedIcon: CupertinoIcons.ticket_fill,
+                label: 'Tickets',
+              ),
+              LiquidGlassDestination(
+                icon: CupertinoIcons.person_crop_rectangle,
+                selectedIcon: CupertinoIcons.person_crop_rectangle_fill,
+                label: 'Outpass',
+              ),
+            ],
           ),
         );
       },

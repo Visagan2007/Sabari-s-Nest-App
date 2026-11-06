@@ -4,10 +4,11 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:hostel_admin/main.dart';
+import 'package:hostel_admin/core/app_theme.dart';
 import 'package:hostel_admin/shared/frosted_glass_card.dart';
 import 'package:hostel_admin/shared/liquid_glass_backdrop.dart';
 import 'package:hostel_admin/shared/liquid_glass_navigation_bar.dart';
+import 'package:hostel_admin/shared/liquid_glass_surface.dart';
 
 const _frameSize = Size(320, 160);
 const _glassBounds = Rect.fromLTWH(16, 40, 288, 80);
@@ -18,6 +19,13 @@ const _neutralOptics = LiquidGlassSettings(
   baseIntensity: 0,
   cornerBoost: 0,
   rippleEffect: 0,
+);
+const _waveOptics = LiquidGlassSettings(
+  edgeIntensity: 0,
+  rimIntensity: 0,
+  baseIntensity: 0,
+  cornerBoost: 0,
+  rippleEffect: 0.1,
 );
 
 class _ShaderFrame {
@@ -40,7 +48,9 @@ class _ShaderFrame {
 Future<_ShaderFrame> _renderRefraction(
   ui.FragmentProgram program, {
   double pixelRatio = 1,
+  double drag = 0,
   bool selectedLens = true,
+  List<LiquidGlassRipple> ripples = const [],
   LiquidGlassSettings settings = const LiquidGlassSettings(),
 }) async {
   final width = (_frameSize.width * pixelRatio).round();
@@ -97,6 +107,13 @@ Future<_ShaderFrame> _renderRefraction(
       settings.rimDistance,
       settings.baseDistance,
       settings.rippleEffect,
+      drag,
+      for (var index = 0; index < 3; index++) ...[
+        index < ripples.length ? ripples[index].origin.dx * pixelRatio : 0.0,
+        index < ripples.length ? ripples[index].origin.dy * pixelRatio : 0.0,
+        index < ripples.length ? ripples[index].progress : 0.0,
+        index < ripples.length ? ripples[index].strength : 0.0,
+      ],
     ];
     for (var index = 0; index < uniforms.length; index++) {
       shader.setFloat(index, uniforms[index]);
@@ -241,11 +258,12 @@ void main() {
         final shader = program.fragmentShader();
         try {
           // Engine size (0,1), bounds (2..5), DPR (6), lens (7..10), touch
-          // (11..13), source refraction (14..17), and falloffs (18..21).
-          for (var index = 0; index < 22; index++) {
+          // (11..13), source refraction (14..17), falloffs (18..21), drag (22),
+          // and three finite wave slots (23..34).
+          for (var index = 0; index < 35; index++) {
             shader.setFloat(index, 1);
           }
-          expect(() => shader.setFloat(22, 1), throwsRangeError);
+          expect(() => shader.setFloat(35, 1), throwsRangeError);
           if (ui.ImageFilter.isShaderFilterSupported) {
             expect(() => ui.ImageFilter.shader(shader), returnsNormally);
           }
@@ -329,6 +347,139 @@ void main() {
     });
   });
 
+  testWidgets('drag deepens the selected lens without altering other glass', (
+    tester,
+  ) async {
+    await tester.runAsync(() async {
+      final program = await ui.FragmentProgram.fromAsset(
+        'shaders/liquid_glass.frag',
+      );
+      final idle = await _renderRefraction(program);
+      final dragging = await _renderRefraction(program, drag: 1);
+      var lensDifference = 0;
+      for (final point in [
+        const Offset(160, 51),
+        const Offset(136, 80),
+        const Offset(184, 80),
+        const Offset(160, 109),
+      ]) {
+        lensDifference += _colorDifference(idle.at(point), dragging.at(point));
+      }
+      expect(lensDifference, greaterThan(2));
+      for (final point in [
+        const Offset(80, 80),
+        const Offset(160, 30),
+        const Offset(18, 42),
+      ]) {
+        expect(dragging.at(point), idle.at(point));
+      }
+      final neutral = await _renderRefraction(
+        program,
+        settings: _neutralOptics,
+      );
+      final magnified = await _renderRefraction(
+        program,
+        settings: _neutralOptics,
+        drag: 1,
+      );
+      expect(
+        _colorDifference(
+          neutral.at(const Offset(160, 64)),
+          magnified.at(const Offset(160, 64)),
+        ),
+        greaterThan(0),
+      );
+      expect(
+        magnified.at(const Offset(160, 80)),
+        neutral.at(const Offset(160, 80)),
+      );
+    });
+  });
+
+  testWidgets('water wavefront moves backdrop samples then decays to idle', (
+    tester,
+  ) async {
+    await tester.runAsync(() async {
+      final program = await ui.FragmentProgram.fromAsset(
+        'shaders/liquid_glass.frag',
+      );
+      final idle = await _renderRefraction(program, settings: _waveOptics);
+      final traveling = await _renderRefraction(
+        program,
+        settings: _waveOptics,
+        ripples: const [
+          LiquidGlassRipple(origin: Offset(40, 40), progress: 0.35),
+        ],
+      );
+      final later = await _renderRefraction(
+        program,
+        settings: _waveOptics,
+        ripples: const [
+          LiquidGlassRipple(origin: Offset(40, 40), progress: 0.65),
+        ],
+      );
+      const firstFront = Offset(160, 80);
+      const laterFront = Offset(242, 80);
+      expect(
+        _colorDifference(traveling.at(firstFront), idle.at(firstFront)),
+        greaterThan(0),
+      );
+      expect(later.at(firstFront), idle.at(firstFront));
+      expect(traveling.at(laterFront), idle.at(laterFront));
+      expect(
+        _colorDifference(later.at(laterFront), idle.at(laterFront)),
+        greaterThan(0),
+      );
+      for (final point in [const Offset(280, 80), const Offset(160, 30)]) {
+        expect(traveling.at(point), idle.at(point));
+      }
+      for (final progress in [0.0, 1.0]) {
+        final endpoint = await _renderRefraction(
+          program,
+          settings: _waveOptics,
+          ripples: [
+            LiquidGlassRipple(origin: const Offset(40, 40), progress: progress),
+          ],
+        );
+        expect(endpoint.pixels, idle.pixels);
+      }
+    });
+  });
+
+  testWidgets('water displacement keeps its logical scale on dense screens', (
+    tester,
+  ) async {
+    await tester.runAsync(() async {
+      final program = await ui.FragmentProgram.fromAsset(
+        'shaders/liquid_glass.frag',
+      );
+      const waves = [LiquidGlassRipple(origin: Offset(40, 40), progress: 0.35)];
+      final logical = await _renderRefraction(
+        program,
+        settings: _waveOptics,
+        ripples: waves,
+      );
+      final dense = await _renderRefraction(
+        program,
+        settings: _waveOptics,
+        ripples: waves,
+        pixelRatio: 2,
+      );
+      for (final point in [
+        const Offset(145, 80),
+        const Offset(160, 80),
+        const Offset(155, 65),
+        const Offset(280, 80),
+      ]) {
+        final first = logical.at(point);
+        final second = dense.at(point);
+        for (var channel = 0; channel < 4; channel++) {
+          expect(second[channel], closeTo(first[channel], 2));
+        }
+      }
+    });
+  });
+
   testWidgets('dark app backgrounds and cards retain their original colors', (
     tester,
   ) async {
@@ -364,5 +515,67 @@ void main() {
     } finally {
       isBlackAndWhiteTheme.value = previousTheme;
     }
+  });
+
+  testWidgets('held glass keeps its center clear', (tester) async {
+    const boundaryKey = ValueKey('held-lens-tint');
+    Future<List<int>> sample(bool dark, double drag) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Center(
+            child: RepaintBoundary(
+              key: boundaryKey,
+              child: SizedBox(
+                width: 200,
+                height: 120,
+                child: ColoredBox(
+                  color: const Color(0xFF303030),
+                  child: Center(
+                    child: SizedBox(
+                      width: 100,
+                      child: LiquidGlassSelectionLens(
+                        height: 60,
+                        isDark: dark,
+                        highContrast: false,
+                        accent: Colors.green,
+                        drag: drag,
+                        frosted: true,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final boundary = tester.renderObject<RenderRepaintBoundary>(
+        find.byKey(boundaryKey),
+      );
+      return (await tester.runAsync(() async {
+        final image = await boundary.toImage();
+        try {
+          final pixels = (await image.toByteData(
+            format: ui.ImageByteFormat.rawRgba,
+          ))!.buffer.asUint8List();
+          return [pixels[(60 * image.width + 100) * 4], pixels[0]];
+        } finally {
+          image.dispose();
+        }
+      }))!;
+    }
+
+    for (final dark in [false, true]) {
+      final idle = await sample(dark, 0);
+      final held = await sample(dark, 1);
+      expect(
+        (held.first - idle.first).abs(),
+        lessThan(10),
+        reason: 'The raised dome must preserve its clear center while held.',
+      );
+      expect(held.last, idle.last);
+    }
+    expect(tester.takeException(), isNull);
   });
 }

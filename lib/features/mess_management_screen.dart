@@ -7,7 +7,7 @@ import '../core/motion.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:intl/intl.dart';
 
-import '../main.dart';
+import '../core/app_theme.dart';
 import '../shared/bouncing_button.dart';
 import '../shared/time_service.dart';
 import '../shared/app_failure.dart';

@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import 'app_connectivity.dart';
 import 'app_failure.dart';
+import 'animated_startup_splash.dart';
 
 /// Draws the first frame before account services finish initializing.
 class StartupGate extends StatefulWidget {
@@ -77,6 +78,12 @@ class _StartupGateState extends State<StartupGate> {
             !snapshot.hasError) {
           return widget.builder(context);
         }
+        if (!snapshot.hasError) {
+          return AnimatedStartupSplash(
+            key: const ValueKey('startup-loading'),
+            slow: _slow,
+          );
+        }
         final failure = snapshot.error == null
             ? null
             : AppFailure.from(
@@ -142,22 +149,6 @@ class _StartupGateState extends State<StartupGate> {
                             child: const Text('Retry'),
                           ),
                         ),
-                      ] else ...[
-                        const MotionProgress(
-                          child: CircularProgressIndicator(),
-                        ),
-                        const SizedBox(height: 16),
-                        const Text('Opening your account…'),
-                        if (_slow) ...[
-                          const SizedBox(height: 12),
-                          Semantics(
-                            liveRegion: true,
-                            child: const Text(
-                              'This is taking longer than expected. Check your connection while we keep trying.',
-                              textAlign: TextAlign.center,
-                            ),
-                          ),
-                        ],
                       ],
                     ],
                   ),

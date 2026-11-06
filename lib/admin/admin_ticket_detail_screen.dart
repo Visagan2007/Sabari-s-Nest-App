@@ -2,12 +2,14 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../core/motion.dart';
-import '../main.dart';
+import '../core/app_theme.dart';
 import '../shared/refresh_coordinator.dart';
 import '../shared/load_state.dart';
 import '../shared/app_state_widgets.dart';
 import '../shared/app_failure.dart';
 import '../shared/app_error_handler.dart';
+import '../shared/app_avatar.dart';
+import '../shared/ticket_activity_panel.dart';
 
 class AdminTicketDetailScreen extends StatefulWidget {
   final String ticketId;
@@ -28,6 +30,7 @@ class _AdminTicketDetailScreenState extends State<AdminTicketDetailScreen> {
   bool _isUpdating = false;
   late final _refresh = RefreshCoordinator(_loadData);
   Map<String, dynamic>? _ticket;
+  int _activityRevision = 0;
   RealtimeChannel? _ticketChannel;
 
   @override
@@ -61,11 +64,28 @@ class _AdminTicketDetailScreenState extends State<AdminTicketDetailScreen> {
             _refresh.schedule();
           },
         )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'ticket_activity',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'ticket_id',
+            value: widget.ticketId,
+          ),
+          callback: (_) => _refresh.schedule(),
+        )
         .subscribe((status, _) {
           if (status == RealtimeSubscribeStatus.subscribed) {
             _refresh.schedule();
           }
         });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _refresh.bindTo(context);
   }
 
   @override
@@ -120,6 +140,7 @@ class _AdminTicketDetailScreenState extends State<AdminTicketDetailScreen> {
       if (mounted) {
         setState(() {
           _ticket = ticketRes;
+          _activityRevision++;
           if (ambiguityAtStart == _ticketAmbiguityRevision) {
             _requiresTicketRefresh = false;
           }
@@ -375,18 +396,12 @@ class _AdminTicketDetailScreenState extends State<AdminTicketDetailScreen> {
                                   ),
                                   child: Row(
                                     children: [
-                                      CircleAvatar(
+                                      AppAvatar(
+                                        imageUrl: studentAvatar,
+                                        name: studentName,
                                         backgroundColor: ThemeColors.brand700
                                             .withValues(alpha: 0.2),
-                                        backgroundImage: studentAvatar != null
-                                            ? NetworkImage(studentAvatar)
-                                            : null,
-                                        child: studentAvatar == null
-                                            ? Icon(
-                                                Icons.person,
-                                                color: ThemeColors.brand700,
-                                              )
-                                            : null,
+                                        foregroundColor: ThemeColors.brand700,
                                       ),
                                       const SizedBox(width: 16),
                                       Expanded(
@@ -448,6 +463,11 @@ class _AdminTicketDetailScreenState extends State<AdminTicketDetailScreen> {
                                     ),
                                   ),
                                 ),
+                              ),
+                              const SizedBox(height: 24),
+                              TicketActivityPanel(
+                                ticketId: widget.ticketId,
+                                revision: _activityRevision,
                               ),
                             ],
                           ),

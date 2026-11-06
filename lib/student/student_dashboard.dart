@@ -6,6 +6,8 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../shared/lazy_indexed_stack.dart';
+import '../shared/adaptive_navigation_scaffold.dart';
+import '../shared/app_avatar.dart';
 import '../shared/liquid_glass_navigation_bar.dart';
 import '../shared/account_role.dart';
 import '../shared/external_uri.dart';
@@ -15,7 +17,7 @@ import '../shared/app_failure.dart';
 import '../shared/app_state_widgets.dart';
 import '../shared/load_state.dart';
 import '../core/motion.dart';
-import '../main.dart'; // To access AppColors
+import '../core/app_theme.dart';
 import 'student_profile_screen.dart';
 import 'student_payments_screen.dart';
 import 'student_room_screen.dart';
@@ -79,6 +81,12 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
             }
           });
     }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _profileRefresh.bindTo(context);
   }
 
   @override
@@ -172,10 +180,15 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
           onPopInvokedWithResult: (bool didPop, dynamic result) {
             if (!didPop) _returnHome();
           },
-          child: Scaffold(
+          child: AdaptiveNavigationScaffold(
             extendBody: true,
             backgroundColor: ThemeColors.surface,
             appBar: AppBar(
+              toolbarHeight:
+                  (MediaQuery.textScalerOf(context).scale(30) * 1.2 + 8).clamp(
+                    kToolbarHeight,
+                    double.infinity,
+                  ),
               backgroundColor: ThemeColors.surface0,
               elevation: 1,
               shadowColor: Colors.black.withValues(alpha: 0.2),
@@ -183,26 +196,36 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
                 children: [
                   Icon(pageIcon, color: ThemeColors.brand700),
                   const SizedBox(width: 8),
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        "Sabari's Nest",
-                        style: TextStyle(
-                          fontWeight: FontWeight.bold,
-                          fontSize: 14,
-                          color: ThemeColors.brand700,
+                  Flexible(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          "Sabari's Nest",
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 14,
+                            color: ThemeColors.brand700,
+                          ),
                         ),
-                      ),
-                      Text(
-                        pageTitle,
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w600,
-                          color: ThemeColors.ink900,
+                        MotionSwitcher(
+                          retainOutgoing: false,
+                          child: Text(
+                            pageTitle,
+                            key: ValueKey(pageTitle),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w600,
+                              color: ThemeColors.ink900,
+                            ),
+                          ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ],
               ),
@@ -228,25 +251,12 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
                       child: SizedBox.square(
                         dimension: 48,
                         child: Center(
-                          child: CircleAvatar(
+                          child: AppAvatar(
+                            imageUrl: _avatarUrl,
                             backgroundColor: ThemeColors.brand700,
+                            foregroundColor: Colors.white,
                             radius: 16,
-                            backgroundImage: _avatarUrl != null
-                                ? ResizeImage(
-                                    NetworkImage(_avatarUrl!),
-                                    width: 128,
-                                  )
-                                : null,
-                            onBackgroundImageError: _avatarUrl == null
-                                ? null
-                                : (_, _) {},
-                            child: _avatarUrl == null
-                                ? const Icon(
-                                    Icons.person,
-                                    color: Colors.white,
-                                    size: 20,
-                                  )
-                                : null,
+                            fallbackIcon: Icons.person,
                           ),
                         ),
                       ),
@@ -280,37 +290,36 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
                 ],
               ),
             ),
-            bottomNavigationBar: LiquidGlassNavigationBar(
-              currentIndex: _currentIndex,
-              onTap: (index) => setState(() => _currentIndex = index),
-              destinations: const [
-                LiquidGlassDestination(
-                  icon: CupertinoIcons.house,
-                  selectedIcon: CupertinoIcons.house_fill,
-                  label: 'Home',
-                ),
-                LiquidGlassDestination(
-                  icon: CupertinoIcons.bed_double,
-                  selectedIcon: CupertinoIcons.bed_double_fill,
-                  label: 'My Room',
-                ),
-                LiquidGlassDestination(
-                  icon: CupertinoIcons.creditcard,
-                  selectedIcon: CupertinoIcons.creditcard_fill,
-                  label: 'Payments',
-                ),
-                LiquidGlassDestination(
-                  icon: CupertinoIcons.ticket,
-                  selectedIcon: CupertinoIcons.ticket_fill,
-                  label: 'Tickets',
-                ),
-                LiquidGlassDestination(
-                  icon: CupertinoIcons.person_crop_rectangle,
-                  selectedIcon: CupertinoIcons.person_crop_rectangle_fill,
-                  label: 'Outpass',
-                ),
-              ],
-            ),
+            currentIndex: _currentIndex,
+            onDestinationSelected: (index) =>
+                setState(() => _currentIndex = index),
+            destinations: const [
+              LiquidGlassDestination(
+                icon: CupertinoIcons.house,
+                selectedIcon: CupertinoIcons.house_fill,
+                label: 'Home',
+              ),
+              LiquidGlassDestination(
+                icon: CupertinoIcons.bed_double,
+                selectedIcon: CupertinoIcons.bed_double_fill,
+                label: 'My Room',
+              ),
+              LiquidGlassDestination(
+                icon: CupertinoIcons.creditcard,
+                selectedIcon: CupertinoIcons.creditcard_fill,
+                label: 'Payments',
+              ),
+              LiquidGlassDestination(
+                icon: CupertinoIcons.ticket,
+                selectedIcon: CupertinoIcons.ticket_fill,
+                label: 'Tickets',
+              ),
+              LiquidGlassDestination(
+                icon: CupertinoIcons.person_crop_rectangle,
+                selectedIcon: CupertinoIcons.person_crop_rectangle_fill,
+                label: 'Outpass',
+              ),
+            ],
           ),
         );
       },

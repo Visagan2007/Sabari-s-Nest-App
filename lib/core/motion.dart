@@ -22,13 +22,20 @@ abstract final class AppMotion {
     damping: 32,
   );
 
-  static bool reducedOf(BuildContext context) =>
-      MediaQuery.maybeDisableAnimationsOf(context) ??
-      WidgetsBinding
-          .instance
-          .platformDispatcher
-          .accessibilityFeatures
-          .disableAnimations;
+  static bool reducedOf(BuildContext context) {
+    final platformReduced = context
+        .dependOnInheritedWidgetOfExactType<_MotionPreferences>()
+        ?.platformReduced;
+    return (MediaQuery.maybeDisableAnimationsOf(context) ?? false) ||
+        (platformReduced ?? _platformReduced);
+  }
+
+  // iOS Reduce Motion is a separate engine flag from disableAnimations.
+  static bool get _platformReduced {
+    final features =
+        WidgetsBinding.instance.platformDispatcher.accessibilityFeatures;
+    return features.disableAnimations || features.reduceMotion;
+  }
 
   static Duration durationOf(BuildContext context, Duration duration) =>
       reducedOf(context) ? Duration.zero : duration;
@@ -46,6 +53,63 @@ abstract final class AppMotion {
       TargetPlatform.fuchsia: MotionPageTransitionsBuilder(),
     },
   );
+}
+
+/// Keeps custom animation preferences in sync with runtime platform changes.
+///
+/// Place this above the application's routes. MediaQuery does not expose the
+/// separate iOS Reduce Motion flag, so that signal needs its own dependency.
+class AppMotionPreferences extends StatefulWidget {
+  const AppMotionPreferences({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  State<AppMotionPreferences> createState() => _AppMotionPreferencesState();
+}
+
+class _AppMotionPreferencesState extends State<AppMotionPreferences>
+    with WidgetsBindingObserver {
+  late bool _platformReduced = AppMotion._platformReduced;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAccessibilityFeatures() {
+    final reduced = AppMotion._platformReduced;
+    if (_platformReduced != reduced) {
+      setState(() => _platformReduced = reduced);
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => _MotionPreferences(
+    platformReduced: _platformReduced,
+    child: widget.child,
+  );
+}
+
+class _MotionPreferences extends InheritedWidget {
+  const _MotionPreferences({
+    required this.platformReduced,
+    required super.child,
+  });
+
+  final bool platformReduced;
+
+  @override
+  bool updateShouldNotify(_MotionPreferences oldWidget) =>
+      platformReduced != oldWidget.platformReduced;
 }
 
 /// An entrance belongs to a mounted item, not every refresh or parent rebuild.
@@ -753,6 +817,7 @@ class _MotionSliverListState<T> extends State<MotionSliverList<T>> {
         _remove(index, oldWidget);
       }
     }
+    final retainedKeys = _visible.map(widget.itemKey).toSet();
     for (var index = 0; index < widget.items.length; index++) {
       final item = widget.items[index];
       final identity = widget.itemKey(item);
@@ -761,10 +826,14 @@ class _MotionSliverListState<T> extends State<MotionSliverList<T>> {
         _visible[index] = item;
         continue;
       }
-      final existing = _visible.indexWhere(
-        (entry) => widget.itemKey(entry) == identity,
-        index,
-      );
+      // New rows (including newly fetched pages) cannot need relocation. Avoid
+      // scanning the retained history for every inserted identity.
+      final existing = retainedKeys.contains(identity)
+          ? _visible.indexWhere(
+              (entry) => widget.itemKey(entry) == identity,
+              index,
+            )
+          : -1;
       if (existing >= 0) _remove(existing, oldWidget, relocating: true);
       _visible.insert(index, item);
       _listKey.currentState!.insertItem(
@@ -784,32 +853,33 @@ class _MotionSliverListState<T> extends State<MotionSliverList<T>> {
   }
 
   @override
-  Widget build(BuildContext context) => SliverAnimatedList(
-    key: _listKey,
-    initialItemCount: _visible.length,
-    findChildIndexCallback: (key) {
-      final index = _visible.indexWhere(
-        (item) => ValueKey(widget.itemKey(item)) == key,
-      );
-      return index < 0 ? null : index;
-    },
-    itemBuilder: (context, index, animation) {
-      final item = _visible[index];
-      return KeyedSubtree(
-        key: ValueKey(widget.itemKey(item)),
-        child: _rowTransition(
-          animation,
-          MotionEntrance(
-            index: index,
-            child: _MotionMeasure(
-              onSize: (size) => _heights[widget.itemKey(item)] = size.height,
-              child: widget.itemBuilder(context, item, index),
+  Widget build(BuildContext context) {
+    final indices = <Key, int>{
+      for (var index = 0; index < _visible.length; index++)
+        ValueKey(widget.itemKey(_visible[index])): index,
+    };
+    return SliverAnimatedList(
+      key: _listKey,
+      initialItemCount: _visible.length,
+      findChildIndexCallback: (key) => indices[key],
+      itemBuilder: (context, index, animation) {
+        final item = _visible[index];
+        return KeyedSubtree(
+          key: ValueKey(widget.itemKey(item)),
+          child: _rowTransition(
+            animation,
+            MotionEntrance(
+              index: index,
+              child: _MotionMeasure(
+                onSize: (size) => _heights[widget.itemKey(item)] = size.height,
+                child: widget.itemBuilder(context, item, index),
+              ),
             ),
           ),
-        ),
-      );
-    },
-  );
+        );
+      },
+    );
+  }
 }
 
 class _MotionMeasure extends SingleChildRenderObjectWidget {

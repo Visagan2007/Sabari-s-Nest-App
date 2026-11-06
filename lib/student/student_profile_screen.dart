@@ -11,7 +11,8 @@ import 'package:crop_image/crop_image.dart';
 import 'package:intl/intl.dart';
 
 import '../core/motion.dart';
-import '../main.dart'; // To access AppColors
+import '../core/app_theme.dart';
+import '../shared/bed_number.dart';
 import '../shared/bouncing_button.dart';
 import '../shared/frosted_glass_card.dart';
 import '../shared/theme_mode_slider.dart';
@@ -112,18 +113,8 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
     }
   }
 
-  String _formatBedNo(dynamic bedNo) {
-    if (bedNo == null) return '—';
-    final str = bedNo.toString().trim();
-    final upper = str.toUpperCase();
-    if (upper.length == 1 &&
-        upper.codeUnitAt(0) >= 65 &&
-        upper.codeUnitAt(0) <= 90) {
-      return (upper.codeUnitAt(0) - 64).toString();
-    }
-    final clean = str.replaceAll(RegExp(r'[^0-9]'), '');
-    return clean.isNotEmpty ? clean : str;
-  }
+  String _formatBedNo(Object? bedNo) =>
+      bedNo == null ? '—' : normalizedBedNumber(bedNo.toString().trim());
 
   Future<void> _pickAndUploadAvatar() async {
     if (_isUploadingAvatar || _avatarWriteUncertain) return;

@@ -106,5 +106,13 @@ keystore.properties
 /migrate_storage.js
 /scratch/
 
+# Local report renders and visual verification output. Keep preview source scripts visible.
+/tmp/pdfs/
+/tmp/verification/**/*.gif
+/tmp/verification/**/*.jpg
+/tmp/verification/**/*.png
+/tmp/verification/*-smoke.json
+/tmp/verification/update-outdated-*.json
+
 # Graphify generated knowledge graph and caches
 graphify-out/

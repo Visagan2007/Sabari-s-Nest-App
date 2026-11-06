@@ -1,9 +1,12 @@
 import 'dart:async';
 
+import 'package:flutter/widgets.dart';
+
 import 'app_error_handler.dart';
+import 'tab_activity_scope.dart';
 
 /// Serializes refreshes and merges a burst into at most one queued follow-up.
-class RefreshCoordinator {
+class RefreshCoordinator with WidgetsBindingObserver {
   RefreshCoordinator(
     this._load, {
     this.delay = const Duration(milliseconds: 300),
@@ -15,11 +18,58 @@ class RefreshCoordinator {
   Timer? _timer;
   bool _queued = false;
   bool _disposed = false;
+  bool _active = true;
+  bool _foreground = true;
+  bool _observing = false;
+  bool _dirty = false;
+  bool _automaticReady = false;
+
+  bool get _canSchedule => _active && _foreground;
+
+  /// Call from State.didChangeDependencies. Explicit [refresh] calls still run
+  /// immediately, including mutation reconciliation; only automatic work waits.
+  void bindTo(BuildContext context) {
+    if (_disposed) return;
+    if (!_observing) {
+      _observing = true;
+      final binding = WidgetsBinding.instance;
+      _foreground =
+          binding.lifecycleState == null ||
+          binding.lifecycleState == AppLifecycleState.resumed;
+      binding.addObserver(this);
+    }
+    setActive(TabActivityScope.isActiveOf(context));
+  }
+
+  void setActive(bool active) {
+    if (_disposed) return;
+    _active = active;
+    if (!_canSchedule) {
+      _timer?.cancel();
+    } else if (_dirty) {
+      schedule();
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _foreground = state == AppLifecycleState.resumed;
+    // Events can be lost while suspended. Reconcile once on the next visible
+    // foreground frame, even if no realtime invalidation was delivered.
+    _dirty = true;
+    setActive(_active);
+  }
 
   void schedule() {
     if (_disposed) return;
+    _dirty = true;
+    _automaticReady = false;
     _timer?.cancel();
+    if (!_canSchedule) return;
     _timer = Timer(delay, () {
+      if (_disposed || !_canSchedule || !_dirty) return;
+      _automaticReady = true;
+      if (_inFlight != null) return; // The current drain consumes dirty work.
       refresh().catchError((Object error, StackTrace stack) {
         reportAppError(error, source: 'Scheduled refresh');
       });
@@ -44,6 +94,8 @@ class RefreshCoordinator {
     StackTrace? lastStack;
     do {
       _queued = false;
+      _dirty = false;
+      _automaticReady = false;
       try {
         await _load();
         lastError = null;
@@ -51,7 +103,8 @@ class RefreshCoordinator {
         lastError = error;
         lastStack = stack;
       }
-    } while (_queued && !_disposed);
+    } while (!_disposed &&
+        (_queued || (_dirty && _canSchedule && _automaticReady)));
     _inFlight = null;
     if (lastError != null && !_disposed) {
       completion.completeError(lastError, lastStack);
@@ -63,5 +116,6 @@ class RefreshCoordinator {
   void dispose() {
     _disposed = true;
     _timer?.cancel();
+    if (_observing) WidgetsBinding.instance.removeObserver(this);
   }
 }

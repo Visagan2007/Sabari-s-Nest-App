@@ -17,6 +17,12 @@ uniform vec3 uTouch;
 uniform vec4 uRefraction;
 // edge distance, rim distance, center distance, ripple intensity.
 uniform vec4 uFalloff;
+// Drag lift is appended so the existing float uniform indices stay stable.
+uniform float uDrag;
+// Local origin in physical pixels, normalized age, and wave strength.
+uniform vec4 uRipple0;
+uniform vec4 uRipple1;
+uniform vec4 uRipple2;
 uniform sampler2D uBackdrop;
 out vec4 fragColor;
 
@@ -75,6 +81,29 @@ vec4 sampleBackdrop(vec2 point) {
   return texture(uBackdrop, uv);
 }
 
+vec2 waterRefraction(vec2 local, vec4 ripple) {
+  float progress = clamp(ripple.z, 0.0, 1.0);
+  if (ripple.w <= 0.0 || progress <= 0.0 || progress >= 1.0) {
+    return vec2(0.0);
+  }
+  float pixelRatio = max(uPixelRatio, 0.001);
+  vec2 delta = local - ripple.xy;
+  float distance = length(delta);
+  vec2 normal = delta / max(distance, 0.001);
+  vec2 farthest = max(ripple.xy, uBounds.zw - ripple.xy);
+  float bandWidth = 12.0 * pixelRatio;
+  float radius = progress * (length(farthest) + bandWidth * 2.0);
+  float band = (distance - radius) / bandWidth;
+  // A signed, localized crest displaces source pixels in opposite directions
+  // on either side of the advancing front. No ring or color is painted.
+  float wave = sin(band * 2.0) * exp(-band * band * 0.65) * 1.35;
+  float decay = smoothstep(0.0, 0.06, progress)
+      * pow(1.0 - progress, 0.65);
+  float intensity = clamp(uFalloff.w / 0.1, 0.0, 2.0);
+  return normal * wave * decay * 3.5 * pixelRatio
+      * clamp(ripple.w, 0.0, 1.0) * intensity;
+}
+
 void main() {
   vec2 point = FlutterFragCoord().xy;
   vec2 local = point - uBounds.xy;
@@ -94,19 +123,39 @@ void main() {
     vec2 lensPoint = local - uLens.xy;
     float lensDistance = capsule(lensPoint, uLens.zw);
     float inLens = 1.0 - smoothstep(-pixelRatio, 0.0, lensDistance);
+    float drag = clamp(uDrag, 0.0, 1.0);
     // As in button.js, the selected lens adds another refraction layer to the
     // parent-displaced backdrop; only pixels inside its own capsule receive it.
-    displacement += sourceRefraction(lensPoint, uLens.zw) * inLens * 0.65;
+    displacement += sourceRefraction(lensPoint, uLens.zw) * inLens
+        * (0.65 + drag * 0.45);
+    // Lift the dragged lens optically as well as geometrically. Sampling
+    // closer to its center magnifies the backdrop, with a smooth falloff
+    // before the rim so the surrounding bar retains its original optics.
+    float lensBody = smoothstep(0.0, min(uLens.z, uLens.w) * 0.35,
+        max(-lensDistance, 0.0));
+    vec2 lensCenter = lensPoint - uLens.zw * 0.5;
+    displacement -= lensCenter * lensBody * drag * 0.14;
   }
 
   vec2 touchDelta = local - uTouch.xy;
   float touchFalloff = exp(-dot(touchDelta, touchDelta)
       / pow(65.0 * pixelRatio, 2.0));
   displacement -= touchDelta * touchFalloff * uTouch.z * 0.025;
+  vec2 waterDisplacement = waterRefraction(local, uRipple0)
+      + waterRefraction(local, uRipple1)
+      + waterRefraction(local, uRipple2);
+  displacement += waterDisplacement;
 
   vec2 samplePoint = point + displacement * inGlass;
   // Blur is supplied before refraction by the composed Dart image filter.
-  // Texture sampling preserves premultiplied alpha; tint and light are Dart
-  // overlays, so transparent backdrop pixels remain correctly premultiplied.
-  fragColor = sampleBackdrop(samplePoint);
+  vec4 color = sampleBackdrop(samplePoint);
+  // A fixed light catches the traveling wave slope, including on flat scenes.
+  // It changes no alpha and adds no drawn ring or persistent surface border.
+  float glint = clamp(dot(waterDisplacement / pixelRatio, vec2(1.0, -0.65))
+      * 0.012, -0.04, 0.04) * inGlass;
+  if (glint != 0.0) {
+    color.rgb = clamp(color.rgb + vec3(glint) * color.a,
+        vec3(0.0), vec3(color.a));
+  }
+  fragColor = color;
 }

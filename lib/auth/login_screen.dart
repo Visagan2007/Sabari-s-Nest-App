@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../core/motion.dart';
-import '../main.dart'; // To access AppColors
+import '../core/app_theme.dart';
 import 'signup_screen.dart';
 import 'input_validation.dart';
 import '../shared/load_state.dart';

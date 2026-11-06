@@ -2,11 +2,12 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../core/motion.dart';
-import '../main.dart';
+import '../core/app_theme.dart';
 import '../shared/refresh_coordinator.dart';
 import '../shared/app_failure.dart';
 import '../shared/app_state_widgets.dart';
 import '../shared/load_state.dart';
+import '../shared/ticket_activity_panel.dart';
 
 class StudentTicketDetailScreen extends StatefulWidget {
   final String ticketId;
@@ -25,6 +26,7 @@ class _StudentTicketDetailScreenState extends State<StudentTicketDetailScreen> {
   bool _writeUncertain = false;
   late final _refresh = RefreshCoordinator(_loadTicketDetails);
   Map<String, dynamic>? _ticket;
+  int _activityRevision = 0;
   RealtimeChannel? _ticketChannel;
 
   @override
@@ -50,7 +52,26 @@ class _StudentTicketDetailScreenState extends State<StudentTicketDetailScreen> {
             _refresh.schedule();
           },
         )
-        .subscribe();
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'ticket_activity',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'ticket_id',
+            value: widget.ticketId,
+          ),
+          callback: (_) => _refresh.schedule(),
+        )
+        .subscribe((status, _) {
+          if (status == RealtimeSubscribeStatus.subscribed) _refresh.schedule();
+        });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _refresh.bindTo(context);
   }
 
   @override
@@ -89,6 +110,7 @@ class _StudentTicketDetailScreenState extends State<StudentTicketDetailScreen> {
         }
         setState(() {
           _ticket = ticketRes;
+          _activityRevision++;
           _writeUncertain = false;
         });
         _load.succeed(empty: ticketRes == null);
@@ -401,6 +423,10 @@ class _StudentTicketDetailScreenState extends State<StudentTicketDetailScreen> {
                       ),
                       const SizedBox(height: 16),
                     ],
+                    TicketActivityPanel(
+                      ticketId: widget.ticketId,
+                      revision: _activityRevision,
+                    ),
                   ],
                 ),
               ),

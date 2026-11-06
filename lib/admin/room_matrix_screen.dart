@@ -6,12 +6,15 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../core/motion.dart';
-import '../main.dart'; // AppColors, ThemeColors
+import '../shared/app_avatar.dart';
+import '../core/app_theme.dart';
+import '../shared/bed_number.dart';
 import '../shared/bouncing_button.dart';
 import '../shared/admin_actions_bus.dart';
 import '../shared/refresh_coordinator.dart';
 import '../shared/load_state.dart';
 import '../shared/app_state_widgets.dart';
+import '../shared/loading_skeletons.dart';
 import '../shared/app_failure.dart';
 import '../shared/app_error_handler.dart';
 
@@ -23,6 +26,7 @@ class RoomMatrixScreen extends StatefulWidget {
 }
 
 class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
+  final _roomScrollController = ScrollController();
   final _supabase = Supabase.instance.client;
   final _loadState = LoadStateController();
   bool _isUpdatingRoom = false;
@@ -108,7 +112,14 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _refresh.bindTo(context);
+  }
+
+  @override
   void dispose() {
+    _roomScrollController.dispose();
     _loadState.dispose();
     _roomActionState.dispose();
     _searchController.dispose();
@@ -145,18 +156,9 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
           final bed = r['bed_no'].toString().trim();
           occupants['${room}_$bed'] = r;
 
-          // Backward compatibility: If legacy bed is letter (e.g. 'A'), also map to numeric ('1')
-          final upper = bed.toUpperCase();
-          if (upper.length == 1 &&
-              upper.codeUnitAt(0) >= 65 &&
-              upper.codeUnitAt(0) <= 90) {
-            final numStr = (upper.codeUnitAt(0) - 64).toString();
-            occupants.putIfAbsent('${room}_$numStr', () => r);
-          } else {
-            final clean = bed.replaceAll(RegExp(r'[^0-9]'), '');
-            if (clean.isNotEmpty) {
-              occupants.putIfAbsent('${room}_$clean', () => r);
-            }
+          final numericAlias = legacyBedNumber(bed) ?? bedNumberDigits(bed);
+          if (numericAlias != null) {
+            occupants.putIfAbsent('${room}_$numericAlias', () => r);
           }
         }
       }
@@ -458,24 +460,13 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
                                     horizontal: 4,
                                     vertical: 4,
                                   ),
-                                  leading: CircleAvatar(
+                                  leading: AppAvatar(
                                     radius: 20,
+                                    imageUrl: resAvatar,
+                                    name: resName,
                                     backgroundColor: ThemeColors.mint100,
-                                    backgroundImage: resAvatar != null
-                                        ? NetworkImage(resAvatar)
-                                        : null,
-                                    child: resAvatar == null
-                                        ? Text(
-                                            resName.isNotEmpty
-                                                ? resName[0].toUpperCase()
-                                                : '?',
-                                            style: TextStyle(
-                                              color: ThemeColors.brand700,
-                                              fontWeight: FontWeight.bold,
-                                              fontSize: 15,
-                                            ),
-                                          )
-                                        : null,
+                                    foregroundColor: ThemeColors.brand700,
+                                    fontSize: 15,
                                   ),
                                   title: Text(
                                     resName,
@@ -1127,22 +1118,13 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
               const SizedBox(height: 20),
               Row(
                 children: [
-                  CircleAvatar(
+                  AppAvatar(
                     radius: 28,
+                    imageUrl: avatar,
+                    name: name,
                     backgroundColor: ThemeColors.mint100,
-                    backgroundImage: avatar != null
-                        ? NetworkImage(avatar)
-                        : null,
-                    child: avatar == null
-                        ? Text(
-                            name.isNotEmpty ? name[0].toUpperCase() : '?',
-                            style: TextStyle(
-                              color: ThemeColors.brand700,
-                              fontSize: 22,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          )
-                        : null,
+                    foregroundColor: ThemeColors.brand700,
+                    fontSize: 22,
                   ),
                   const SizedBox(width: 14),
                   Expanded(
@@ -1536,24 +1518,13 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
                             horizontal: 4,
                             vertical: 2,
                           ),
-                          leading: CircleAvatar(
+                          leading: AppAvatar(
                             radius: 18,
+                            imageUrl: avatar,
+                            name: name,
                             backgroundColor: ThemeColors.mint100,
-                            backgroundImage: avatar != null
-                                ? NetworkImage(avatar)
-                                : null,
-                            child: avatar == null
-                                ? Text(
-                                    name.isNotEmpty
-                                        ? name[0].toUpperCase()
-                                        : '?',
-                                    style: TextStyle(
-                                      color: ThemeColors.brand700,
-                                      fontWeight: FontWeight.bold,
-                                      fontSize: 13,
-                                    ),
-                                  )
-                                : null,
+                            foregroundColor: ThemeColors.brand700,
+                            fontSize: 13,
                           ),
                           title: Row(
                             children: [
@@ -1813,23 +1784,12 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
                                 horizontal: 4,
                                 vertical: 4,
                               ),
-                              leading: CircleAvatar(
+                              leading: AppAvatar(
                                 radius: 20,
+                                imageUrl: avatar,
+                                name: name,
                                 backgroundColor: ThemeColors.mint100,
-                                backgroundImage: avatar != null
-                                    ? NetworkImage(avatar)
-                                    : null,
-                                child: avatar == null
-                                    ? Text(
-                                        name.isNotEmpty
-                                            ? name[0].toUpperCase()
-                                            : '?',
-                                        style: TextStyle(
-                                          color: ThemeColors.brand700,
-                                          fontWeight: FontWeight.bold,
-                                        ),
-                                      )
-                                    : null,
+                                foregroundColor: ThemeColors.brand700,
                               ),
                               title: Text(
                                 name,
@@ -1945,76 +1905,97 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
         state: _loadState,
         onRetry: _fetchData,
         loadingLabel: 'Loading rooms…',
+        loadingSkeleton: const AppLoadingSkeleton.rooms(),
         child: RefreshIndicator(
           color: ThemeColors.brand700,
           onRefresh: _fetchData,
-          child: SingleChildScrollView(
-            physics: const AlwaysScrollableScrollPhysics(),
-            padding: const EdgeInsets.fromLTRB(18, 18, 18, 120),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                MotionSwitcher(
-                  animateSize: true,
-                  retainOutgoing: false,
-                  child: _requiresRoomRefresh
-                      ? Padding(
-                          padding: const EdgeInsets.all(12),
-                          child: Column(
-                            children: [
-                              const Text(
-                                'Refresh rooms to confirm the last result before making another change.',
-                                textAlign: TextAlign.center,
-                              ),
-                              MotionPress(
-                                child: TextButton(
-                                  onPressed: _fetchData,
-                                  child: const Text('Refresh rooms'),
+          child: Scrollbar(
+            controller: _roomScrollController,
+            child: CustomScrollView(
+              controller: _roomScrollController,
+              physics: const AlwaysScrollableScrollPhysics(),
+              slivers: [
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(18, 18, 18, 0),
+                  sliver: SliverList.list(
+                    children: [
+                      MotionSwitcher(
+                        animateSize: true,
+                        retainOutgoing: false,
+                        child: _requiresRoomRefresh
+                            ? Padding(
+                                padding: const EdgeInsets.all(12),
+                                child: Column(
+                                  children: [
+                                    const Text(
+                                      'Refresh rooms to confirm the last result before making another change.',
+                                      textAlign: TextAlign.center,
+                                    ),
+                                    MotionPress(
+                                      child: TextButton(
+                                        onPressed: _fetchData,
+                                        child: const Text('Refresh rooms'),
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                              ),
-                            ],
-                          ),
-                        )
-                      : const SizedBox.shrink(),
+                              )
+                            : const SizedBox.shrink(),
+                      ),
+                      MotionSwitcher(
+                        animateSize: true,
+                        retainOutgoing: false,
+                        child: _isUpdatingRoom
+                            ? ListenableBuilder(
+                                listenable: _roomActionState,
+                                builder: (context, child) => Padding(
+                                  padding: const EdgeInsets.all(12),
+                                  child: Text(
+                                    _roomActionState.isSlow
+                                        ? 'Room changes are taking longer than expected. Please wait before trying again.'
+                                        : 'Saving room changes…',
+                                  ),
+                                ),
+                              )
+                            : const SizedBox.shrink(),
+                      ),
+                      MotionEntrance(index: 0, child: _buildHeader()),
+                      const SizedBox(height: 18),
+                      MotionEntrance(index: 1, child: _buildOverviewCards()),
+                      MotionSwitcher(
+                        animateSize: true,
+                        retainOutgoing: false,
+                        child: _residents.isEmpty
+                            ? const AppEmptyState(
+                                title: 'No residents yet.',
+                                message: 'Vacant beds are available below.',
+                              )
+                            : const SizedBox.shrink(),
+                      ),
+                      if (_unassignedResidents.isNotEmpty) ...[
+                        const SizedBox(height: 14),
+                        MotionEntrance(
+                          index: 2,
+                          child: _buildUnassignedBanner(),
+                        ),
+                      ],
+                      const SizedBox(height: 18),
+                    ],
+                  ),
                 ),
-                MotionSwitcher(
-                  animateSize: true,
-                  retainOutgoing: false,
-                  child: _isUpdatingRoom
-                      ? ListenableBuilder(
-                          listenable: _roomActionState,
-                          builder: (context, child) => Padding(
-                            padding: const EdgeInsets.all(12),
-                            child: Text(
-                              _roomActionState.isSlow
-                                  ? 'Room changes are taking longer than expected. Please wait before trying again.'
-                                  : 'Saving room changes…',
-                            ),
-                          ),
-                        )
-                      : const SizedBox.shrink(),
+                PinnedHeaderSliver(
+                  child: ColoredBox(
+                    color: ThemeColors.surface,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(18, 8, 18, 12),
+                      child: _buildFilterAndSearchBar(),
+                    ),
+                  ),
                 ),
-                MotionEntrance(index: 0, child: _buildHeader()),
-                const SizedBox(height: 18),
-                MotionEntrance(index: 1, child: _buildOverviewCards()),
-                MotionSwitcher(
-                  animateSize: true,
-                  retainOutgoing: false,
-                  child: _residents.isEmpty
-                      ? const AppEmptyState(
-                          title: 'No residents yet.',
-                          message: 'Vacant beds are available below.',
-                        )
-                      : const SizedBox.shrink(),
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(18, 8, 18, 120),
+                  sliver: SliverToBoxAdapter(child: _buildFilteredFloors()),
                 ),
-                if (_unassignedResidents.isNotEmpty) ...[
-                  const SizedBox(height: 14),
-                  MotionEntrance(index: 2, child: _buildUnassignedBanner()),
-                ],
-                const SizedBox(height: 18),
-                MotionEntrance(index: 3, child: _buildFilterAndSearchBar()),
-                const SizedBox(height: 20),
-                _buildFilteredFloors(),
               ],
             ),
           ),
@@ -3108,20 +3089,13 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
             ),
             Row(
               children: [
-                CircleAvatar(
+                AppAvatar(
                   radius: 14,
+                  imageUrl: avatar,
+                  name: name,
                   backgroundColor: ThemeColors.mint100,
-                  backgroundImage: avatar != null ? NetworkImage(avatar) : null,
-                  child: avatar == null
-                      ? Text(
-                          name.isNotEmpty ? name[0].toUpperCase() : '?',
-                          style: TextStyle(
-                            color: ThemeColors.brand700,
-                            fontSize: 11,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        )
-                      : null,
+                  foregroundColor: ThemeColors.brand700,
+                  fontSize: 11,
                 ),
                 const SizedBox(width: 8),
                 Expanded(

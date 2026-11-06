@@ -519,6 +519,9 @@ void main() {
           return response(request, {'id': 'x'});
         }
         if (request.method == 'POST') return response(request, <Object>[]);
+        if (request.url.path.endsWith('/ticket_activity')) {
+          return response(request, <Object>[]);
+        }
         return response(request, {
           'id': 'x',
           'title': 'Fan issue',
@@ -532,7 +535,10 @@ void main() {
           const MaterialApp(home: StudentTicketDetailScreen(ticketId: 'x')),
         );
         await waitForText(tester, 'TKT-X');
-        final read = requests.singleWhere((request) => request.method == 'GET');
+        final read = requests.singleWhere(
+          (request) =>
+              request.method == 'GET' && request.url.path.endsWith('/tickets'),
+        );
         expect(read.url.queryParameters['student_id'], 'eq.$userId');
         await tester.ensureVisible(find.text('Cancel Ticket'));
         await tester.tap(find.text('Cancel Ticket'));

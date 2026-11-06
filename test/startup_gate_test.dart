@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hostel_admin/shared/animated_startup_splash.dart';
 import 'package:hostel_admin/shared/startup_gate.dart';
 
 void main() {
@@ -31,6 +32,7 @@ void main() {
 
     expect(find.text("Sabari's Nest"), findsOneWidget);
     expect(find.text('Opening your account…'), findsOneWidget);
+    expect(find.byType(AnimatedStartupSplash), findsOneWidget);
     expect(accountScreenBuilds, 0);
     expect(backgroundStarts, 0);
 
@@ -38,12 +40,108 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(find.text('Account ready'), findsOneWidget);
+    expect(find.byType(AnimatedStartupSplash), findsNothing);
     expect(backgroundStarts, 1);
     expect(notifications.isCompleted, isFalse);
 
     await tester.pump();
     expect(backgroundStarts, 1);
     notifications.complete();
+  });
+
+  testWidgets('slow startup keeps its status visible and finishes when ready', (
+    tester,
+  ) async {
+    final account = Completer<void>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: StartupGate(
+          initialize: () => account.future,
+          builder: (_) => const Scaffold(body: Text('Account ready')),
+        ),
+      ),
+    );
+    const slowMessage =
+        'This is taking longer than expected. Check your connection while we keep trying.';
+    expect(find.text(slowMessage), findsNothing);
+
+    await tester.pump(const Duration(seconds: 4));
+    expect(find.text(slowMessage), findsOneWidget);
+    expect(find.byType(AnimatedStartupSplash), findsOneWidget);
+
+    account.complete();
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('Account ready'), findsOneWidget);
+    expect(find.byType(AnimatedStartupSplash), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final preference in [
+    'reduced motion',
+    'accessible navigation',
+    'muted',
+  ]) {
+    testWidgets('startup animation stops for $preference', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(
+              disableAnimations: preference == 'reduced motion',
+              accessibleNavigation: preference == 'accessible navigation',
+            ),
+            child: TickerMode(enabled: preference != 'muted', child: child!),
+          ),
+          home: const AnimatedStartupSplash(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Opening your account…'), findsOneWidget);
+      expect(tester.binding.hasScheduledFrame, isFalse);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(seconds: 1));
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('startup splash fits a narrow screen with large text', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(
+            textScaler: const TextScaler.linear(2),
+            disableAnimations: true,
+          ),
+          child: child!,
+        ),
+        home: const AnimatedStartupSplash(slow: true),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text("Sabari's Nest"), findsOneWidget);
+    expect(find.text('Opening your account…'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('removing an animated startup splash disposes its ticker', (
+    tester,
+  ) async {
+    await tester.pumpWidget(const MaterialApp(home: AnimatedStartupSplash()));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 1));
+
+    expect(tester.binding.hasScheduledFrame, isFalse);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets(

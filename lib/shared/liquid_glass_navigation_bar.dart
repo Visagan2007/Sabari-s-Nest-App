@@ -2,9 +2,14 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
+import 'package:flutter/services.dart';
 
-import '../main.dart';
+import '../core/motion.dart';
+import '../core/app_theme.dart';
 import 'liquid_glass_backdrop.dart';
+import 'liquid_glass_bubble.dart';
+import 'liquid_glass_capture.dart' show LiquidGlassCapture;
 import 'liquid_glass_settings.dart';
 import 'liquid_glass_surface.dart';
 
@@ -27,12 +32,16 @@ class LiquidGlassNavigationBar extends StatefulWidget {
     required this.currentIndex,
     required this.onTap,
     required this.destinations,
+    this.onReselect,
+    this.captureBackdrop,
     this.glass = const LiquidGlassSettings(),
   }) : assert(destinations.length >= 2),
        assert(currentIndex >= 0 && currentIndex < destinations.length);
 
   final int currentIndex;
   final ValueChanged<int> onTap;
+  final VoidCallback? onReselect;
+  final LiquidGlassCapture? captureBackdrop;
   final List<LiquidGlassDestination> destinations;
   final LiquidGlassSettings glass;
 
@@ -43,36 +52,44 @@ class LiquidGlassNavigationBar extends StatefulWidget {
 
 class _LiquidGlassNavigationBarState extends State<LiquidGlassNavigationBar>
     with TickerProviderStateMixin {
-  static Future<ui.FragmentProgram>? _program;
-  late final AnimationController _selection = AnimationController(
+  static ui.FragmentProgram? _program;
+  late final AnimationController _selection = AnimationController.unbounded(
     vsync: this,
-    duration: const Duration(milliseconds: 440),
-    value: 1,
+    value: _target,
   );
-  late final AnimationController _pressure = AnimationController(
+  late final AnimationController _dragGlass = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 140),
-    reverseDuration: const Duration(milliseconds: 260),
+    duration: const Duration(milliseconds: 160),
+    reverseDuration: const Duration(milliseconds: 220),
+  );
+  late final AnimationController _edgeRefraction = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 100),
+    reverseDuration: const Duration(milliseconds: 160),
   );
   late Animation<double> _position;
   ui.FragmentShader? _shader;
-  Offset _touch = const Offset(180, 34);
   bool _reduceMotion = false;
+  final _gestureKey = GlobalKey();
+  bool _dragAllowed = false;
+  double? _dragFraction;
+  int? _dragIndex;
+  TextDirection? _dragDirection;
 
   double get _target => widget.currentIndex / (widget.destinations.length - 1);
-
   @override
   void initState() {
     super.initState();
-    _position = AlwaysStoppedAnimation(_target);
+    _position = _selection;
     if (ui.ImageFilter.isShaderFilterSupported) _loadShader();
   }
 
   Future<void> _loadShader() async {
     try {
-      final program = await (_program ??= ui.FragmentProgram.fromAsset(
-        'shaders/liquid_glass.frag',
-      ));
+      final program =
+          _program ??
+          await ui.FragmentProgram.fromAsset('shaders/liquid_glass.frag');
+      _program = program;
       if (!mounted) return;
       setState(() => _shader = program.fragmentShader());
     } catch (error) {
@@ -85,34 +102,158 @@ class _LiquidGlassNavigationBarState extends State<LiquidGlassNavigationBar>
   void didChangeDependencies() {
     super.didChangeDependencies();
     _reduceMotion =
-        MediaQuery.disableAnimationsOf(context) ||
+        AppMotion.reducedOf(context) ||
         MediaQuery.accessibleNavigationOf(context);
+    if (_dragFraction != null && _dragDirection != Directionality.of(context)) {
+      final fraction = _dragFraction!;
+      _dragFraction = null;
+      _dragIndex = null;
+      _releaseDragGlass();
+      _edgeRefraction.reverse();
+      _animateTo(_target, from: fraction);
+    }
     if (_reduceMotion) {
-      _selection.value = 1;
-      _pressure.value = 0;
+      _selection.value = _target;
+      _dragGlass.value = 0;
+      _edgeRefraction.value = 0;
     }
   }
 
   @override
   void didUpdateWidget(covariant LiquidGlassNavigationBar oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.destinations.length != widget.destinations.length &&
+        _dragFraction != null) {
+      final fraction = _dragFraction!;
+      _dragFraction = null;
+      _dragIndex = null;
+      _releaseDragGlass();
+      _edgeRefraction.reverse();
+      _animateTo(_target, from: fraction);
+      return;
+    }
     if (oldWidget.currentIndex != widget.currentIndex ||
         oldWidget.destinations.length != widget.destinations.length) {
-      _position = Tween<double>(begin: _position.value, end: _target)
-          .chain(CurveTween(curve: const Cubic(0.22, 1, 0.36, 1)))
-          .animate(_selection);
-      if (_reduceMotion) {
-        _selection.value = 1;
-      } else {
-        _selection.forward(from: 0);
-      }
+      if (_dragFraction == null) _animateTo(_target);
+    }
+  }
+
+  void _animateTo(double target, {double? from}) {
+    final start = from ?? _selection.value;
+    final velocity = from == null ? _selection.velocity.clamp(-6.0, 6.0) : 0.0;
+    _selection.stop();
+    _selection.value = start;
+    if (_reduceMotion) {
+      _selection.value = target;
+    } else {
+      _selection.animateWith(
+        SpringSimulation(
+          const SpringDescription(mass: 1, stiffness: 440, damping: 34),
+          start,
+          target,
+          velocity,
+          tolerance: const Tolerance(distance: 0.0001, velocity: 0.001),
+        ),
+      );
+    }
+  }
+
+  void _activate(int index) {
+    if (index == widget.currentIndex) {
+      (widget.onReselect ?? () => widget.onTap(index))();
+      return;
+    }
+    HapticFeedback.selectionClick();
+    widget.onTap(index);
+  }
+
+  double _fractionAt(Offset position) {
+    final box = _gestureKey.currentContext!.findRenderObject()! as RenderBox;
+    final contentWidth = math.max(1.0, box.size.width - 10);
+    final tabWidth = contentWidth / widget.destinations.length;
+    final physical =
+        ((position.dx - 5 - tabWidth / 2) / (contentWidth - tabWidth)).clamp(
+          0.0,
+          1.0,
+        );
+    return Directionality.of(context) == TextDirection.rtl
+        ? 1 - physical
+        : physical;
+  }
+
+  Offset _barLocal(Offset globalPosition) {
+    final box = _gestureKey.currentContext!.findRenderObject()! as RenderBox;
+    return box.globalToLocal(globalPosition);
+  }
+
+  void _prepareDrag(DragDownDetails details) {
+    final box = _gestureKey.currentContext!.findRenderObject()! as RenderBox;
+    final position = box.globalToLocal(details.globalPosition);
+    final index = (_fractionAt(position) * (widget.destinations.length - 1))
+        .round();
+    // Eligibility belongs to the tab pressed, even if the finger later crosses
+    // the selected tab before the drag recognizer accepts the gesture.
+    _dragAllowed =
+        (Offset.zero & box.size).deflate(5).contains(position) &&
+        index == widget.currentIndex;
+    if (_dragAllowed && !_reduceMotion) _dragGlass.forward();
+  }
+
+  void _startDrag(DragStartDetails details) {
+    if (!mounted || !_dragAllowed) return;
+    _selection.stop();
+    if (!_reduceMotion) {
+      _dragGlass.forward();
+      _edgeRefraction.forward();
+    }
+    _dragDirection = Directionality.of(context);
+    _dragIndex = widget.currentIndex;
+    _updateDrag(_barLocal(details.globalPosition));
+  }
+
+  void _updateDrag(Offset position) {
+    if (!mounted) return;
+    final fraction = _fractionAt(position);
+    final index = (fraction * (widget.destinations.length - 1)).round();
+    if (index != _dragIndex) HapticFeedback.selectionClick();
+    setState(() {
+      _dragFraction = fraction;
+      _dragIndex = index;
+    });
+  }
+
+  void _finishDrag({bool cancelled = false}) {
+    _dragAllowed = false;
+    if (!mounted || _dragFraction == null) return;
+    final fraction = _dragFraction!;
+    final index = _dragIndex!;
+    setState(() {
+      _dragFraction = null;
+      _dragIndex = null;
+      _releaseDragGlass();
+      _edgeRefraction.reverse();
+      _animateTo(
+        cancelled ? _target : index / (widget.destinations.length - 1),
+        from: fraction,
+      );
+    });
+    if (!cancelled && index != widget.currentIndex) widget.onTap(index);
+  }
+
+  void _releaseDragGlass() {
+    if (!mounted) return;
+    if (_reduceMotion) {
+      _dragGlass.value = 0;
+    } else {
+      _dragGlass.reverse();
     }
   }
 
   @override
   void dispose() {
     _selection.dispose();
-    _pressure.dispose();
+    _dragGlass.dispose();
+    _edgeRefraction.dispose();
     _shader?.dispose();
     super.dispose();
   }
@@ -127,7 +268,8 @@ class _LiquidGlassNavigationBarState extends State<LiquidGlassNavigationBar>
         68.0,
         44 + MediaQuery.textScalerOf(context).scale(11) * 1.2,
       );
-      final radius = BorderRadius.circular(height / 2);
+      const overhang = 8.0;
+      final labelHeight = MediaQuery.textScalerOf(context).scale(11) * 1.2;
       return SafeArea(
         top: false,
         child: Padding(
@@ -136,172 +278,224 @@ class _LiquidGlassNavigationBarState extends State<LiquidGlassNavigationBar>
             heightFactor: 1,
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 560),
-              child: CustomPaint(
-                painter: LiquidGlassShadowPainter(isDark: isDark),
-                child: ClipRRect(
-                  borderRadius: radius,
-                  child: Listener(
-                    onPointerDown: (event) {
-                      setState(() => _touch = event.localPosition);
-                      if (!_reduceMotion) _pressure.forward();
-                    },
-                    onPointerMove: (event) =>
-                        setState(() => _touch = event.localPosition),
-                    onPointerUp: (_) => _pressure.reverse(),
-                    onPointerCancel: (_) => _pressure.reverse(),
-                    child: AnimatedBuilder(
-                      animation: Listenable.merge([_selection, _pressure]),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          for (
-                            var index = 0;
-                            index < widget.destinations.length;
-                            index++
-                          )
-                            Expanded(
-                              child: _GlassTab(
-                                key: ValueKey('liquid-glass-tab-$index'),
-                                destination: widget.destinations[index],
-                                selected: widget.currentIndex == index,
-                                accent: accent,
-                                reduceMotion: _reduceMotion,
-                                onTap: () => widget.onTap(index),
-                              ),
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                excludeFromSemantics: true,
+                onHorizontalDragDown: _prepareDrag,
+                onHorizontalDragStart: _startDrag,
+                onHorizontalDragUpdate: (details) {
+                  if (_dragFraction != null) {
+                    _updateDrag(_barLocal(details.globalPosition));
+                  }
+                },
+                onHorizontalDragEnd: (_) => _finishDrag(),
+                onHorizontalDragCancel: () => _finishDrag(cancelled: true),
+                child: Listener(
+                  onPointerUp: (_) => _releaseDragGlass(),
+                  onPointerCancel: (_) {
+                    _releaseDragGlass();
+                    _finishDrag(cancelled: true);
+                  },
+                  child: AnimatedBuilder(
+                    animation: Listenable.merge([
+                      _selection,
+                      _dragGlass,
+                      _edgeRefraction,
+                    ]),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        for (
+                          var index = 0;
+                          index < widget.destinations.length;
+                          index++
+                        )
+                          Expanded(
+                            child: _GlassTab(
+                              key: ValueKey('liquid-glass-tab-$index'),
+                              destination: widget.destinations[index],
+                              selected:
+                                  (_dragIndex ?? widget.currentIndex) == index,
+                              accent: accent,
+                              reduceMotion: _reduceMotion,
+                              onTap: () => _activate(index),
                             ),
-                        ],
-                      ),
-                      builder: (context, tabs) {
-                        final fraction = _position.value;
+                          ),
+                      ],
+                    ),
+                    builder: (context, tabs) => LayoutBuilder(
+                      builder: (context, constraints) {
+                        final fraction = _dragFraction ?? _position.value;
+                        final drag = highContrast || _reduceMotion
+                            ? 0.0
+                            : Curves.easeOutCubic.transform(_dragGlass.value);
                         final rtl =
                             Directionality.of(context) == TextDirection.rtl;
-                        final content = LiquidGlassSurface(
+                        final physicalFraction = rtl ? 1 - fraction : fraction;
+                        final lane =
+                            (constraints.maxWidth - 10) /
+                            widget.destinations.length;
+                        final idleWidth = math.min(46.0, lane - 8);
+                        final lensWidth = idleWidth * (1 + drag * 0.52);
+                        final lensHeight = 32.0 * (1 + drag * 0.75);
+                        final center =
+                            5 +
+                            lane / 2 +
+                            lane *
+                                (widget.destinations.length - 1) *
+                                physicalFraction;
+                        final lensCenter = center.clamp(
+                          math.max(lensWidth / 2 - 10, 0.0),
+                          math.min(
+                            constraints.maxWidth - lensWidth / 2 + 10,
+                            constraints.maxWidth,
+                          ),
+                        );
+                        final lensBounds = Rect.fromCenter(
+                          center: Offset(
+                            lensCenter.toDouble(),
+                            overhang +
+                                (height - labelHeight - 6) / 2 +
+                                drag * 6,
+                          ),
+                          width: lensWidth,
+                          height: lensHeight,
+                        );
+                        Widget bar = LiquidGlassSurface(
                           isDark: isDark,
                           highContrast: highContrast,
-                          touch: _touch,
-                          press: _pressure.value,
-                          child: Container(
-                            height: height,
-                            padding: const EdgeInsets.all(5),
-                            child: Stack(
-                              fit: StackFit.expand,
-                              children: [
-                                IgnorePointer(
-                                  child: Align(
-                                    key: const ValueKey(
-                                      'liquid-glass-selection',
+                          touch: Offset.zero,
+                          press: 0,
+                          child: SizedBox(key: _gestureKey, height: height),
+                        );
+                        if (!highContrast) {
+                          if (_shader != null &&
+                              ui.ImageFilter.isShaderFilterSupported) {
+                            bar = LiquidGlassBackdrop(
+                              shader: _shader!,
+                              pixelRatio: MediaQuery.devicePixelRatioOf(
+                                context,
+                              ),
+                              lensFraction: physicalFraction,
+                              destinationCount: widget.destinations.length,
+                              selectionLens: false,
+                              touch: Offset.zero,
+                              press: 0,
+                              drag: drag,
+                              settings: widget.glass,
+                              child: bar,
+                            );
+                          } else {
+                            bar = BackdropFilter(
+                              filter: ui.ImageFilter.blur(
+                                sigmaX: widget.glass.blurSigma,
+                                sigmaY: widget.glass.blurSigma,
+                              ),
+                              child: bar,
+                            );
+                          }
+                        }
+                        return SizedBox(
+                          height: height + overhang * 2,
+                          child: Stack(
+                            clipBehavior: Clip.none,
+                            children: [
+                              Positioned(
+                                top: overhang,
+                                left: 0,
+                                right: 0,
+                                height: height,
+                                child: IgnorePointer(
+                                  child: CustomPaint(
+                                    painter: LiquidGlassShadowPainter(
+                                      isDark: isDark,
                                     ),
-                                    alignment: AlignmentDirectional(
-                                      -1 + 2 * fraction,
-                                      0,
+                                    child: ClipRRect(
+                                      borderRadius: BorderRadius.circular(
+                                        height / 2,
+                                      ),
+                                      child: bar,
                                     ),
-                                    child: FractionallySizedBox(
-                                      widthFactor:
-                                          1 / widget.destinations.length,
-                                      child: Padding(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 1,
+                                  ),
+                                ),
+                              ),
+                              if (!highContrast)
+                                Positioned.fromRect(
+                                  key: const ValueKey('liquid-glass-pill-fill'),
+                                  rect: lensBounds,
+                                  child: IgnorePointer(
+                                    child: ClipRRect(
+                                      borderRadius: BorderRadius.circular(
+                                        lensHeight / 2,
+                                      ),
+                                      child: BackdropFilter(
+                                        filter: ui.ImageFilter.blur(
+                                          sigmaX: 1.2 * (1 - drag),
+                                          sigmaY: 1.2 * (1 - drag),
                                         ),
-                                        child: Transform.scale(
-                                          scaleX: 1 + _pressure.value * 0.025,
-                                          scaleY: 1 - _pressure.value * 0.025,
-                                          child: Container(
-                                            height: height - 18,
-                                            decoration: BoxDecoration(
-                                              borderRadius: radius,
-                                              color: highContrast
-                                                  ? accent.withValues(
-                                                      alpha: isDark
-                                                          ? 0.18
-                                                          : 0.12,
-                                                    )
-                                                  : Colors.white.withValues(
-                                                      alpha: isDark
-                                                          ? 0.025
-                                                          : 0.08,
-                                                    ),
-                                              border: highContrast
-                                                  ? Border.all(
-                                                      color: accent,
-                                                      width: 1.5,
-                                                    )
-                                                  : Border.all(
-                                                      color: Colors.white
-                                                          .withValues(
-                                                            alpha: isDark
-                                                                ? 0.12
-                                                                : 0.72,
-                                                          ),
-                                                      width: 0.7,
-                                                    ),
-                                              boxShadow: highContrast
-                                                  ? null
-                                                  : [
-                                                      BoxShadow(
-                                                        color: Colors.black
-                                                            .withValues(
-                                                              alpha: isDark
-                                                                  ? 0.14
-                                                                  : 0.045,
-                                                            ),
-                                                        blurRadius: 8,
-                                                        offset: const Offset(
-                                                          0,
-                                                          2,
-                                                        ),
-                                                      ),
-                                                    ],
-                                              gradient: highContrast
-                                                  ? null
-                                                  : LinearGradient(
-                                                      begin: Alignment.topLeft,
-                                                      end:
-                                                          Alignment.bottomRight,
-                                                      colors: [
-                                                        Colors.white.withValues(
-                                                          alpha: isDark
-                                                              ? 0.07
-                                                              : 0.48,
-                                                        ),
-                                                        Colors.white.withValues(
-                                                          alpha: isDark
-                                                              ? 0.025
-                                                              : 0.12,
-                                                        ),
-                                                      ],
-                                                    ),
-                                            ),
-                                          ),
+                                        child: ColoredBox(
+                                          color:
+                                              (isDark
+                                                      ? Colors.white
+                                                      : Color.lerp(
+                                                          Colors.white,
+                                                          Colors.black,
+                                                          drag,
+                                                        )!)
+                                                  .withValues(
+                                                    alpha: isDark
+                                                        ? 0.035 + 0.02 * drag
+                                                        : 0.07 + 0.04 * drag,
+                                                  ),
                                         ),
                                       ),
                                     ),
                                   ),
                                 ),
-                                tabs!,
-                              ],
-                            ),
+                              Positioned(
+                                key: const ValueKey('liquid-glass-actions'),
+                                top: overhang + 5,
+                                left: 5,
+                                right: 5,
+                                height: height - 10,
+                                child: tabs!,
+                              ),
+                              Positioned.fromRect(
+                                key: const ValueKey('liquid-glass-selection'),
+                                rect: lensBounds,
+                                child: IgnorePointer(
+                                  child: LiquidGlassBubbleBackdrop(
+                                    pixelRatio: MediaQuery.devicePixelRatioOf(
+                                      context,
+                                    ),
+                                    lift: drag,
+                                    refraction: highContrast || _reduceMotion
+                                        ? 0
+                                        : Curves.easeOut.transform(
+                                            _edgeRefraction.value,
+                                          ),
+                                    motion:
+                                        _reduceMotion || _dragFraction != null
+                                        ? 0
+                                        : (_selection.velocity * 0.14).clamp(
+                                            -1.0,
+                                            1.0,
+                                          ),
+                                    child: LiquidGlassSelectionLens(
+                                      height: lensHeight,
+                                      isDark: isDark,
+                                      highContrast: highContrast,
+                                      accent: accent,
+                                      drag: drag,
+                                      frosted: !ui
+                                          .ImageFilter
+                                          .isShaderFilterSupported,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
-                        );
-                        if (highContrast) return content;
-                        if (_shader != null &&
-                            ui.ImageFilter.isShaderFilterSupported) {
-                          return LiquidGlassBackdrop(
-                            shader: _shader!,
-                            pixelRatio: MediaQuery.devicePixelRatioOf(context),
-                            lensFraction: rtl ? 1 - fraction : fraction,
-                            destinationCount: widget.destinations.length,
-                            touch: _touch,
-                            press: _pressure.value,
-                            settings: widget.glass,
-                            child: content,
-                          );
-                        }
-                        return BackdropFilter(
-                          filter: ui.ImageFilter.blur(
-                            sigmaX: widget.glass.blurSigma,
-                            sigmaY: widget.glass.blurSigma,
-                          ),
-                          child: content,
                         );
                       },
                     ),
@@ -388,7 +582,7 @@ class _GlassTabState extends State<_GlassTab> {
                       size: 22,
                       color: color,
                     ),
-                    const SizedBox(height: 3),
+                    const SizedBox(height: 6),
                     Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 2),
                       child: Text(

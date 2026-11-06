@@ -4,8 +4,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:hostel_admin/main.dart';
+import 'package:hostel_admin/core/app_theme.dart';
 import 'package:hostel_admin/shared/liquid_glass_navigation_bar.dart';
+import 'package:hostel_admin/shared/liquid_glass_bubble.dart';
+import 'package:hostel_admin/shared/liquid_glass_surface.dart';
 
 const _destinations = [
   LiquidGlassDestination(
@@ -44,6 +46,7 @@ Widget _harness({
   bool disableAnimations = false,
   bool highContrast = false,
   TextDirection direction = TextDirection.ltr,
+  VoidCallback? onReselect,
 }) {
   var currentIndex = initialIndex;
   return MaterialApp(
@@ -62,6 +65,7 @@ Widget _harness({
         bottomNavigationBar: LiquidGlassNavigationBar(
           currentIndex: currentIndex,
           destinations: _destinations,
+          onReselect: onReselect,
           onTap: (index) {
             taps.add(index);
             setState(() => currentIndex = index);
@@ -72,12 +76,16 @@ Widget _harness({
   );
 }
 
-Finder _selectionLens() => find
-    .descendant(
-      of: find.byKey(const ValueKey('liquid-glass-selection')),
-      matching: find.byType(FractionallySizedBox),
-    )
-    .first;
+Finder _selectionLens() => find.byKey(const ValueKey('liquid-glass-selection'));
+
+Rect _selectionPaintBounds(WidgetTester tester) => tester.getRect(
+  find
+      .descendant(
+        of: find.byKey(const ValueKey('liquid-glass-selection')),
+        matching: find.byType(LiquidGlassSelectionLens),
+      )
+      .first,
+);
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -217,6 +225,556 @@ void main() {
     expect(taps, [3, 3]);
     expect(tester.takeException(), isNull);
   });
+
+  for (final direction in TextDirection.values) {
+    testWidgets(
+      'inactive tab presses cannot start drag selection in ${direction.name}',
+      (tester) async {
+        final vibrations = <Object?>[];
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(SystemChannels.platform, (
+          call,
+        ) async {
+          if (call.method == 'HapticFeedback.vibrate') {
+            vibrations.add(call.arguments);
+          }
+          return null;
+        });
+        addTearDown(
+          () =>
+              messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+        );
+        final taps = <int>[];
+        var reselects = 0;
+        await tester.pumpWidget(
+          _harness(
+            taps: taps,
+            initialIndex: 2,
+            direction: direction,
+            onReselect: () => reselects++,
+          ),
+        );
+        await tester.pumpAndSettle();
+        final idle = _selectionPaintBounds(tester);
+        final selectedCenter = tester.getCenter(_tab(2));
+
+        for (final cancel in [false, true]) {
+          final gesture = await tester.startGesture(tester.getCenter(_tab(1)));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 200));
+          expect(_selectionPaintBounds(tester), idle);
+
+          // Crossing the selected tab must not enable an inactive-origin drag.
+          for (final index in [2, 4]) {
+            await gesture.moveTo(tester.getCenter(_tab(index)));
+            await tester.pumpAndSettle();
+            expect(
+              tester.getCenter(_selectionLens()).dx,
+              closeTo(selectedCenter.dx, 1),
+            );
+            expect(_selectionPaintBounds(tester), idle);
+            expect(taps, isEmpty);
+            expect(reselects, 0);
+            expect(vibrations, isEmpty);
+          }
+          if (cancel) {
+            await gesture.cancel();
+          } else {
+            await gesture.up();
+          }
+          await tester.pumpAndSettle();
+          expect(_selectionPaintBounds(tester), idle);
+          expect(taps, isEmpty);
+          expect(reselects, 0);
+          expect(vibrations, isEmpty);
+        }
+
+        await tester.tap(_tab(1));
+        await tester.pumpAndSettle();
+        expect(taps, [1]);
+        expect(vibrations, ['HapticFeedbackType.selectionClick']);
+
+        final selectedDrag = await tester.startGesture(
+          tester.getCenter(_tab(1)),
+        );
+        await selectedDrag.moveTo(tester.getCenter(_tab(3)));
+        await tester.pump();
+        expect(
+          tester.getCenter(_selectionLens()).dx,
+          closeTo(tester.getCenter(_tab(3)).dx, 1),
+        );
+        expect(taps, [1]);
+        await selectedDrag.up();
+        await tester.pumpAndSettle();
+        expect(taps, [1, 3]);
+        expect(reselects, 0);
+        expect(vibrations, hasLength(2));
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
+  testWidgets('drag follows the finger and commits once on release', (
+    tester,
+  ) async {
+    final taps = <int>[];
+    var reselects = 0;
+    await tester.pumpWidget(
+      _harness(taps: taps, onReselect: () => reselects++),
+    );
+    final position = Offset.lerp(
+      tester.getCenter(_tab(1)),
+      tester.getCenter(_tab(2)),
+      0.35,
+    )!;
+    final gesture = await tester.startGesture(tester.getCenter(_tab(0)));
+    await gesture.moveTo(position);
+    await tester.pump();
+
+    expect(taps, isEmpty);
+    expect(reselects, 0);
+    expect(tester.getCenter(_selectionLens()).dx, closeTo(position.dx, 1));
+    expect(
+      tester.getCenter(_selectionLens()).dx,
+      greaterThan(tester.getCenter(_tab(1)).dx),
+    );
+
+    await gesture.moveTo(tester.getCenter(_tab(3)));
+    await tester.pump();
+    expect(taps, isEmpty);
+    await gesture.up();
+    await tester.pumpAndSettle();
+
+    expect(taps, [3]);
+    expect(reselects, 0);
+    expect(
+      tester.getCenter(_selectionLens()).dx,
+      closeTo(tester.getCenter(_tab(3)).dx, 1),
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('idle pill covers the icon and leaves the label outside', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(_harness(taps: <int>[], initialIndex: 2));
+    await tester.pumpAndSettle();
+    final lens = _selectionPaintBounds(tester);
+    final icon = tester.getRect(
+      find.descendant(of: _tab(2), matching: find.byType(Icon)),
+    );
+    final label = tester.getRect(
+      find.descendant(of: _tab(2), matching: find.byType(Text)),
+    );
+    expect(lens.contains(icon.topLeft), isTrue);
+    expect(lens.contains(icon.bottomRight), isTrue);
+    expect(lens.bottom, lessThan(label.top));
+    expect(lens.width, lessThan(tester.getSize(_tab(2)).width));
+    final gesture = await tester.startGesture(icon.center);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(
+      tester
+          .widget<LiquidGlassBubbleBackdrop>(
+            find.byType(LiquidGlassBubbleBackdrop),
+          )
+          .refraction,
+      0,
+    );
+    await gesture.moveTo(tester.getCenter(_tab(0)));
+    await tester.pumpAndSettle();
+    final held = _selectionPaintBounds(tester);
+    expect(held.left, greaterThanOrEqualTo(0));
+    expect(held.right, lessThanOrEqualTo(400));
+    expect(held.width, greaterThan(lens.width * 1.4));
+    expect(held.height, greaterThan(lens.height * 1.6));
+    expect(
+      tester
+          .widget<LiquidGlassBubbleBackdrop>(
+            find.byType(LiquidGlassBubbleBackdrop),
+          )
+          .refraction,
+      greaterThan(0.95),
+    );
+    await gesture.cancel();
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<LiquidGlassBubbleBackdrop>(
+            find.byType(LiquidGlassBubbleBackdrop),
+          )
+          .refraction,
+      0,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('reversing an interrupted transition preserves lens position', (
+    tester,
+  ) async {
+    final taps = <int>[];
+    await tester.pumpWidget(_harness(taps: taps));
+    await tester.tap(_tab(4));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 90));
+    final before = tester.getCenter(_selectionLens());
+    final secondTap = await tester.startGesture(tester.getCenter(_tab(1)));
+    await secondTap.up();
+    await tester.pump();
+    expect((tester.getCenter(_selectionLens()) - before).distance, lessThan(1));
+    await tester.pumpAndSettle();
+    expect(taps, [4, 1]);
+    expect(
+      tester.getCenter(_selectionLens()).dx,
+      closeTo(tester.getCenter(_tab(1)).dx, 1),
+    );
+    expect(tester.binding.hasScheduledFrame, isFalse);
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final cancel in [false, true]) {
+    testWidgets(
+      'held drag enlarges the glass lens and restores it on ${cancel ? 'cancel' : 'release'}',
+      (tester) async {
+        final taps = <int>[];
+        await tester.pumpWidget(_harness(taps: taps, initialIndex: 1));
+        await tester.pumpAndSettle();
+        final idle = _selectionPaintBounds(tester).size;
+        final gesture = await tester.startGesture(tester.getCenter(_tab(1)));
+        await gesture.moveTo(tester.getCenter(_tab(3)));
+        await tester.pumpAndSettle();
+        final held = _selectionPaintBounds(tester).size;
+
+        expect(held.width, greaterThan(idle.width * 1.15));
+        expect(held.height, greaterThan(idle.height * 1.15));
+        expect(taps, isEmpty);
+
+        if (cancel) {
+          await gesture.cancel();
+        } else {
+          await gesture.up();
+        }
+        await tester.pumpAndSettle();
+        final settled = _selectionPaintBounds(tester).size;
+        expect(settled.width, closeTo(idle.width, 0.1));
+        expect(settled.height, closeTo(idle.height, 0.1));
+        expect(taps, cancel ? isEmpty : [3]);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
+  testWidgets('holding the active pill lifts it until pointer release', (
+    tester,
+  ) async {
+    final taps = <int>[];
+    var reselects = 0;
+    await tester.pumpWidget(
+      _harness(taps: taps, initialIndex: 1, onReselect: () => reselects++),
+    );
+    await tester.pumpAndSettle();
+    final idle = _selectionPaintBounds(tester).size;
+    final gesture = await tester.startGesture(tester.getCenter(_tab(1)));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    final held = _selectionPaintBounds(tester).size;
+    expect(held.width, greaterThan(idle.width * 1.15));
+    expect(held.height, greaterThan(idle.height * 1.15));
+    expect(taps, isEmpty);
+    expect(reselects, 0);
+    await gesture.up();
+    await tester.pumpAndSettle();
+    final settled = _selectionPaintBounds(tester).size;
+    expect(settled.width, closeTo(idle.width, 0.1));
+    expect(settled.height, closeTo(idle.height, 0.1));
+    expect(taps, isEmpty);
+    expect(reselects, 1);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'edge refraction and pill drags keep other icons and labels fixed',
+    (tester) async {
+      final taps = <int>[];
+      await tester.pumpWidget(_harness(taps: taps));
+      await tester.pumpAndSettle();
+      final content = [
+        for (var index = 1; index < _destinations.length; index++) ...[
+          find.descendant(of: _tab(index), matching: find.byType(Icon)),
+          find.descendant(of: _tab(index), matching: find.byType(Text)),
+        ],
+      ];
+      final idle = content.map(tester.getCenter).toList();
+      final gesture = await tester.startGesture(tester.getCenter(_tab(0)));
+      await tester.pump();
+      for (var frame = 0; frame < 9; frame++) {
+        if (frame == 2) await gesture.moveTo(tester.getCenter(_tab(2)));
+        if (frame == 4) await gesture.moveTo(tester.getCenter(_tab(4)));
+        await tester.pump(const Duration(milliseconds: 100));
+        for (var index = 0; index < content.length; index++) {
+          expect(
+            (tester.getCenter(content[index]) - idle[index]).distance,
+            lessThan(0.1),
+          );
+        }
+      }
+      expect(taps, isEmpty);
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(taps, [4]);
+      expect(tester.binding.hasScheduledFrame, isFalse);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  for (final reduced in [false, true]) {
+    testWidgets(
+      'drag keeps high-contrast actions usable with reduced motion $reduced',
+      (tester) async {
+        tester.view.physicalSize = const Size(320, 640);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        final taps = <int>[];
+        await tester.pumpWidget(
+          _harness(
+            taps: taps,
+            highContrast: true,
+            textScale: 2,
+            disableAnimations: reduced,
+          ),
+        );
+        await tester.pumpAndSettle();
+        final idle = _selectionPaintBounds(tester).size;
+        final gesture = await tester.startGesture(tester.getCenter(_tab(0)));
+        await gesture.moveTo(tester.getCenter(_tab(2)));
+        await tester.pumpAndSettle();
+
+        expect(
+          tester.getCenter(_selectionLens()).dx,
+          closeTo(tester.getCenter(_tab(2)).dx, 1),
+        );
+        if (reduced) {
+          final held = _selectionPaintBounds(tester).size;
+          expect(held.width, closeTo(idle.width, 0.1));
+          expect(held.height, closeTo(idle.height, 0.1));
+        }
+        final nodes = tester.semantics
+            .simulatedAccessibilityTraversal()
+            .toList();
+        for (var index = 0; index < _destinations.length; index++) {
+          expect(
+            nodes.where((node) => node.label == _destinations[index].label),
+            hasLength(1),
+          );
+          final bounds = tester.getSize(_tab(index));
+          expect(bounds.width, greaterThanOrEqualTo(48));
+          expect(bounds.height, greaterThanOrEqualTo(48));
+        }
+        await gesture.up();
+        await tester.pumpAndSettle();
+        expect(taps, [2]);
+        expect(tester.takeException(), isNull);
+      },
+      semanticsEnabled: true,
+    );
+  }
+
+  testWidgets('drag returning to the active tab never triggers reselect', (
+    tester,
+  ) async {
+    final taps = <int>[];
+    var reselects = 0;
+    await tester.pumpWidget(
+      _harness(taps: taps, initialIndex: 2, onReselect: () => reselects++),
+    );
+    final gesture = await tester.startGesture(tester.getCenter(_tab(2)));
+    await gesture.moveTo(tester.getCenter(_tab(4)));
+    await tester.pump();
+    await gesture.moveTo(tester.getCenter(_tab(2)));
+    await tester.pump();
+    await gesture.up();
+    await tester.pumpAndSettle();
+
+    expect(taps, isEmpty);
+    expect(reselects, 0);
+    expect(
+      tester.getCenter(_selectionLens()).dx,
+      closeTo(tester.getCenter(_tab(2)).dx, 1),
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('cancelled drag restores selection without activating a tab', (
+    tester,
+  ) async {
+    final taps = <int>[];
+    var reselects = 0;
+    await tester.pumpWidget(
+      _harness(taps: taps, onReselect: () => reselects++),
+    );
+    final gesture = await tester.startGesture(tester.getCenter(_tab(0)));
+    await gesture.moveTo(tester.getCenter(_tab(3)));
+    await tester.pump();
+    expect(
+      tester.getCenter(_selectionLens()).dx,
+      closeTo(tester.getCenter(_tab(3)).dx, 1),
+    );
+    await gesture.cancel();
+    await tester.pumpAndSettle();
+
+    expect(taps, isEmpty);
+    expect(reselects, 0);
+    expect(
+      tester.getCenter(_selectionLens()).dx,
+      closeTo(tester.getCenter(_tab(0)).dx, 1),
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final direction in TextDirection.values) {
+    testWidgets('drag clamps to destination bounds in ${direction.name}', (
+      tester,
+    ) async {
+      final taps = <int>[];
+      await tester.pumpWidget(_harness(taps: taps, direction: direction));
+      final first = tester.getCenter(_tab(0));
+      final last = tester.getCenter(_tab(4));
+      final pastLast = last + Offset(last.dx > first.dx ? 300 : -300, 0);
+      final gesture = await tester.startGesture(first);
+      await gesture.moveTo(pastLast);
+      await tester.pump();
+
+      expect(taps, isEmpty);
+      expect(tester.getCenter(_selectionLens()).dx, closeTo(last.dx, 1));
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(taps, [4]);
+
+      final pastFirst = first + Offset(first.dx > last.dx ? 300 : -300, 0);
+      final reverseGesture = await tester.startGesture(last);
+      await reverseGesture.moveTo(pastFirst);
+      await tester.pump();
+      expect(tester.getCenter(_selectionLens()).dx, closeTo(first.dx, 1));
+      await reverseGesture.up();
+      await tester.pumpAndSettle();
+      expect(taps, [4, 0]);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('selection haptics occur on changes without release duplicates', (
+    tester,
+  ) async {
+    final vibrations = <Object?>[];
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'HapticFeedback.vibrate') {
+        vibrations.add(call.arguments);
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    final taps = <int>[];
+    var reselects = 0;
+    await tester.pumpWidget(
+      _harness(taps: taps, onReselect: () => reselects++),
+    );
+    await tester.tap(_tab(1));
+    await tester.pumpAndSettle();
+    expect(vibrations, ['HapticFeedbackType.selectionClick']);
+    await tester.tap(_tab(1));
+    await tester.pumpAndSettle();
+    expect(reselects, 1);
+    expect(vibrations, hasLength(1));
+
+    final gesture = await tester.startGesture(tester.getCenter(_tab(1)));
+    await gesture.moveBy(const Offset(24, 0));
+    await tester.pump();
+    expect(vibrations, hasLength(1));
+    await gesture.moveTo(tester.getCenter(_tab(2)));
+    await tester.pump();
+    expect(vibrations, hasLength(2));
+    await gesture.moveBy(const Offset(5, 0));
+    await tester.pump();
+    expect(vibrations, hasLength(2));
+    await gesture.moveTo(tester.getCenter(_tab(3)));
+    await tester.pump();
+    expect(vibrations, hasLength(3));
+    await gesture.up();
+    await tester.pumpAndSettle();
+
+    expect(taps, [1, 3]);
+    expect(reselects, 1);
+    expect(vibrations, everyElement('HapticFeedbackType.selectionClick'));
+    expect(vibrations, hasLength(3));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('reduced motion drag tracks directly and settles immediately', (
+    tester,
+  ) async {
+    final taps = <int>[];
+    await tester.pumpWidget(_harness(taps: taps, disableAnimations: true));
+    final position = Offset.lerp(
+      tester.getCenter(_tab(2)),
+      tester.getCenter(_tab(3)),
+      0.25,
+    )!;
+    final gesture = await tester.startGesture(tester.getCenter(_tab(0)));
+    await gesture.moveTo(position);
+    await tester.pump();
+    expect(taps, isEmpty);
+    expect(tester.getCenter(_selectionLens()).dx, closeTo(position.dx, 1));
+    await gesture.up();
+    await tester.pump();
+
+    expect(taps, [2]);
+    expect(
+      tester.getCenter(_selectionLens()).dx,
+      closeTo(tester.getCenter(_tab(2)).dx, 1),
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('reselect works once through touch, semantics, and keyboard', (
+    tester,
+  ) async {
+    final taps = <int>[];
+    var reselects = 0;
+    await tester.pumpWidget(
+      _harness(taps: taps, onReselect: () => reselects++),
+    );
+    await tester.tap(_tab(0));
+    await tester.pumpAndSettle();
+    expect(reselects, 1);
+
+    final home = tester.getSemantics(_tab(0));
+    home.owner!.performAction(home.id, SemanticsAction.tap);
+    await tester.pumpAndSettle();
+    expect(reselects, 2);
+
+    final focus = Focus.of(tester.element(find.text('Home')));
+    focus.requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(reselects, 3);
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    await tester.pumpAndSettle();
+
+    expect(reselects, 4);
+    expect(taps, isEmpty);
+    expect(tester.takeException(), isNull);
+  }, semanticsEnabled: true);
 
   testWidgets(
     'theme changes preserve selection with high contrast and large text',

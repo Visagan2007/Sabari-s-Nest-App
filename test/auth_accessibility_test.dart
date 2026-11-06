@@ -161,6 +161,47 @@ void main() {
     },
   );
 
+  testWidgets(
+    'signup shows progress and validates fields without losing typed values',
+    (tester) async {
+      final transport = await _initialize(tester);
+      try {
+        await tester.pumpWidget(_harness(const SignupScreen()));
+        await tester.pumpAndSettle();
+        expect(find.text('Resident details · 0 of 4 ready'), findsOneWidget);
+        await tester.enterText(find.byType(TextField).at(0), 'Resident');
+        await tester.enterText(find.byType(TextField).at(1), '9876543210');
+        await tester.enterText(find.byType(TextField).at(2), 'invalid-email');
+        await tester.enterText(find.byType(TextField).at(3), 'valid-password');
+        await tester.pumpAndSettle();
+        expect(find.text('Resident details · 3 of 4 ready'), findsOneWidget);
+        tester
+            .widget<FluidSubmitButton>(find.byType(FluidSubmitButton))
+            .onPressed!();
+        await tester.pumpAndSettle();
+        expect(find.text('Enter a valid email address.'), findsOneWidget);
+        expect(find.text('Verify your email'), findsNothing);
+        expect(
+          tester
+              .widget<TextField>(find.byType(TextField).at(0))
+              .controller!
+              .text,
+          'Resident',
+        );
+        await tester.enterText(
+          find.byType(TextField).at(2),
+          'resident@example.com',
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Resident details · 4 of 4 ready'), findsOneWidget);
+        expect(find.text('Enter a valid email address.'), findsNothing);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await _close(tester, transport);
+      }
+    },
+  );
+
   testWidgets('fluid fields keep their label after text replaces the hint', (
     tester,
   ) async {

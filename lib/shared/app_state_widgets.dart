@@ -3,7 +3,6 @@
 import 'package:flutter/material.dart';
 
 import '../core/motion.dart';
-
 import 'app_connectivity.dart';
 import 'app_failure.dart';
 import 'load_state.dart';
@@ -38,6 +37,7 @@ class LoadStateView extends StatelessWidget {
     required this.onRetry,
     required this.child,
     this.empty,
+    this.loadingSkeleton,
     this.showCachedBanner = true,
     this.loadingLabel = 'Loading…',
     this.errorFallback =
@@ -48,6 +48,10 @@ class LoadStateView extends StatelessWidget {
   final Future<void> Function() onRetry;
   final Widget child;
   final Widget? empty;
+
+  /// Decorative, screen-shaped placeholders for the first read only. Loading
+  /// labels and slow-connection feedback remain owned by [AppLoadingState].
+  final Widget? loadingSkeleton;
 
   /// Disable for wrapper reads that do not describe the visible screen's data.
   final bool showCachedBanner;
@@ -75,6 +79,7 @@ class LoadStateView extends StatelessWidget {
             key: const ValueKey('loading'),
             label: loadingLabel,
             slow: state.isSlow,
+            skeleton: loadingSkeleton,
           ),
         );
       }
@@ -97,6 +102,23 @@ class LoadStateView extends StatelessWidget {
   );
 }
 
+/// Both cached-data banners use the same visibility rules.
+({AppFailure? failure, DateTime? updated})? _cachedLoadNotice(
+  LoadStateController state, {
+  required bool offline,
+  required String fallback,
+}) {
+  if (!state.hasLoaded || state.isRefreshing) return null;
+  final error = state.error;
+  final failure = error == null
+      ? null
+      : AppFailure.from(error, offline: offline, fallback: fallback);
+  // The app-wide connectivity notice already explains a known outage.
+  if (offline && (failure == null || failure.isConnectionFailure)) return null;
+  if (!state.isStale && failure == null) return null;
+  return (failure: failure, updated: state.lastUpdated);
+}
+
 /// Cached-data recovery feedback; background refreshes keep the layout stable.
 class LoadStateBanner extends StatelessWidget {
   const LoadStateBanner({
@@ -115,26 +137,14 @@ class LoadStateBanner extends StatelessWidget {
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: state,
     builder: (context, _) {
-      if (!state.hasLoaded || state.isRefreshing) {
-        return const SizedBox.shrink();
-      }
       final offline = AppConnectivityScope.maybeOf(context)?.isOffline ?? false;
-      final failure = state.error == null
-          ? null
-          : AppFailure.from(
-              state.error!,
-              offline: offline,
-              fallback: errorFallback,
-            );
-      // The app-wide connectivity notice already explains a known outage.
-      // Nested reads must not repeat that notice for each cached snapshot.
-      if (offline && (failure == null || failure.isConnectionFailure)) {
-        return const SizedBox.shrink();
-      }
-      if (!state.isStale && failure == null) {
-        return const SizedBox.shrink();
-      }
-      final updated = state.lastUpdated;
+      final notice = _cachedLoadNotice(
+        state,
+        offline: offline,
+        fallback: errorFallback,
+      );
+      if (notice == null) return const SizedBox.shrink();
+      final (:failure, :updated) = notice;
       final timestamp = updated == null
           ? ''
           : ' Last updated ${TimeOfDay.fromDateTime(updated.toLocal()).format(context)}.';
@@ -146,7 +156,6 @@ class LoadStateBanner extends StatelessWidget {
       final colors = Theme.of(context).colorScheme;
       final action = _GuardedButton(
         label: failure == null ? 'Refresh' : 'Retry',
-        enabled: !state.isLoading,
         onPressed: onRetry,
         style: TextButton.styleFrom(
           foregroundColor: colors.onSurface,
@@ -256,20 +265,12 @@ class GroupedLoadStateBanner extends StatelessWidget {
       final offline = AppConnectivityScope.maybeOf(context)?.isOffline ?? false;
       LoadStateController? candidate;
       for (final state in states) {
-        if (!state.hasLoaded ||
-            state.isRefreshing ||
-            (!state.isStale && state.error == null)) {
-          continue;
-        }
-        if (offline &&
-            (state.error == null ||
-                AppFailure.from(
-                  state.error!,
-                  offline: true,
-                  fallback: errorFallback,
-                ).isConnectionFailure)) {
-          continue;
-        }
+        final notice = _cachedLoadNotice(
+          state,
+          offline: offline,
+          fallback: errorFallback,
+        );
+        if (notice == null) continue;
         final current = candidate;
         if (current == null ||
             (state.error != null && current.error == null) ||
@@ -296,16 +297,16 @@ class AppLoadingState extends StatelessWidget {
     super.key,
     this.label = 'Loading…',
     this.slow = false,
+    this.skeleton,
   });
 
   final String label;
   final bool slow;
+  final Widget? skeleton;
 
   @override
-  Widget build(BuildContext context) => _StateBody(
-    children: [
-      const MotionProgress(child: CircularProgressIndicator()),
-      const SizedBox(height: 20),
+  Widget build(BuildContext context) {
+    final feedback = [
       Text(label, textAlign: TextAlign.center),
       if (slow) ...[
         const SizedBox(height: 12),
@@ -317,8 +318,28 @@ class AppLoadingState extends StatelessWidget {
           ),
         ),
       ],
-    ],
-  );
+    ];
+    if (skeleton case final placeholders?) {
+      return SingleChildScrollView(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            ...feedback,
+            const SizedBox(height: 20),
+            IgnorePointer(child: ExcludeSemantics(child: placeholders)),
+          ],
+        ),
+      );
+    }
+    return _StateBody(
+      children: [
+        const MotionProgress(child: CircularProgressIndicator()),
+        const SizedBox(height: 20),
+        ...feedback,
+      ],
+    );
+  }
 }
 
 /// Optional push permission is explained in settings; it never blocks use.
@@ -503,12 +524,10 @@ class _GuardedButton extends StatefulWidget {
   const _GuardedButton({
     required this.label,
     required this.onPressed,
-    this.enabled = true,
     this.style,
   });
   final String label;
   final Future<void> Function() onPressed;
-  final bool enabled;
   final ButtonStyle? style;
 
   @override
@@ -518,7 +537,7 @@ class _GuardedButton extends StatefulWidget {
 class _GuardedButtonState extends State<_GuardedButton> {
   bool _busy = false;
   Future<void> _run() async {
-    if (_busy || !widget.enabled) return;
+    if (_busy) return;
     setState(() => _busy = true);
     try {
       await widget.onPressed();
@@ -534,7 +553,7 @@ class _GuardedButtonState extends State<_GuardedButton> {
     child: TextButton(
       style:
           widget.style ?? TextButton.styleFrom(minimumSize: const Size(48, 48)),
-      onPressed: widget.enabled && !_busy ? _run : null,
+      onPressed: _busy ? null : _run,
       child: MotionSwitcher(
         retainOutgoing: false,
         child: _busy
@@ -562,6 +581,10 @@ void showAppFailure(
     offline: AppConnectivityScope.maybeOf(context)?.isOffline ?? false,
     fallback: fallback,
   );
+  _showFailure(context, failure);
+}
+
+void _showFailure(BuildContext context, AppFailure failure) {
   if (failure.kind == FailureKind.devicePermission ||
       failure.kind == FailureKind.permission) {
     unawaited(
@@ -581,9 +604,10 @@ void showAppFailure(
     );
     return;
   }
-  final recover = AppSessionActions.maybeOf(context)?.onSignInAgain;
+  final sessionActions = AppSessionActions.maybeOf(context);
+  final recover = sessionActions?.onSignInAgain;
   if (failure.requiresSignIn) {
-    AppSessionActions.maybeOf(context)?.onSessionExpired?.call();
+    sessionActions?.onSessionExpired?.call();
   }
   ScaffoldMessenger.of(context).showSnackBar(
     SnackBar(
@@ -620,6 +644,6 @@ void showActionFailure(
       ),
     );
   } else {
-    showAppFailure(context, error, fallback: fallback);
+    _showFailure(context, failure);
   }
 }
