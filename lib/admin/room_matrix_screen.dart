@@ -1,22 +1,22 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-import '../core/motion.dart';
-import '../shared/app_avatar.dart';
-import '../core/app_theme.dart';
-import '../shared/bed_number.dart';
-import '../shared/bouncing_button.dart';
-import '../shared/admin_actions_bus.dart';
-import '../shared/refresh_coordinator.dart';
-import '../shared/load_state.dart';
-import '../shared/app_state_widgets.dart';
-import '../shared/loading_skeletons.dart';
-import '../shared/app_failure.dart';
-import '../shared/app_error_handler.dart';
+import '../core/theme/motion.dart';
+import '../shared/widgets/app_avatar.dart';
+import '../core/theme/app_theme.dart';
+import '../shared/utils/bed_number.dart';
+import '../shared/widgets/bouncing_button.dart';
+import '../core/state/admin_actions_bus.dart';
+import '../core/state/refresh_coordinator.dart';
+import '../core/state/load_state.dart';
+import '../shared/widgets/app_state_widgets.dart';
+import '../shared/widgets/loading_skeletons.dart';
+import '../core/network/app_failure.dart';
+import '../core/network/app_error_handler.dart';
 
 class RoomMatrixScreen extends StatefulWidget {
   const RoomMatrixScreen({super.key});
@@ -307,11 +307,11 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
               height: MediaQuery.of(sheetContext).size.height * 0.75,
               padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
               decoration: BoxDecoration(
-                color: ThemeColors.surface0,
+                color: ThemeColors.cardColor,
                 borderRadius: const BorderRadius.vertical(
                   top: Radius.circular(24),
                 ),
-                border: Border.all(color: ThemeColors.surfaceContainer),
+                border: Border.all(color: ThemeColors.borderCard),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -330,28 +330,31 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Assign Resident',
-                            style: TextStyle(
-                              fontSize: 20,
-                              fontWeight: FontWeight.bold,
-                              color: ThemeColors.ink900,
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Assign Resident',
+                              style: TextStyle(
+                                fontSize: 20,
+                                fontWeight: FontWeight.bold,
+                                color: ThemeColors.ink900,
+                              ),
                             ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            'Target: Room $roomNo • Bed $bedNo',
-                            style: TextStyle(
-                              fontSize: 13,
-                              color: ThemeColors.brand700,
-                              fontWeight: FontWeight.w600,
+                            const SizedBox(height: 2),
+                            Text(
+                              'Target: Room $roomNo • Bed $bedNo',
+                              style: TextStyle(
+                                fontSize: 13,
+                                color: ThemeColors.brand700,
+                                fontWeight: FontWeight.w600,
+                              ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
+                      const SizedBox(width: 12),
                       Container(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 10,
@@ -513,7 +516,9 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
                                           Navigator.pop(sheetContext, res),
                                       style: ElevatedButton.styleFrom(
                                         backgroundColor: ThemeColors.brand700,
-                                        foregroundColor: Colors.white,
+                                        foregroundColor: Theme.of(context)
+                                            .colorScheme
+                                            .onPrimary,
                                         elevation: 0,
                                         padding: const EdgeInsets.symmetric(
                                           horizontal: 14,
@@ -683,7 +688,7 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
             child: ElevatedButton(
               onPressed: () => Navigator.pop(context, true),
               style: ElevatedButton.styleFrom(
-                backgroundColor: ThemeColors.statusDanger,
+                backgroundColor: AppColors.statusDanger,
                 foregroundColor: Colors.white,
                 elevation: 0,
                 shape: RoundedRectangleBorder(
@@ -792,9 +797,9 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
           height: MediaQuery.of(sheetContext).size.height * 0.7,
           padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
           decoration: BoxDecoration(
-            color: ThemeColors.surface0,
+            color: ThemeColors.cardColor,
             borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-            border: Border.all(color: ThemeColors.surfaceContainer),
+            border: Border.all(color: ThemeColors.borderCard),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -813,28 +818,31 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Transfer Resident',
-                        style: TextStyle(
-                          fontSize: 20,
-                          fontWeight: FontWeight.bold,
-                          color: ThemeColors.ink900,
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Transfer Resident',
+                          style: TextStyle(
+                            fontSize: 20,
+                            fontWeight: FontWeight.bold,
+                            color: ThemeColors.ink900,
+                          ),
                         ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        'Moving: ${occupant['name']} (Currently in $currentRoom • Bed $currentBed)',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: ThemeColors.brand700,
-                          fontWeight: FontWeight.w600,
+                        const SizedBox(height: 2),
+                        Text(
+                          'Moving: ${occupant['name']} (Currently in $currentRoom • Bed $currentBed)',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: ThemeColors.brand700,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
+                  const SizedBox(width: 12),
                   Container(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 10,
@@ -919,7 +927,9 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
                             onPressed: () => Navigator.pop(sheetContext, item),
                             style: ElevatedButton.styleFrom(
                               backgroundColor: ThemeColors.brand700,
-                              foregroundColor: Colors.white,
+                              foregroundColor: Theme.of(context)
+                                  .colorScheme
+                                  .onPrimary,
                               elevation: 0,
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 14,
@@ -986,7 +996,7 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
                 onPressed: () => Navigator.pop(context, true),
                 style: ElevatedButton.styleFrom(
                   backgroundColor: ThemeColors.brand700,
-                  foregroundColor: Colors.white,
+                  foregroundColor: Theme.of(context).colorScheme.onPrimary,
                 ),
                 child: const Text('Confirm Transfer'),
               ),
@@ -1097,9 +1107,9 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
         return Container(
           padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
           decoration: BoxDecoration(
-            color: ThemeColors.surface0,
+            color: ThemeColors.cardColor,
             borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-            border: Border.all(color: ThemeColors.surfaceContainer),
+            border: Border.all(color: ThemeColors.borderCard),
           ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -1187,7 +1197,7 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
                 decoration: BoxDecoration(
                   color: ThemeColors.surface,
                   borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: ThemeColors.surfaceContainer),
+                  border: Border.all(color: ThemeColors.borderCard),
                 ),
                 child: Column(
                   children: [
@@ -1366,7 +1376,7 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
                         style: TextStyle(fontWeight: FontWeight.bold),
                       ),
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: ThemeColors.statusDanger,
+                        backgroundColor: AppColors.statusDanger,
                         foregroundColor: Colors.white,
                         elevation: 0,
                         padding: const EdgeInsets.symmetric(vertical: 12),
@@ -1416,9 +1426,9 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
           height: MediaQuery.of(context).size.height * 0.7,
           padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
           decoration: BoxDecoration(
-            color: ThemeColors.surface0,
+            color: ThemeColors.cardColor,
             borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-            border: Border.all(color: ThemeColors.surfaceContainer),
+            border: Border.all(color: ThemeColors.borderCard),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1437,27 +1447,30 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Room $roomNo Overview',
-                        style: TextStyle(
-                          fontSize: 20,
-                          fontWeight: FontWeight.bold,
-                          color: ThemeColors.ink900,
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Room $roomNo Overview',
+                          style: TextStyle(
+                            fontSize: 20,
+                            fontWeight: FontWeight.bold,
+                            color: ThemeColors.ink900,
+                          ),
                         ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        '$floorName • $roomType ($capacity Beds)',
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: ThemeColors.ink500,
+                        const SizedBox(height: 2),
+                        Text(
+                          '$floorName • $roomType ($capacity Beds)',
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: ThemeColors.ink500,
+                          ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
+                  const SizedBox(width: 12),
                   Container(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 10,
@@ -1624,12 +1637,14 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
                               ),
                             ),
                             const SizedBox(width: 8),
-                            Text(
-                              'Vacant Spot',
-                              style: TextStyle(
-                                color: ThemeColors.ink500,
-                                fontSize: 13,
-                                fontStyle: FontStyle.italic,
+                            Expanded(
+                              child: Text(
+                                'Vacant Spot',
+                                style: TextStyle(
+                                  color: ThemeColors.ink500,
+                                  fontSize: 13,
+                                  fontStyle: FontStyle.italic,
+                                ),
                               ),
                             ),
                           ],
@@ -1677,9 +1692,9 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
           height: MediaQuery.of(context).size.height * 0.75,
           padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
           decoration: BoxDecoration(
-            color: ThemeColors.surface0,
+            color: ThemeColors.cardColor,
             borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-            border: Border.all(color: ThemeColors.surfaceContainer),
+            border: Border.all(color: ThemeColors.borderCard),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1698,27 +1713,30 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Unassigned Residents',
-                        style: TextStyle(
-                          fontSize: 20,
-                          fontWeight: FontWeight.bold,
-                          color: ThemeColors.ink900,
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Unassigned Residents',
+                          style: TextStyle(
+                            fontSize: 20,
+                            fontWeight: FontWeight.bold,
+                            color: ThemeColors.ink900,
+                          ),
                         ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        '${unassigned.length} residents awaiting room allocation',
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: ThemeColors.ink500,
+                        const SizedBox(height: 2),
+                        Text(
+                          '${unassigned.length} residents awaiting room allocation',
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: ThemeColors.ink500,
+                          ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
+                  const SizedBox(width: 12),
                   Container(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 10,
@@ -1829,7 +1847,9 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
                                   },
                                   style: ElevatedButton.styleFrom(
                                     backgroundColor: ThemeColors.brand700,
-                                    foregroundColor: Colors.white,
+                                    foregroundColor: Theme.of(context)
+                                        .colorScheme
+                                        .onPrimary,
                                     elevation: 0,
                                     padding: const EdgeInsets.symmetric(
                                       horizontal: 14,
@@ -1909,95 +1929,89 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
         child: RefreshIndicator(
           color: ThemeColors.brand700,
           onRefresh: _fetchData,
-          child: Scrollbar(
+          child: CustomScrollView(
             controller: _roomScrollController,
-            child: CustomScrollView(
-              controller: _roomScrollController,
-              physics: const AlwaysScrollableScrollPhysics(),
-              slivers: [
-                SliverPadding(
-                  padding: const EdgeInsets.fromLTRB(18, 18, 18, 0),
-                  sliver: SliverList.list(
-                    children: [
-                      MotionSwitcher(
-                        animateSize: true,
-                        retainOutgoing: false,
-                        child: _requiresRoomRefresh
-                            ? Padding(
-                                padding: const EdgeInsets.all(12),
-                                child: Column(
-                                  children: [
-                                    const Text(
-                                      'Refresh rooms to confirm the last result before making another change.',
-                                      textAlign: TextAlign.center,
-                                    ),
-                                    MotionPress(
-                                      child: TextButton(
-                                        onPressed: _fetchData,
-                                        child: const Text('Refresh rooms'),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              )
-                            : const SizedBox.shrink(),
-                      ),
-                      MotionSwitcher(
-                        animateSize: true,
-                        retainOutgoing: false,
-                        child: _isUpdatingRoom
-                            ? ListenableBuilder(
-                                listenable: _roomActionState,
-                                builder: (context, child) => Padding(
-                                  padding: const EdgeInsets.all(12),
-                                  child: Text(
-                                    _roomActionState.isSlow
-                                        ? 'Room changes are taking longer than expected. Please wait before trying again.'
-                                        : 'Saving room changes…',
+            physics: const AlwaysScrollableScrollPhysics(),
+            slivers: [
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+                sliver: SliverList.list(
+                  children: [
+                    MotionSwitcher(
+                      animateSize: true,
+                      retainOutgoing: false,
+                      child: _requiresRoomRefresh
+                          ? Padding(
+                              padding: const EdgeInsets.all(12),
+                              child: Column(
+                                children: [
+                                  const Text(
+                                    'Refresh rooms to confirm the last result before making another change.',
+                                    textAlign: TextAlign.center,
                                   ),
-                                ),
-                              )
-                            : const SizedBox.shrink(),
-                      ),
-                      MotionEntrance(index: 0, child: _buildHeader()),
-                      const SizedBox(height: 18),
-                      MotionEntrance(index: 1, child: _buildOverviewCards()),
-                      MotionSwitcher(
-                        animateSize: true,
-                        retainOutgoing: false,
-                        child: _residents.isEmpty
-                            ? const AppEmptyState(
-                                title: 'No residents yet.',
-                                message: 'Vacant beds are available below.',
-                              )
-                            : const SizedBox.shrink(),
-                      ),
-                      if (_unassignedResidents.isNotEmpty) ...[
-                        const SizedBox(height: 14),
-                        MotionEntrance(
-                          index: 2,
-                          child: _buildUnassignedBanner(),
-                        ),
-                      ],
-                      const SizedBox(height: 18),
-                    ],
-                  ),
-                ),
-                PinnedHeaderSliver(
-                  child: ColoredBox(
-                    color: ThemeColors.surface,
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(18, 8, 18, 12),
-                      child: _buildFilterAndSearchBar(),
+                                  MotionPress(
+                                    child: TextButton(
+                                      onPressed: _fetchData,
+                                      child: const Text('Refresh rooms'),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            )
+                          : const SizedBox.shrink(),
                     ),
+                    MotionSwitcher(
+                      animateSize: true,
+                      retainOutgoing: false,
+                      child: _isUpdatingRoom
+                          ? ListenableBuilder(
+                              listenable: _roomActionState,
+                              builder: (context, child) => Padding(
+                                padding: const EdgeInsets.all(12),
+                                child: Text(
+                                  _roomActionState.isSlow
+                                      ? 'Room changes are taking longer than expected. Please wait before trying again.'
+                                      : 'Saving room changes…',
+                                ),
+                              ),
+                            )
+                          : const SizedBox.shrink(),
+                    ),
+                    MotionEntrance(index: 0, child: _buildHeader()),
+                    const SizedBox(height: 18),
+                    MotionEntrance(index: 1, child: _buildOverviewCards()),
+                    MotionSwitcher(
+                      animateSize: true,
+                      retainOutgoing: false,
+                      child: _residents.isEmpty
+                          ? const AppEmptyState(
+                              title: 'No residents yet.',
+                              message: 'Vacant beds are available below.',
+                            )
+                          : const SizedBox.shrink(),
+                    ),
+                    if (_unassignedResidents.isNotEmpty) ...[
+                      const SizedBox(height: 14),
+                      MotionEntrance(index: 2, child: _buildUnassignedBanner()),
+                    ],
+                    const SizedBox(height: 18),
+                  ],
+                ),
+              ),
+              PinnedHeaderSliver(
+                child: ColoredBox(
+                  color: ThemeColors.surface,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
+                    child: _buildFilterAndSearchBar(),
                   ),
                 ),
-                SliverPadding(
-                  padding: const EdgeInsets.fromLTRB(18, 8, 18, 120),
-                  sliver: SliverToBoxAdapter(child: _buildFilteredFloors()),
-                ),
-              ],
-            ),
+              ),
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(20, 8, 20, 120),
+                sliver: SliverToBoxAdapter(child: _buildFilteredFloors()),
+              ),
+            ],
           ),
         ),
       ),
@@ -2034,9 +2048,9 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
           child: Container(
             padding: const EdgeInsets.all(10),
             decoration: BoxDecoration(
-              color: ThemeColors.surface0,
+              color: ThemeColors.cardColor,
               borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: ThemeColors.surfaceContainer),
+              border: Border.all(color: ThemeColors.borderCard),
             ),
             child: Icon(
               Icons.sync_rounded,
@@ -2074,9 +2088,9 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
     return Container(
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
-        color: ThemeColors.surface0,
+        color: ThemeColors.cardColor,
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: ThemeColors.surfaceContainer),
+        border: Border.all(color: ThemeColors.borderCard),
         boxShadow: [
           BoxShadow(
             color: Colors.black.withValues(alpha: 0.03),
@@ -2113,7 +2127,7 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
                         child: CircularProgressIndicator(
                           value: value,
                           strokeWidth: 6,
-                          backgroundColor: ThemeColors.surfaceContainer,
+                          backgroundColor: ThemeColors.borderCard,
                           color: ThemeColors.brand700,
                         ),
                       ),
@@ -2295,9 +2309,9 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
       children: [
         Container(
           decoration: BoxDecoration(
-            color: ThemeColors.surface0,
+            color: ThemeColors.cardColor,
             borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: ThemeColors.surfaceContainer),
+            border: Border.all(color: ThemeColors.borderCard),
           ),
           child: TextField(
             controller: _searchController,
@@ -2352,7 +2366,7 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
       height: 44,
       padding: const EdgeInsets.symmetric(horizontal: 12),
       decoration: BoxDecoration(
-        color: ThemeColors.surface0,
+        color: ThemeColors.cardColor,
         borderRadius: BorderRadius.circular(12),
         border: Border.all(
           color: isFiltered
@@ -2365,7 +2379,7 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
         child: DropdownButton<int?>(
           value: _selectedFloorFilter,
           isExpanded: true,
-          dropdownColor: ThemeColors.surface0,
+          dropdownColor: ThemeColors.cardColor,
           borderRadius: BorderRadius.circular(12),
           icon: Icon(
             Icons.keyboard_arrow_down_rounded,
@@ -2428,7 +2442,7 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
       height: 44,
       padding: const EdgeInsets.symmetric(horizontal: 12),
       decoration: BoxDecoration(
-        color: ThemeColors.surface0,
+        color: ThemeColors.cardColor,
         borderRadius: BorderRadius.circular(12),
         border: Border.all(
           color: isFiltered
@@ -2441,7 +2455,7 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
         child: DropdownButton<String>(
           value: _occupancyFilter,
           isExpanded: true,
-          dropdownColor: ThemeColors.surface0,
+          dropdownColor: ThemeColors.cardColor,
           borderRadius: BorderRadius.circular(12),
           icon: Icon(
             Icons.keyboard_arrow_down_rounded,
@@ -2713,9 +2727,9 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
                       vertical: 4,
                     ),
                     decoration: BoxDecoration(
-                      color: ThemeColors.surface0,
+                      color: ThemeColors.cardColor,
                       borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: ThemeColors.surfaceContainer),
+                      border: Border.all(color: ThemeColors.borderCard),
                     ),
                     child: Text(
                       '$floorOccupiedBeds / $floorTotalBeds Beds ($floorPercent%)',
@@ -2761,9 +2775,9 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
     return Container(
       margin: const EdgeInsets.only(bottom: 16),
       decoration: BoxDecoration(
-        color: ThemeColors.surface0,
+        color: ThemeColors.cardColor,
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: ThemeColors.surfaceContainer),
+        border: Border.all(color: ThemeColors.borderCard),
         boxShadow: [
           BoxShadow(
             color: Colors.black.withValues(alpha: 0.02),
@@ -2784,58 +2798,54 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
                 ),
               ),
             ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Expanded(
-                  child: Row(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: isFull
-                              ? ThemeColors.surfaceContainer
-                              : ThemeColors.mint100,
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Icon(
-                          Icons.meeting_room_rounded,
-                          color: isFull
-                              ? ThemeColors.ink500
-                              : ThemeColors.brand700,
-                          size: 20,
-                        ),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final heading = Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: isFull
+                            ? ThemeColors.surfaceContainer
+                            : ThemeColors.mint100,
+                        borderRadius: BorderRadius.circular(10),
                       ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Room $roomNo',
-                              style: TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.bold,
-                                color: ThemeColors.ink900,
-                              ),
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            Text(
-                              '$roomType \u2022 $occupiedCount/$capacity Occupied',
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: ThemeColors.ink500,
-                              ),
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ],
-                        ),
+                      child: Icon(
+                        Icons.meeting_room_rounded,
+                        color: isFull
+                            ? ThemeColors.ink500
+                            : ThemeColors.brand700,
+                        size: 20,
                       ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Row(
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Room $roomNo',
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                              color: ThemeColors.ink900,
+                            ),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          Text(
+                            '$roomType \u2022 $occupiedCount/$capacity Occupied',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: ThemeColors.ink500,
+                            ),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                );
+                final actions = Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Container(
@@ -2874,8 +2884,26 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
                       ),
                     ),
                   ],
-                ),
-              ],
+                );
+                final compact =
+                    constraints.maxWidth < 360 ||
+                    MediaQuery.textScalerOf(context).scale(12) > 16;
+
+                if (compact) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [heading, const SizedBox(height: 8), actions],
+                  );
+                }
+
+                return Row(
+                  children: [
+                    Expanded(child: heading),
+                    const SizedBox(width: 8),
+                    actions,
+                  ],
+                );
+              },
             ),
           ),
           ClipRRect(

@@ -1,31 +1,34 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:http/http.dart' as http;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'admin/admin_dashboard.dart' deferred as admin_dashboard;
 import 'auth/login_screen.dart';
 import 'auth/pending_approval_screen.dart';
-import 'core/app_theme.dart';
-import 'core/motion.dart';
-import 'shared/account_role.dart';
-import 'shared/animated_startup_splash.dart';
-import 'shared/app_connectivity.dart';
-import 'shared/app_error_handler.dart';
-import 'shared/app_failure.dart';
-import 'shared/app_state_widgets.dart';
-import 'shared/auth_session_state.dart';
-import 'shared/external_uri.dart';
-import 'shared/load_state.dart';
-import 'shared/onesignal_manager.dart';
-import 'shared/secure_auth_storage.dart';
-import 'shared/startup_gate.dart';
-import 'shared/theme_preferences.dart';
-import 'shared/time_service.dart';
+import 'core/theme/app_theme.dart';
+import 'core/theme/motion.dart';
+import 'core/services/account_role.dart';
+import 'app/account_write_guard.dart';
+import 'app/animated_startup_splash.dart';
+import 'core/network/app_connectivity.dart';
+import 'core/network/app_error_handler.dart';
+import 'core/network/app_failure.dart';
+import 'shared/widgets/app_state_widgets.dart';
+import 'app/auth_session_state.dart';
+import 'core/network/external_uri.dart';
+import 'core/state/load_state.dart';
+import 'core/services/onesignal_manager.dart';
+import 'app/secure_auth_storage.dart';
+import 'app/startup_gate.dart';
+import 'core/services/student_read_cache.dart';
+import 'app/theme_preferences.dart';
+import 'core/services/time_service.dart';
 import 'student/student_dashboard.dart' deferred as student_dashboard;
 
-export 'core/app_theme.dart';
+export 'core/theme/app_theme.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -55,14 +58,17 @@ Future<void> _initializeAccountServices() async {
     defaultValue: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InB3cnB0bHJsdHNqcWJ4YnRnZmRxIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTA4NjcxNDgsImV4cCI6MjEwNjQ0MzE0OH0.M8KslPCdPqGUxjVH-NoP-mELui4PA6fTAoqNWJbliPs',
   );
 
+  http.Client? transport;
   try {
     final accountUri = parseHttpsUri(supabaseUrl);
     if (accountUri == null || supabaseAnonKey.isEmpty) {
       throw StateError('Account configuration is unavailable.');
     }
+    transport = AccountWriteGuard.instance.wrap(accountUri);
     await Supabase.initialize(
       url: supabaseUrl,
       publishableKey: supabaseAnonKey,
+      httpClient: transport,
       debug: false,
       authOptions: FlutterAuthClientOptions(
         localStorage: kIsWeb
@@ -79,6 +85,8 @@ Future<void> _initializeAccountServices() async {
       await Supabase.instance.dispose();
     } catch (cleanupError) {
       reportAppError(cleanupError, source: 'Account initialization cleanup');
+    } finally {
+      transport?.close();
     }
     rethrow;
   }
@@ -126,8 +134,10 @@ class _HostelAdminAppState extends State<HostelAdminApp>
       .whenComplete(() => _sessionRecovery = null);
 
   Future<void> _clearLocalSession() async {
+    final auth = Supabase.instance.client.auth;
+    final signingOutSession = auth.currentSession;
     try {
-      await Supabase.instance.client.auth
+      await auth
           .signOut(scope: SignOutScope.local)
           .timeout(const Duration(seconds: 10));
     } catch (error) {
@@ -135,7 +145,8 @@ class _HostelAdminAppState extends State<HostelAdminApp>
       // Local sign-out precedes the network request. If local removal worked,
       // AuthGate is already showing sign-in and a network failure is harmless.
       final context = appNavigatorKey.currentContext;
-      if (Supabase.instance.client.auth.currentSession != null &&
+      if (signingOutSession != null &&
+          identical(auth.currentSession, signingOutSession) &&
           context != null &&
           context.mounted) {
         showAppFailure(
@@ -204,33 +215,15 @@ class _HostelAdminAppState extends State<HostelAdminApp>
                 );
               },
               title: 'Sabari\'s Nest',
+              scrollBehavior: const AppScrollBehavior(),
               themeMode: currentMode,
               themeAnimationDuration: AppMotion.durationOf(
                 context,
                 AppMotion.standard,
               ),
               themeAnimationCurve: AppMotion.move,
-              theme: ThemeData(
-                useMaterial3: true,
-                scaffoldBackgroundColor: AppColors.surface,
-                fontFamily: 'Inter',
-                colorScheme: ColorScheme.fromSeed(
-                  seedColor: AppColors.brand700,
-                  surface: AppColors.surface0,
-                  primary: AppColors.brand700,
-                ),
-                pageTransitionsTheme: AppMotion.pageTransitions,
-              ),
-              darkTheme: ThemeData.dark().copyWith(
-                pageTransitionsTheme: AppMotion.pageTransitions,
-                scaffoldBackgroundColor: const Color(0xFF131514),
-                colorScheme: ColorScheme.fromSeed(
-                  seedColor: AppColors.brand700,
-                  surface: const Color(0xFF131514),
-                  primary: AppColors.brand700,
-                  brightness: Brightness.dark,
-                ),
-              ),
+              theme: buildAppTheme(Brightness.light),
+              darkTheme: buildAppTheme(Brightness.dark),
               home: StartupGate(
                 initialize: _initializeAccountServices,
                 onReady: _initializeBackgroundServices,
@@ -252,9 +245,21 @@ class AuthGate extends StatefulWidget {
   State<AuthGate> createState() => _AuthGateState();
 }
 
-class _AuthGateState extends State<AuthGate> {
+class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
+  static const _routeCacheKey = 'account-route';
+  final _cache = StudentReadCache.instance;
+  final _writeGuard = AccountWriteGuard.instance;
   String? _profileUserId;
-  Future<AccountProfile>? _profileFuture;
+  String? _profileScope;
+  int _profileRevision = 0;
+  Future<void>? _profileRequest;
+  AccountProfile? _profile;
+  Object? _profileError;
+  bool _restoringProfile = false;
+  bool _usingSavedProfile = false;
+  bool _refreshAfterRequest = false;
+  NetworkAvailability? _network;
+  bool _tokenWasExpired = false;
   final _profileState = LoadStateController();
   late final AuthSessionState _authState;
   bool _signingOut = false;
@@ -269,23 +274,82 @@ class _AuthGateState extends State<AuthGate> {
     );
     _authState.addListener(_authChanged);
     _sessionRecoveryRequired.addListener(_authChanged);
+    WidgetsBinding.instance.addObserver(this);
+    _authChanged();
   }
 
   void _authChanged() {
-    if (_authState.session == null) _sessionRecoveryRequired.value = false;
-    if (_authState.session?.user.id != _profileUserId ||
-        _authState.expired ||
-        _sessionRecoveryRequired.value) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) {
-          appNavigatorKey.currentState?.popUntil((route) => route.isFirst);
-        }
-      });
+    final session = _authState.session;
+    if (session == null && _sessionRecoveryRequired.value) {
+      _sessionRecoveryRequired.value = false;
+      return;
+    }
+    final usableSession = _authState.expired || _sessionRecoveryRequired.value
+        ? null
+        : session;
+    final userId = usableSession?.user.id;
+    final scope = StudentReadCache.scopeFor(usableSession);
+    final tokenExpired = usableSession?.isExpired ?? false;
+    final tokenRecovered = _tokenWasExpired && !tokenExpired;
+    _tokenWasExpired = tokenExpired;
+    if (userId == _profileUserId && scope == _profileScope) {
+      setState(() {});
+      if (tokenRecovered) _refreshUnverified();
+      return;
+    }
+
+    final previousScope = _profileScope;
+    final revision = ++_profileRevision;
+    _writeGuard.verified = false;
+    setState(() {
+      _profileUserId = userId;
+      _profileScope = scope;
+      _profile = null;
+      _profileError = null;
+      _profileRequest = null;
+      _usingSavedProfile = false;
+      _refreshAfterRequest = false;
+      _signingOut = false;
+      _restoringProfile =
+          scope != null && usableSession?.refreshToken?.isNotEmpty == true;
+    });
+    if (previousScope != null) unawaited(_cache.clearScope(previousScope));
+    _resetNavigation(revision);
+
+    if (userId == null) {
+      OneSignalManager().logout();
+      return;
+    }
+    OneSignalManager().login(userId);
+    _profileState.reset();
+    unawaited(_retryProfile());
+    if (_restoringProfile && scope != null) {
+      unawaited(_restoreProfile(userId, scope, revision));
     }
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final next = AppConnectivityScope.maybeOf(context)?.availability;
+    if (_network == NetworkAvailability.offline &&
+        next == NetworkAvailability.available) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _refreshUnverified();
+      });
+    }
+    _network = next;
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _refreshUnverified();
+  }
+
+  @override
   void dispose() {
+    _writeGuard.verified = false;
+    WidgetsBinding.instance.removeObserver(this);
     _authState.removeListener(_authChanged);
     _sessionRecoveryRequired.removeListener(_authChanged);
     _authState.dispose();
@@ -293,14 +357,93 @@ class _AuthGateState extends State<AuthGate> {
     super.dispose();
   }
 
-  Future<AccountProfile> _loadProfile(String userId) async {
+  bool _isCurrent(int revision) => mounted && revision == _profileRevision;
+
+  bool _isTemporary(Object error) {
+    final failure = AppFailure.from(error);
+    return failure.isConnectionFailure || failure.kind == FailureKind.server;
+  }
+
+  void _refreshUnverified() {
+    if (_profileUserId == null ||
+        (_profile != null && !_usingSavedProfile) ||
+        (_profileError != null && !_isTemporary(_profileError!))) {
+      return;
+    }
+    if (_profileRequest != null) {
+      _refreshAfterRequest = true;
+      return;
+    }
+    unawaited(_retryProfile());
+  }
+
+  Future<void> _restoreProfile(
+    String userId,
+    String scope,
+    int revision,
+  ) async {
+    try {
+      final saved = await _cache.read<AccountProfile>(scope, _routeCacheKey, (
+        json,
+      ) {
+        final map = (json as Map).cast<String, dynamic>();
+        final profile = AccountProfile.fromJson(map, userId: userId);
+        if (map['is_approved'] != true ||
+            !profile.canRestoreResidentDashboard) {
+          throw const FormatException('Invalid saved resident account');
+        }
+        return profile;
+      }, maxAge: const Duration(hours: 24));
+      if (saved == null || !_isCurrent(revision) || !_restoringProfile) return;
+      await student_dashboard.loadLibrary().timeout(
+        const Duration(seconds: 15),
+      );
+      if (!_isCurrent(revision) || !_restoringProfile || _profile != null) {
+        return;
+      }
+      setState(() {
+        _profile = saved;
+        _usingSavedProfile = true;
+      });
+      _profileState.seedCached();
+    } catch (error) {
+      reportAppError(error, source: 'Restore resident account');
+    } finally {
+      if (_isCurrent(revision) && _restoringProfile) {
+        setState(() => _restoringProfile = false);
+      }
+    }
+  }
+
+  void _discardSavedProfile(String? scope, int revision) {
+    _restoringProfile = false;
+    if (_usingSavedProfile) {
+      setState(() {
+        _profile = null;
+        _usingSavedProfile = false;
+      });
+      _resetNavigation(revision);
+    }
+    if (scope != null) unawaited(_cache.clearScope(scope));
+  }
+
+  Future<void> _loadProfile(String userId, String? scope, int revision) async {
     _profileState.begin();
+    if (_profileError != null) setState(() => _profileError = null);
+    AccountProfile? verifiedProfile;
     try {
       final profile = await loadAccountProfile(
         Supabase.instance.client,
         userId,
-        timeout: const Duration(seconds: 10),
       );
+      if (!_isCurrent(revision)) return;
+      verifiedProfile = profile;
+      _writeGuard.verified = profile.isApproved;
+      if (!profile.canRestoreResidentDashboard) {
+        _discardSavedProfile(scope, revision);
+      } else if (scope != null) {
+        unawaited(_cache.write(scope, _routeCacheKey, profile.toJson()));
+      }
       // Keep dashboard code off the sign-in path. The existing account loading
       // and retry states also cover a failed or slow feature download.
       if (isStaffRole(profile.role)) {
@@ -312,36 +455,59 @@ class _AuthGateState extends State<AuthGate> {
           const Duration(seconds: 15),
         );
       }
-      if (mounted && _profileUserId == userId) _profileState.succeed();
-      return profile;
+      if (!_isCurrent(revision)) return;
+      setState(() {
+        _profile = profile;
+        _profileError = null;
+        _restoringProfile = false;
+        _usingSavedProfile = false;
+      });
+      _profileState.succeed();
     } catch (error) {
-      if (mounted && _profileUserId == userId) _profileState.fail(error);
-      rethrow;
+      if (!_isCurrent(revision)) return;
+      // Once the server has verified the resident, a feature download
+      // failure must not erase their saved data.
+      if (verifiedProfile == null && !_isTemporary(error)) {
+        _discardSavedProfile(scope, revision);
+      }
+      setState(() {
+        if (!_usingSavedProfile) _profile = null;
+        _profileError = error;
+      });
+      _profileState.fail(error);
     }
   }
 
-  Future<void> _retryProfile() async {
-    if (_profileState.isLoading) return;
+  Future<void> _retryProfile() {
+    if (_profileRequest case final request?) return request;
     final userId = _profileUserId;
-    if (userId == null) return;
-    final future = _loadProfile(userId);
-    setState(() => _profileFuture = future);
-    // FutureBuilder owns rendering the error; the retry button must complete.
-    try {
-      await future;
-    } catch (_) {}
+    if (userId == null) return Future<void>.value();
+    final revision = _profileRevision;
+    return _profileRequest = _loadProfile(userId, _profileScope, revision)
+        .whenComplete(() {
+          if (!_isCurrent(revision)) return;
+          _profileRequest = null;
+          final refreshAgain = _refreshAfterRequest;
+          _refreshAfterRequest = false;
+          if (refreshAgain && _profileError != null) _refreshUnverified();
+        });
   }
 
   Future<void> _signOut() async {
     if (_signingOut) return;
+    final auth = Supabase.instance.client.auth;
+    final signingOutSession = auth.currentSession;
+    final revision = _profileRevision;
     setState(() => _signingOut = true);
     try {
-      await Supabase.instance.client.auth.signOut().timeout(
-        const Duration(seconds: 10),
-      );
+      await auth
+          .signOut(scope: SignOutScope.local)
+          .timeout(const Duration(seconds: 10));
     } catch (error) {
       reportAppError(error, source: 'Account sign out');
-      if (mounted && Supabase.instance.client.auth.currentSession != null) {
+      if (mounted &&
+          signingOutSession != null &&
+          identical(auth.currentSession, signingOutSession)) {
         showAppFailure(
           context,
           error,
@@ -349,13 +515,13 @@ class _AuthGateState extends State<AuthGate> {
         );
       }
     } finally {
-      if (mounted) setState(() => _signingOut = false);
+      if (_isCurrent(revision)) setState(() => _signingOut = false);
     }
   }
 
-  void _resetNavigation(String? userId) {
+  void _resetNavigation(int revision) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && _profileUserId == userId) {
+      if (_isCurrent(revision)) {
         appNavigatorKey.currentState?.popUntil((route) => route.isFirst);
       }
     });
@@ -363,93 +529,78 @@ class _AuthGateState extends State<AuthGate> {
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: Listenable.merge([_authState, _sessionRecoveryRequired]),
-      builder: (context, _) {
-        if (_authState.expired || _sessionRecoveryRequired.value) {
-          return const Scaffold(
-            body: AppFailureView(error: AppSessionExpiredException()),
-          );
-        }
-        final session = _authState.session;
-        if (session != null) {
-          final userId = session.user.id;
-          if (_profileUserId != userId) {
-            _profileUserId = userId;
-            _profileState.reset();
-            _profileFuture = _loadProfile(userId);
-            _resetNavigation(userId);
-          }
+    if (_authState.expired || _sessionRecoveryRequired.value) {
+      return const Scaffold(
+        body: AppFailureView(error: AppSessionExpiredException()),
+      );
+    }
+    if (_profileUserId == null) return const LoginScreen();
 
-          // Set OneSignal external user ID (deduped inside the manager).
-          OneSignalManager().login(userId);
-
-          return FutureBuilder<AccountProfile>(
-            key: ValueKey(userId),
-            future: _profileFuture,
-            builder: (context, profileSnapshot) {
-              if (profileSnapshot.connectionState != ConnectionState.done) {
-                return AnimatedBuilder(
-                  animation: _profileState,
-                  builder: (context, _) =>
-                      AnimatedStartupSplash(slow: _profileState.isSlow),
-                );
-              }
-
-              if (profileSnapshot.hasError || profileSnapshot.data == null) {
-                return Scaffold(
-                  body: Column(
-                    children: [
-                      Expanded(
-                        child: AppFailureView(
-                          error:
-                              profileSnapshot.error ??
-                              StateError('Missing profile'),
-                          onRetry: _retryProfile,
-                          fallback:
-                              'Unable to load your account. Please try again.',
-                        ),
-                      ),
-                      TextButton(
-                        onPressed: _signingOut ? null : _signOut,
-                        child: Text(
-                          _signingOut ? 'Signing out...' : 'Sign out',
-                        ),
-                      ),
-                    ],
-                  ),
-                );
-              }
-
-              final profile = profileSnapshot.data!;
-              if (isStaffRole(profile.role)) {
-                return admin_dashboard.AdminDashboardScreen(
-                  key: ValueKey(userId),
-                );
-              }
-              if (!profile.isApproved) {
-                return PendingApprovalScreen(
-                  profile: profile,
-                  onSignOut: _signOut,
-                  onRefresh: _retryProfile,
-                );
-              }
-              return student_dashboard.StudentDashboardScreen(
-                key: ValueKey(userId),
+    final key = ValueKey(_profileRevision);
+    if (_profile case final profile?) {
+      if (isStaffRole(profile.role)) {
+        return admin_dashboard.AdminDashboardScreen(key: key);
+      }
+      if (!profile.isApproved) {
+        return PendingApprovalScreen(
+          key: key,
+          profile: profile,
+          onSignOut: _signOut,
+          onRefresh: _retryProfile,
+        );
+      }
+      return Column(
+        children: [
+          if (_usingSavedProfile)
+            SafeArea(
+              bottom: false,
+              child: LoadStateBanner(
+                key: const ValueKey('saved-account-status'),
+                state: _profileState,
+                onRetry: _retryProfile,
+                errorFallback: 'We could not verify your account. Try again.',
+              ),
+            ),
+          Expanded(
+            key: const ValueKey('resident-dashboard'),
+            child: MediaQuery.removePadding(
+              context: context,
+              removeTop: _usingSavedProfile,
+              child: student_dashboard.StudentDashboardScreen(
+                key: key,
                 initialProfile: profile,
-              );
-            },
-          );
-        } else {
-          if (_profileUserId != null) _resetNavigation(null);
-          _profileUserId = null;
-          _profileFuture = null;
-          // Clear OneSignal external user ID on logout (deduped)
-          OneSignalManager().logout();
+                accountVerified: _writeGuard.verified,
+              ),
+            ),
+          ),
+        ],
+      );
+    }
 
-          return const LoginScreen();
-        }
-      },
+    final error = _profileError;
+    if (error == null || _restoringProfile) {
+      return AnimatedBuilder(
+        animation: _profileState,
+        builder: (context, _) =>
+            AnimatedStartupSplash(slow: _profileState.isSlow),
+      );
+    }
+    return Scaffold(
+      body: Column(
+        children: [
+          Expanded(
+            child: AppFailureView(
+              error: error,
+              onRetry: _retryProfile,
+              fallback: 'Unable to load your account. Please try again.',
+            ),
+          ),
+          TextButton(
+            onPressed: _signingOut ? null : _signOut,
+            child: Text(_signingOut ? 'Signing out...' : 'Sign out'),
+          ),
+        ],
+      ),
     );
   }
 }

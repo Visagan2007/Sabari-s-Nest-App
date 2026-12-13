@@ -1,19 +1,19 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-import '../core/motion.dart';
-import '../core/app_theme.dart';
-import '../shared/admin_actions_bus.dart';
-import '../shared/app_error_handler.dart';
+import '../core/theme/motion.dart';
+import '../core/theme/app_theme.dart';
+import '../core/state/admin_actions_bus.dart';
+import '../core/network/app_error_handler.dart';
 
-import '../shared/app_state_widgets.dart';
-import '../shared/bouncing_button.dart';
-import '../shared/load_state.dart';
-import '../shared/refresh_coordinator.dart';
+import '../shared/widgets/app_state_widgets.dart';
+import '../shared/widgets/bouncing_button.dart';
+import '../core/state/load_state.dart';
+import '../core/state/refresh_coordinator.dart';
 
 class AdminApprovalsScreen extends StatefulWidget {
   const AdminApprovalsScreen({super.key});
@@ -198,16 +198,23 @@ class _AdminApprovalsScreenState extends State<AdminApprovalsScreen>
         SnackBar(
           content: Row(
             children: [
-              const Icon(
+              Icon(
                 Icons.check_circle_rounded,
-                color: Colors.white,
+                color: Theme.of(context).colorScheme.onPrimary,
                 size: 20,
               ),
               const SizedBox(width: 10),
-              Expanded(child: Text('$userName approved! They can now log in.')),
+              Expanded(
+                child: Text(
+                  '$userName approved! They can now log in.',
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.onPrimary,
+                  ),
+                ),
+              ),
             ],
           ),
-          backgroundColor: const Color(0xFF10B981),
+          backgroundColor: ThemeColors.brand700,
           behavior: SnackBarBehavior.floating,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(12),
@@ -333,12 +340,11 @@ class _AdminApprovalsScreenState extends State<AdminApprovalsScreen>
 
   @override
   Widget build(BuildContext context) {
-    final isDark = ThemeColors.isDark;
-    final scaffoldBg = isDark ? const Color(0xFF131514) : AppColors.surface0;
-    final cardBg = isDark ? const Color(0xFF1A221E) : Colors.white;
-    final ink900 = isDark ? Colors.white : ThemeColors.ink900;
-    final ink500 = isDark ? const Color(0xFF9EABA2) : ThemeColors.ink500;
-    final ink300 = isDark ? const Color(0xFF5A665F) : const Color(0xFF9EABA2);
+    final scaffoldBg = ThemeColors.surface;
+    final cardBg = ThemeColors.cardColor;
+    final ink900 = ThemeColors.ink900;
+    final ink500 = ThemeColors.ink500;
+    final ink300 = ThemeColors.ink500;
 
     final pending = _pendingList;
     final approved = _approvedList;
@@ -346,7 +352,7 @@ class _AdminApprovalsScreenState extends State<AdminApprovalsScreen>
     return Scaffold(
       backgroundColor: scaffoldBg,
       appBar: AppBar(
-        backgroundColor: scaffoldBg,
+        backgroundColor: ThemeColors.surface0,
         elevation: 0,
         scrolledUnderElevation: 0,
         leading: IconButton(
@@ -367,13 +373,11 @@ class _AdminApprovalsScreenState extends State<AdminApprovalsScreen>
             children: [
               // Search input
               Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
+                padding: const EdgeInsets.symmetric(horizontal: 20),
                 child: Container(
                   height: 44,
                   decoration: BoxDecoration(
-                    color: isDark
-                        ? const Color(0xFF1E2723)
-                        : AppColors.surfaceContainer,
+                    color: ThemeColors.surfaceContainer,
                     borderRadius: BorderRadius.circular(14),
                     border: Border.all(color: ThemeColors.borderCard, width: 1),
                   ),
@@ -382,7 +386,10 @@ class _AdminApprovalsScreenState extends State<AdminApprovalsScreen>
                     style: TextStyle(color: ink900, fontSize: 14),
                     decoration: InputDecoration(
                       hintText: 'Search by name, phone, institution...',
-                      hintStyle: TextStyle(color: ink300, fontSize: 13.5),
+                      hintStyle: TextStyle(
+                        color: ThemeColors.ink500,
+                        fontSize: 13.5,
+                      ),
                       prefixIcon: Icon(
                         Icons.search_rounded,
                         color: ink500,
@@ -435,13 +442,13 @@ class _AdminApprovalsScreenState extends State<AdminApprovalsScreen>
                               vertical: 2,
                             ),
                             decoration: BoxDecoration(
-                              color: const Color(0xFFF59E0B),
+                              color: ThemeColors.warningBg,
                               borderRadius: BorderRadius.circular(10),
                             ),
                             child: Text(
                               '$_pendingCount',
-                              style: const TextStyle(
-                                color: Colors.white,
+                              style: TextStyle(
+                                color: ThemeColors.ink900,
                                 fontSize: 11,
                                 fontWeight: FontWeight.bold,
                               ),
@@ -515,7 +522,7 @@ class _AdminApprovalsScreenState extends State<AdminApprovalsScreen>
                         ink500: ink500,
                       )
                     : ListView.builder(
-                        padding: const EdgeInsets.fromLTRB(16, 16, 16, 90),
+                        padding: const EdgeInsets.fromLTRB(20, 16, 20, 90),
                         itemCount: pending.length,
                         itemBuilder: (context, index) {
                           final user = pending[index];
@@ -549,7 +556,7 @@ class _AdminApprovalsScreenState extends State<AdminApprovalsScreen>
                         ink500: ink500,
                       )
                     : ListView.builder(
-                        padding: const EdgeInsets.fromLTRB(16, 16, 16, 90),
+                        padding: const EdgeInsets.fromLTRB(20, 16, 20, 90),
                         itemCount: approved.length,
                         itemBuilder: (context, index) {
                           final user = approved[index];
@@ -609,7 +616,7 @@ class _AdminApprovalsScreenState extends State<AdminApprovalsScreen>
         borderRadius: BorderRadius.circular(20),
         border: Border.all(
           color: isPending
-              ? const Color(0xFFF59E0B).withValues(alpha: 0.3)
+              ? ThemeColors.statusWarning.withValues(alpha: 0.3)
               : ThemeColors.borderCard,
           width: 1,
         ),
@@ -634,13 +641,15 @@ class _AdminApprovalsScreenState extends State<AdminApprovalsScreen>
                 CircleAvatar(
                   radius: 24,
                   backgroundColor: isPending
-                      ? const Color(0xFFF59E0B).withValues(alpha: 0.15)
+                      ? ThemeColors.warningBg
                       : ThemeColors.brand700.withValues(alpha: 0.15),
                   child: Text(
                     initial,
                     style: TextStyle(
                       color: isPending
-                          ? const Color(0xFFD97706)
+                          ? (ThemeColors.isDark
+                                ? ThemeColors.statusWarning
+                                : const Color(0xFF8A5A00))
                           : ThemeColors.brand700,
                       fontSize: 18,
                       fontWeight: FontWeight.bold,
@@ -683,8 +692,12 @@ class _AdminApprovalsScreenState extends State<AdminApprovalsScreen>
                               role.toUpperCase(),
                               style: TextStyle(
                                 color: role == 'student'
-                                    ? const Color(0xFF2563EB)
-                                    : const Color(0xFF7C3AED),
+                                    ? (ThemeColors.isDark
+                                          ? const Color(0xFF93C5FD)
+                                          : const Color(0xFF2563EB))
+                                    : (ThemeColors.isDark
+                                          ? const Color(0xFFC4B5FD)
+                                          : const Color(0xFF7C3AED)),
                                 fontSize: 11,
                                 fontWeight: FontWeight.w700,
                                 letterSpacing: 0.4,
@@ -754,9 +767,11 @@ class _AdminApprovalsScreenState extends State<AdminApprovalsScreen>
                     child: OutlinedButton(
                       onPressed: isProcessing ? null : () => _declineUser(user),
                       style: OutlinedButton.styleFrom(
-                        foregroundColor: AppColors.statusDanger,
+                        foregroundColor: ThemeColors.statusDanger,
                         side: BorderSide(
-                          color: AppColors.statusDanger.withValues(alpha: 0.4),
+                          color: ThemeColors.statusDanger.withValues(
+                            alpha: 0.4,
+                          ),
                         ),
                         padding: const EdgeInsets.symmetric(vertical: 12),
                         shape: RoundedRectangleBorder(
@@ -789,44 +804,40 @@ class _AdminApprovalsScreenState extends State<AdminApprovalsScreen>
                       child: Container(
                         padding: const EdgeInsets.symmetric(vertical: 12),
                         decoration: BoxDecoration(
-                          color: const Color(0xFF10B981),
+                          color: ThemeColors.brand700,
                           borderRadius: BorderRadius.circular(14),
-                          boxShadow: [
-                            BoxShadow(
-                              color: const Color(0xFF10B981)
-                                  .withValues(alpha: 0.3),
-                              blurRadius: 10,
-                              offset: const Offset(0, 4),
-                            ),
-                          ],
                         ),
                         child: Center(
                           child: isProcessing
-                              ? const SizedBox(
+                              ? SizedBox(
                                   width: 18,
                                   height: 18,
                                   child: CircularProgressIndicator(
                                     strokeWidth: 2,
                                     valueColor: AlwaysStoppedAnimation<Color>(
-                                      Colors.white,
+                                      Theme.of(context).colorScheme.onPrimary,
                                     ),
                                   ),
                                 )
-                              : const Row(
+                              : Row(
                                   mainAxisAlignment: MainAxisAlignment.center,
                                   children: [
                                     Icon(
                                       Icons.check_circle_rounded,
-                                      color: Colors.white,
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .onPrimary,
                                       size: 18,
                                     ),
-                                    SizedBox(width: 6),
+                                    const SizedBox(width: 6),
                                     Flexible(
                                       child: Text(
                                         'Approve Resident',
                                         textAlign: TextAlign.center,
                                         style: TextStyle(
-                                          color: Colors.white,
+                                          color: Theme.of(context)
+                                              .colorScheme
+                                              .onPrimary,
                                           fontWeight: FontWeight.bold,
                                           fontSize: 14,
                                         ),
@@ -845,17 +856,17 @@ class _AdminApprovalsScreenState extends State<AdminApprovalsScreen>
               const SizedBox(height: 12),
               Row(
                 children: [
-                  const Icon(
+                  Icon(
                     Icons.verified_rounded,
-                    color: Color(0xFF10B981),
+                    color: ThemeColors.brand700,
                     size: 18,
                   ),
                   const SizedBox(width: 6),
-                  const Expanded(
+                  Expanded(
                     child: Text(
                       'Verified & Active',
                       style: TextStyle(
-                        color: Color(0xFF10B981),
+                        color: ThemeColors.brand700,
                         fontSize: 13,
                         fontWeight: FontWeight.w600,
                       ),

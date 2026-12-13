@@ -1,15 +1,15 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-import '../core/motion.dart';
-import '../core/app_theme.dart';
-import '../shared/refresh_coordinator.dart';
-import '../shared/load_state.dart';
-import '../shared/app_state_widgets.dart';
-import '../shared/app_failure.dart';
-import '../shared/app_error_handler.dart';
-import '../shared/app_avatar.dart';
-import '../shared/ticket_activity_panel.dart';
+import '../core/theme/motion.dart';
+import '../core/theme/app_theme.dart';
+import '../core/state/refresh_coordinator.dart';
+import '../core/state/load_state.dart';
+import '../shared/widgets/app_state_widgets.dart';
+import '../core/network/app_failure.dart';
+import '../core/network/app_error_handler.dart';
+import '../shared/widgets/app_avatar.dart';
+import '../features/tickets/ticket_activity_panel.dart';
 
 class AdminTicketDetailScreen extends StatefulWidget {
   final String ticketId;

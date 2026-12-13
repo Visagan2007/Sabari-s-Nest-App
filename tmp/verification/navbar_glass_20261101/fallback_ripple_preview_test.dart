@@ -6,9 +6,9 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hostel_admin/main.dart';
-import 'package:hostel_admin/shared/adaptive_navigation_scaffold.dart';
-import 'package:hostel_admin/shared/liquid_glass_capture.dart';
-import 'package:hostel_admin/shared/liquid_glass_navigation_bar.dart';
+import 'package:hostel_admin/shared/navigation/adaptive_navigation_scaffold.dart';
+import 'package:hostel_admin/shared/glass/liquid_glass_capture.dart';
+import 'package:hostel_admin/shared/glass/liquid_glass_navigation_bar.dart';
 
 const _key = ValueKey('actual-fallback-preview');
 const _destinations = [

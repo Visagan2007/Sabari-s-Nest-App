@@ -1,30 +1,34 @@
 <div align="center">
 
-<img src="assets/images/logo.png" alt="Sabari's Nest hostel logo" width="112" />
+<img src="assets/images/logo.png" alt="Sabari's Nest hostel crest" width="96" />
 
-# Sabari's Nest
-
-### Hostel life, thoughtfully connected.
-
-Rooms, meals, rent, support, and outpasses — brought together in one Flutter experience.
+<h1>Sabari's Nest</h1>
 
 <p>
-  <img src="https://img.shields.io/badge/Flutter-02569B?style=for-the-badge&amp;logo=flutter&amp;logoColor=white" alt="Built with Flutter" />
-  <img src="https://img.shields.io/badge/Dart-3.13.4%2B-0175C2?style=for-the-badge&amp;logo=dart&amp;logoColor=white" alt="Dart 3.13.4 or later" />
-  <img src="https://img.shields.io/badge/Supabase-3A655B?style=for-the-badge&amp;logo=supabase&amp;logoColor=white" alt="Supabase backend" />
-  <img src="https://img.shields.io/badge/Version-0.1.0-67383B?style=for-the-badge" alt="Application version 0.1.0" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme-hero-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/readme-hero-light.svg" />
+    <img src="docs/assets/readme-hero-light.svg" alt="Sabari's Nest — Hostel life, thoughtfully connected, showing the 5-tab Liquid-Glass navigation bar" width="100%" />
+  </picture>
+</p>
+
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme-stack-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/readme-stack-light.svg" />
+    <img src="docs/assets/readme-stack-light.svg" alt="Built with Flutter 3.50.3, Dart 3.14.3, Supabase, OneSignal, across 6 platforms, release v0.1.0+1" width="92%" />
+  </picture>
 </p>
 
 <p>
   <a href="#overview">Overview</a> &nbsp;·&nbsp;
-  <a href="#features">Features</a> &nbsp;·&nbsp;
+  <a href="#experience">Experience</a> &nbsp;·&nbsp;
+  <a href="#craft">Engineering Craft</a> &nbsp;·&nbsp;
   <a href="#architecture">Architecture</a> &nbsp;·&nbsp;
-  <a href="#getting-started">Get started</a> &nbsp;·&nbsp;
+  <a href="#getting-started">Get Started</a> &nbsp;·&nbsp;
   <a href="#quality">Quality</a> &nbsp;·&nbsp;
   <a href="#release">Release</a>
 </p>
-
-<img src="docs/assets/readme-banner.svg" alt="Sabari's Nest: a connected experience for rooms, payments, meals, support, outpasses, and people" width="100%" />
 
 </div>
 
@@ -32,144 +36,145 @@ Rooms, meals, rent, support, and outpasses — brought together in one Flutter e
 
 <a id="overview"></a>
 
-## A home for residents. A clear view for staff.
+## Overview
 
-Sabari's Nest connects the everyday work of running a hostel with the everyday needs of living in one. Residents can check their room, plan meals, manage rent records, raise maintenance tickets, and request permission to go out. Administrators and wardens can coordinate those workflows from a dedicated operational dashboard.
+Sabari's Nest brings resident life and hostel administration together in a single Flutter application built around a 44-bed residence. Residents inspect their room and bed slot, plan daily meals, track rent dues and PDF receipts, raise maintenance tickets, and submit gate passes. Administrators and wardens manage bed assignments, monthly invoices, diner counts, ticket queues, and pass approvals from a live operational workspace.
 
-Built around Sabari's own room layout, the app combines a recognizable forest-and-mint visual identity with detailed workflows for residents, staff, and wardens.
+> [!NOTE]
+> Verified on **Flutter 3.50.3** and **Dart 3.14.3** using decoupled `material_ui ^1.13.0` and `cupertino_ui ^1.1.8`, backed by `supabase_flutter ^2.18.5` and `onesignal_flutter ^5.9.0`.
 
-<table>
-<tr>
-<td width="33%" valign="top">
-<h3>🪺 Resident experience</h3>
-<p>Five connected tabs: <strong>Home, My Room, Payments, Tickets, and Outpass.</strong> Roommate details, meal choices, receipts, and personal settings stay close at hand.</p>
-</td>
-<td width="33%" valign="top">
-<h3>🗂️ Operational clarity</h3>
-<p>A staff dashboard brings <strong>occupancy, rent collections, daily diners, and pending outpasses</strong> into view, with direct access to the work behind each number.</p>
-</td>
-<td width="33%" valign="top">
-<h3>✨ Thoughtful interactions</h3>
-<p>Glass navigation, rounded cards, animated transitions, and clear status feedback make the interface feel cohesive. <strong>Reduced-motion support</strong> is built into shared interactions.</p>
-</td>
-</tr>
-</table>
+<a id="experience"></a>
 
-<a id="features"></a>
+## Two workspaces, one shared rhythm
 
-## Everyday workflows, brought together
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme-workflows-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/readme-workflows-light.svg" />
+    <img src="docs/assets/readme-workflows-light.svg" alt="Resident 5-tab workspace and Staff 44-bed operations synchronized by Supabase Realtime, IST cutoffs, and OneSignal push" width="100%" />
+  </picture>
+</p>
 
-| Workflow | For residents | For administrators & wardens |
-|:---|:---|:---|
-| 🛏️ **Rooms & people** | Explore room and bed details, see roommates, and view contact information. | Inspect bed occupancy; assign, unassign, or transfer residents; search by resident, contact, or institution. |
-| 💳 **Rent & receipts** | Review outstanding and partial balances, payment history, deposit status, UPI options, and downloadable PDFs. | Generate current-month invoices, record paid status, and update resident rent and deposit information. |
-| 🍽️ **Meal planning** | Select breakfast, lunch, and dinner for today or tomorrow, with time-aware cutoffs. | View date-specific diner counts and individual meal selections to plan preparation. |
-| 🛠️ **Maintenance** | Raise a complaint ticket, follow its status, and cancel eligible requests. | Search and filter the queue, prioritize work, update status, and contact the resident. |
-| 🚪 **Outpasses** | Request day, overnight, weekend, emergency, or late-curfew passes; track status and recent history. | Review pending requests and approve or reject them. |
-| 👤 **Profiles & settings** | Manage an avatar, view personal details, copy configured Wi-Fi credentials, and choose Light, Dark, or System appearance. | Review residents, guardian contacts, room assignments, and deposit status. |
+| Workflow | Resident workspace | Staff &amp; warden operations |
+| :--- | :--- | :--- |
+| **Rooms &amp; beds** | View room details, interactive bed map, roommates, and warden contacts. | Manage the 44-bed floor matrix; assign, transfer, or unassign residents; filter by floor or vacancy. |
+| **Rent &amp; receipts** | Check outstanding or partial balances, payment history, deposits, UPI apps, and PDF receipts. | Generate monthly invoices, record settled amounts, and maintain resident rent and deposit records. |
+| **Meal planning** | Opt into breakfast, lunch, and dinner for today or tomorrow under IST cutoffs. | Review date-specific diner headcounts and individual selections before kitchen prep. |
+| **Maintenance tickets** | File complaints with priority, follow status updates and activity threads, or withdraw open items. | Search and sort the queue, prioritize work, update status, and contact residents directly. |
+| **Outpasses** | Request day, overnight, weekend, emergency, or late-curfew passes and view digital pass cards. | Triage pending requests in real time and approve or reject with live resident updates. |
+| **Profiles &amp; settings** | Crop and upload avatars, copy configured Wi-Fi credentials, and switch Light, Dark, or System mode. | Approve pending sign-ups, inspect guardian details, and manage resident directory records. |
 
-**Payment collection:** UPI options hand off to external payment apps; the hostel confirms settlement in its rent ledger. The Autopay control currently saves interest on the device.
+> [!IMPORTANT]
+> **Payment collection:** UPI buttons hand off to external payment apps on supported mobile devices, and the hostel confirms settlement in its rent ledger. The Autopay switch currently records resident interest locally.
 
 <details>
-<summary><strong>Explore the details that make the workflows useful</strong></summary>
+<summary><strong>Workflow details built into the experience</strong></summary>
 
-- **Rent history:** All, Paid, and Pending filters, plus paid-total, receipt-count, and outstanding-balance summaries.
-- **Receipt exports:** Resident and room details, billing cycle, invoice-derived reference, recorded charges, amounts received, and remaining balance. Unpaid invoices can include a UPI payment QR.
-- **Room allocation:** An interactive bed grid distinguishes the resident's own bed, occupied beds, and vacant beds. Staff views include floor and vacancy filters.
-- **Ticket triage:** Search across ticket content and resident details, sort by newest, oldest, or priority, and inspect individual ticket information.
-- **Meal cutoffs:** Breakfast and lunch close at midnight before the meal date; dinner closes at 4 PM IST on that date.
-- **Outpass requests:** Purpose and destination shortcuts, duration previews, pending-request withdrawal, and recent history.
-- **Avatar updates:** Gallery selection, in-app cropping, upload, full-image viewing, and removal.
+- **Meal cutoffs in IST:** Breakfast and lunch close at midnight before the meal date; dinner closes at **4:00 PM IST** on that date.
+- **Paise-safe rent &amp; receipts:** Typed models preserve fractional rupee (`num`) balances without integer truncation, support RPC-first fetches with table fallbacks, and export PDFs carrying a UPI payment QR for unpaid dues.
+- **Avatar &amp; access flows:** Residents pick, crop, upload, inspect full-screen, or remove avatars; pending sign-ups wait on an approval gate until verified by staff.
+- **Accessible motion:** Shared page transitions, spring-pressed buttons, collapsible banners, and swipe-to-reveal row actions honor `disableAnimations` and iOS `reduceMotion`.
 
 </details>
 
-## Design with purpose
+<a id="craft"></a>
 
-The interface uses forest greens, mint accents, warm surfaces, and soft pink highlights drawn from the hostel's identity. Statement cards, status chips, and consistent spacing give information a clear hierarchy.
+## Engineering craft
 
-| Design choice | What it contributes |
-|:---|:---|
-| **Liquid-glass navigation** | A custom shader-backed bottom bar, with fallbacks for rendering and accessibility conditions. |
-| **A shared motion language** | Coordinated entrances, page transitions, sheets, dialogs, and press feedback. |
-| **Persistent tab state** | Tabs initialize lazily and retain their state; hidden content pauses its tickers and blocks interaction. |
-| **Explicit read states** | Loading, empty results, errors, slow requests, and outdated data receive distinct feedback. |
-| **Recoverable refreshes** | The last successful snapshot remains visible after a recoverable failure; denied access hides protected results. |
-| **Careful action feedback** | Duplicate-action guards and uncertain-result messages guide users when a request's outcome cannot be confirmed. |
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme-architecture-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/readme-architecture-light.svg" />
+    <img src="docs/assets/readme-architecture-light.svg" alt="Zero-trust startup pipeline with StudentReadCache and AccountWriteGuard alongside AdaptiveNavigationScaffold and GLSL shaders" width="100%" />
+  </picture>
+</p>
+
+- **GLSL liquid-glass bar:** `LiquidGlassNavigationBar` renders live refraction and a dragging selection lens on Impeller using two active runtime shaders ([liquid_glass.frag](shaders/liquid_glass.frag) and [liquid_glass_bubble.frag](shaders/liquid_glass_bubble.frag), adapted with attribution in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)), with a native `BackdropFilter` fallback on other renderers. A third ripple shader ([liquid_glass_ripple.frag](shaders/liquid_glass_ripple.frag)) is bundled for fallback preview testing.
+- **Adaptive responsive shell:** `AdaptiveNavigationScaffold` keeps tab state pinned inside a `LazyIndexedStack` across viewport transitions — switching seamlessly between the liquid-glass bottom bar below `1000` logical px, a `NavigationRail` at `1000px+`, and an extended rail at `1280px+`. Hidden tabs pause tickers and scheduled refreshes through `TabActivityScope`.
+- **Zero-trust startup &amp; write guard:** `AnimatedStartupSplash` renders the first frame immediately while `StudentReadCache` restores encrypted, 7-day-bounded snapshots from `FlutterSecureStorage` on native targets. `AccountWriteGuard` wraps `http.Client` to block non-read mutations (permitting only `get_my_payment_summary` and `get_my_roommates` read RPCs) until a fresh server `AccountProfile` read confirms role and approval.
+- **Coordinated realtime &amp; IST time:** `AdminActionsBus` shares a single realtime broadcast channel across listeners, `RefreshCoordinator` coalesces foreground and connectivity-recovery bursts, and `TimeService` syncs IST offsets (`Asia/Kolkata`) while keeping backend rules authoritative.
 
 <a id="architecture"></a>
 
-## Built to keep the experience coherent
+## Architecture &amp; project map
 
-The Flutter client separates resident and staff screens, shares state and motion primitives, and gives payments their own models, repository, controller, and widgets. Supabase supplies authentication, database access, realtime events, and avatar storage; OneSignal handles native mobile push integration.
+The codebase organizes **89 Dart files** in `lib/` across **8 strictly acyclic layers** (verified with zero file-level or layer-level cycles) and mirrors the structure across **38 test files** in `test/`.
 
 ```mermaid
 flowchart LR
-    Person["Resident / Staff"] --> App["Flutter application"]
-    App --> Gate["Startup + fresh profile check"]
-    Gate --> Resident["Resident workspace"]
-    Gate --> Staff["Staff workspace"]
-    Resident --> Shared["Repositories + shared services"]
-    Staff --> Shared
-    Shared --> Backend["Supabase<br/>Auth · Database · Realtime · Storage"]
-    App -. "Native Android / iOS" .-> Push["OneSignal"]
+    Main["main.dart"] --> App["app/"]
+    Main --> Auth["auth/"]
+    Main --> Admin["admin/"]
+    Main --> Student["student/"]
+    Main --> Shared["shared/"]
+    Main --> Core["core/"]
+    Admin --> Student
+    Admin --> Features["features/"]
+    Student --> Features
+    Auth --> Shared
+    Auth --> Core
+    Admin --> Shared
+    Admin --> Core
+    Student --> Shared
+    Student --> Core
+    Features --> Shared
+    Features --> Core
+    Shared --> Core
+    App --> Core
 
-    classDef product fill:#E8F3F0,stroke:#3A655B,color:#183D34,stroke-width:2px
-    classDef service fill:#FCE8E9,stroke:#B9777B,color:#67383B,stroke-width:1px
-    class App,Gate,Resident,Staff,Shared product
-    class Backend,Push service
+    classDef entry fill:#FCE8E9,stroke:#67383B,color:#67383B,stroke-width:1.5px
+    classDef workspace fill:#E8F3F0,stroke:#3A655B,color:#183D34,stroke-width:1.5px
+    classDef base fill:#F1F5F3,stroke:#4C786D,color:#183D34,stroke-width:1.5px
+    class Main entry
+    class App,Auth,Admin,Student,Features workspace
+    class Shared,Core base
 ```
 
-<details>
-<summary><strong>Engineering decisions behind the experience</strong></summary>
-
-- **Startup stays responsive:** The first frame appears before account services finish. Background time and notification initialization follow account readiness.
-- **A fresh profile guides routing:** The account role is read from the server. The initial resident profile is reused by the dashboard and Home screen.
-- **Native sessions use secure storage:** Legacy preference-based sessions migrate after a successful secure write. Web retains Supabase's browser storage.
-- **Realtime has shared ownership:** A single admin-action channel serves multiple listeners; refresh bursts are debounced or coalesced.
-- **Snapshots stay account-specific:** Read data is retained in memory for the current account and query. Private screen data is not persisted for offline write replay.
-- **Payments have a dedicated data layer:** Typed models, paise-safe currency handling, RPC-first loading with a fallback, and a controller that owns refresh and subscription lifecycles.
-- **Repeated work is reduced:** Single-pass ticket filtering, cached validation expressions, one date parse per ticket sort, and indexed room-list iteration.
-- **Failures have a recovery path:** Shared failure views distinguish connection problems, missing sessions, permission errors, and unexpected failures.
-
-</details>
-
-### Project map
-
 ```text
-lib/
-├── main.dart                 App setup, theme, and account routing
-├── core/                     Shared motion primitives
-├── auth/                     Sign-in, registration, and validation
-├── admin/                    Dashboard, rooms, residents, tickets, rent
-├── student/                  Resident workspace and profile
-│   └── payments/             Models, repository, controller, receipts, widgets
-├── features/                 Meal planning and outpass workflows
-└── shared/                   Read states, connectivity, sessions, UI, services
+lib/                                      89 Dart files across 8 acyclic layers
+├── main.dart                             App setup, theme wiring, deferred role routing
+├── app/                                  Startup gate, splash, session storage, write guard
+├── auth/                                 Sign-in, registration, approval gate, validation
+├── admin/                                Staff dashboard, 44-bed matrix, ledger, tickets, users
+├── student/                              Resident dashboard, home, room, profile, tickets
+│   └── payments/                         Typed models, repository, controller, PDFs, widgets
+├── features/                             Cross-role domain workflows
+│   ├── mess/                             Meal planning cards, management, IST cutoffs
+│   ├── outpass/                          Pass request form, painters, history cards
+│   └── tickets/                          Shared ticket activity feed & repository
+├── shared/                               Reusable UI primitives & formatting helpers
+│   ├── glass/                            Liquid-glass navbar, refraction lens, frosted cards
+│   ├── navigation/                       Adaptive scaffold & lazy indexed tab stack
+│   ├── widgets/                          State views, skeletons, bouncing buttons, avatars
+│   └── utils/                            Bed number normalization helpers
+└── core/                                 Bottom infrastructure layer (no upward imports)
+    ├── theme/                            Adaptive Material 3 themes & motion primitives
+    ├── network/                          Connectivity, error mapping, transport & URI safety
+    ├── services/                         Account roles, OneSignal, encrypted read cache, IST clock
+    └── state/                            Load states, refresh coordinator, realtime bus, tab scope
 
-assets/images/                Hostel logo and payment-app images
-shaders/                      Liquid-glass fragment shaders
-test/                         Unit and widget regression coverage
-supabase/                     Local configuration and SQL test fixtures
-tooling/                      Verification and Android release helpers
+test/                                     38 test files mirrored to lib/
+assets/images/                            Hostel crest, startup artwork, payment icons
+shaders/                                  Liquid-glass GLSL fragment shaders
+supabase/                                 Local config, schema reference & SQL test fixtures
+tooling/                                  Windows junction verifier & Android release script
 ```
 
 <a id="getting-started"></a>
 
 ## Get started
 
-**Prerequisite:** Flutter with Dart **3.13.4 or later, below 4.0.0**, matching [pubspec.yaml](pubspec.yaml). The local verification baseline is Flutter **3.47.8** / Dart **3.13.7**.
+**Prerequisites:** Flutter **3.50.3** (Dart **3.14.0 or later, below 4.0.0**, matching [pubspec.yaml](pubspec.yaml)).
 
-### 1. Prepare the project
-
-Open a terminal in this repository and resolve dependencies:
+### 1. Resolve dependencies
 
 ```sh
 flutter pub get
 ```
 
-### 2. Configure your environment
+### 2. Configure client environment
 
-Copy [config.example.json](config.example.json) to `.env.client.json`, then replace the placeholders with your deployment's public client values. The `.env.*` pattern is already ignored by this repository.
+Copy [config.example.json](config.example.json) to `.env.client.json` (already git-ignored via `.env.*`) and supply your deployment's public values:
 
 ```powershell
 # PowerShell
@@ -181,16 +186,17 @@ Copy-Item config.example.json .env.client.json
 cp config.example.json .env.client.json
 ```
 
-| Define | Purpose |
-|:---|:---|
-| `SUPABASE_URL` | HTTPS URL of the intended Supabase project. |
-| `SUPABASE_ANON_KEY` | Public publishable key or legacy anonymous key. |
-| `ONESIGNAL_APP_ID` | Public application ID for native mobile notifications. |
-| `HOSTEL_WIFI_PASSWORD` | Optional value displayed to residents; empty by default in the example. |
+| Key | Purpose |
+| :--- | :--- |
+| `SUPABASE_URL` | HTTPS URL of the target Supabase project. |
+| `SUPABASE_ANON_KEY` | Public publishable or legacy anonymous key. |
+| `ONESIGNAL_APP_ID` | Public OneSignal application ID for native mobile push. |
+| `HOSTEL_WIFI_PASSWORD` | Optional resident Wi-Fi credential (empty by default in the example). |
 
-Client values are compiled into the app. Keep service-role keys, database passwords, OneSignal REST secrets, and signing credentials out of this file. Existing public defaults remain in the application for compatibility; explicit configuration makes the intended environment clear.
+> [!WARNING]
+> `--dart-define-from-file` values are compiled into client binaries. Never place service-role keys, database passwords, OneSignal REST secrets, or signing credentials in `.env.client.json`.
 
-### 3. Launch
+### 3. Run locally
 
 ```sh
 # Connected device or emulator
@@ -201,40 +207,37 @@ flutter run -d chrome --dart-define-from-file=.env.client.json
 ```
 
 <details>
-<summary><strong>Platform prerequisites</strong></summary>
+<summary><strong>Platform prerequisites (all 6 targets)</strong></summary>
 
-| Platform | Tooling and integration requirements |
-|:---|:---|
-| **Android** | Install the Android SDK and build tools required by your Flutter SDK. Java/Kotlin target 17; see the [Gradle wrapper](android/gradle/wrapper/gradle-wrapper.properties) and [plugin settings](android/settings.gradle.kts) for pinned versions. The Flutter SDK supplies the compile, minimum, and target API levels. |
-| **Web** | A supported browser. Serve production builds over HTTPS. |
-| **Windows** | Visual Studio with Desktop development with C++, CMake tools, a Windows SDK, and C++ ATL for secure storage. |
-| **iOS** | A Mac with Xcode 26.1.1 or later and the iOS SDK. Deployment target: iOS 15.0. Signing and push capabilities require host configuration. |
-| **macOS** | A Mac with Xcode 26.1.1 or later. Deployment target: macOS 12.0. Avatar selection needs user-selected file access in sandboxed builds. |
-| **Linux** | Flutter Linux/GTK build tooling, `libsecret-1-dev` for compilation, `libsecret-1-0` at runtime, and an unlocked Secret Service keyring. |
-
-All six platform runners are present. The Windows verification script builds Android, web, and Windows. Verify iOS, macOS, and Linux on their respective hosts.
+| Platform | Tooling &amp; integration requirements |
+| :--- | :--- |
+| **Android** | Android SDK &amp; build tools for Flutter `3.50.3`; Java/Kotlin target `17`. Wrapper pinned at Gradle `9.9.4` ([gradle-wrapper.properties](android/gradle/wrapper/gradle-wrapper.properties)), AGP `9.5.3` &amp; Kotlin `2.5.0` ([settings.gradle.kts](android/settings.gradle.kts)). |
+| **Web** | Modern browser over HTTPS in production (`dart2js` + CanvasKit build; Wasm dry-run compatible). |
+| **Windows** | Visual Studio with Desktop development with C++, CMake tools, Windows SDK, and C++ ATL (for `flutter_secure_storage`). |
+| **iOS** | macOS host with Xcode `26.1.1+` and Swift Package Manager enabled (`IPHONEOS_DEPLOYMENT_TARGET = 15.0`, required by `onesignal_flutter 5.9.0`). |
+| **macOS** | macOS host with Xcode `26.1.1+` (`MACOSX_DEPLOYMENT_TARGET = 12.0`); file-picker entitlement for avatar uploads. |
+| **Linux** | Flutter GTK toolchain, `libsecret-1-dev` (build), `libsecret-1-0` (runtime), and an unlocked Secret Service keyring. |
 
 </details>
 
 <a id="quality"></a>
 
-## Verification
+## Quality &amp; maintenance
 
-The test suite covers startup and account routing, session storage, loading and error states, access revocation, uncertain actions, payments, motion, and accessibility.
-
-Use the included Windows runner for this checkout:
+Run the Windows verification runner to check dependencies, formatting, static analysis, the **272** passing tests (plus 1 Impeller-conditional shader check) across **38** mirrored test files, and Android/Web/Windows builds:
 
 ```powershell
-# Dependencies, formatting, analysis, and tests
+# Dependencies, formatting, analyzer, and tests
 .\tooling\verify.ps1 -SkipBuilds
 
-# Also clean generated outputs and build Android, web, and Windows
+# Clean caches and verify Android debug APK, Web release, and Windows debug builds too
 .\tooling\verify.ps1
 ```
 
-The runner handles the apostrophe in the project path using checked temporary aliases. Direct test launches and Windows CMake builds can otherwise encounter path-quoting problems. Full verification requires the Windows prerequisites above; a missing `atlstr.h` indicates that C++ ATL is absent.
+> [!TIP]
+> [verify.ps1](tooling/verify.ps1) isolates the apostrophe in `Sabari's Nest` using checked temporary directory junctions and a temporary drive mapping for Windows CMake native-asset builds, then restores `.dart_tool/package_config.json` automatically on exit.
 
-On other hosts with an ordinary project path:
+On macOS or Linux without path-quoting constraints:
 
 ```sh
 dart format --output=none --set-exit-if-changed lib test
@@ -242,70 +245,66 @@ flutter analyze
 flutter test
 ```
 
+### Dependency maintenance
+
+Stay on Flutter's `stable` channel, review release notes before upgrading, and avoid `dependency_overrides`:
+
+```sh
+flutter upgrade
+flutter pub outdated
+flutter pub upgrade --major-versions
+graphify update .
+```
+
 <a id="release"></a>
 
-## Build and release
+## Release &amp; deployment
 
 <details>
-<summary><strong>Android: release APKs and Play Store bundle</strong></summary>
+<summary><strong>Android: split APKs &amp; Play Store App Bundle</strong></summary>
 
-The PowerShell helper produces architecture-specific APKs or an Android App Bundle using the existing signing setup:
+[build_android_release.ps1](tooling/build_android_release.ps1) builds ARMv7, ARM64, and x86-64 outputs using your local signing config and stores Dart debug symbols separately outside `build/`:
 
 ```powershell
-# Separate ARMv7, ARM64, and x86-64 APKs
+# Per-ABI release APKs
 .\tooling\build_android_release.ps1 -DartDefineFromFile .env.client.json
 
-# App Bundle for device-specific store delivery
+# App Bundle (.aab)
 .\tooling\build_android_release.ps1 -Format AppBundle -DartDefineFromFile .env.client.json
 ```
 
-Outputs appear under `build/app/outputs/flutter-apk/` or `build/app/outputs/bundle/release/`. Exact-build Dart symbols are saved separately under `artifacts/android-symbols/`; retain them with the matching release for stack-trace symbolication. Release signing credentials remain outside client configuration.
+Outputs land under `build/app/outputs/flutter-apk/` or `build/app/outputs/bundle/release/`, with exact-build Dart symbols retained under `artifacts/android-symbols/` for `flutter symbolize`.
 
 </details>
 
 <details>
-<summary><strong>Web: release build</strong></summary>
+<summary><strong>Web, Apple &amp; Desktop builds</strong></summary>
 
 ```sh
+# Web production bundle (dart2js + CanvasKit; verify Wasm separately with --wasm if adopting Wasm hosting)
 flutter build web --dart-define-from-file=.env.client.json
-```
 
-Deploy the generated `build/web/` directory through your chosen HTTPS hosting setup.
-
-</details>
-
-<details>
-<summary><strong>Desktop and Apple builds</strong></summary>
-
-Run these on appropriately configured hosts:
-
-```sh
+# Native Apple & Linux builds (on target hosts)
 flutter build ios --release --dart-define-from-file=.env.client.json
 flutter build macos --release --dart-define-from-file=.env.client.json
 flutter build linux --release --dart-define-from-file=.env.client.json
 ```
 
-For Windows, use the verification runner for the checked debug-build path. A release build in this apostrophe-containing checkout needs the same short-drive alias setup in the same PowerShell session, with the generated package URI restored to `../`. Clear generated caches before changing build aliases.
-
-Distribute the complete desktop release directory, including its libraries and data files.
+For Windows release builds inside an apostrophe-containing path, use a clean junction/drive alias in the same PowerShell session with `package_config.json` restored to `../`, and distribute the complete release bundle directory.
 
 </details>
 
-## Deployment notes
+### Deployment checklist
 
-- **Backend setup:** The checked-in SQL fixtures support local regression tests; they are not a deployment migration history. [combined_schema_backup.sql](supabase/combined_schema_backup.sql) is retained as a schema reference. Confirm the target database's tables, policies, views, RPCs, storage rules, and scheduled jobs before deploying.
-- **Collection details:** Verify the UPI and bank values in [payment_config.dart](lib/student/payments/payment_config.dart) against the hostel's real collection account.
-- **Mobile integrations:** OneSignal runs on native Android/iOS. UPI uses external app schemes on supported mobile targets; actual handoff and notification delivery need device checks.
-- **Delivery validation:** Confirm deployed authorization, payment settlement, signing, platform behavior, and device performance in the intended environment. Local tests and successful builds cover the checks listed above.
+- **Backend schema:** Checked-in SQL fixtures support local tests; [combined_schema_backup.sql](supabase/combined_schema_backup.sql) is a schema reference. Verify tables, RLS policies, RPCs, storage buckets, and cron jobs on the target Supabase instance before launch.
+- **Collection accounts:** Confirm UPI IDs and bank details in [payment_config.dart](lib/student/payments/payment_config.dart) before releasing payment flows.
+- **Device smoke tests:** Verify OneSignal push delivery and external UPI app handoff on physical Android and iOS hardware.
 
 ---
 
 <div align="center">
 
-### One nest. Many everyday moments. One connected experience.
-
-**Sabari's Nest** · Built with Flutter · Designed around hostel life
-
+<p><strong>Sabari's Nest</strong> · Built with Flutter · Hostel life, thoughtfully connected</p>
 <sub>Proprietary software and source code. All rights reserved.</sub>
 
 </div>

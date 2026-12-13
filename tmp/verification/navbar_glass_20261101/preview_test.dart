@@ -6,7 +6,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hostel_admin/main.dart';
-import 'package:hostel_admin/shared/liquid_glass_navigation_bar.dart';
+import 'package:hostel_admin/shared/glass/liquid_glass_navigation_bar.dart';
 
 const _boundaryKey = ValueKey('navbar-preview');
 const _destinations = [

@@ -1,26 +1,28 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-import '../core/motion.dart';
-import '../core/app_theme.dart';
-import '../shared/admin_actions_bus.dart';
-import '../shared/account_role.dart';
-import '../shared/bed_number.dart';
-import '../shared/bouncing_button.dart';
-import '../shared/frosted_glass_card.dart';
-import '../shared/time_service.dart';
-import '../features/mess_menu_card.dart';
+import '../core/theme/motion.dart';
+import '../core/theme/app_theme.dart';
+import '../core/state/admin_actions_bus.dart';
+import '../core/services/account_role.dart';
+import '../core/network/app_connectivity.dart';
+import '../shared/utils/bed_number.dart';
+import '../shared/widgets/bouncing_button.dart';
+import '../shared/glass/frosted_glass_card.dart';
+import '../core/services/time_service.dart';
+import '../features/mess/mess_menu_card.dart';
 import 'payments/payments_models.dart';
 import 'payments/payments_repository.dart';
-import '../shared/refresh_coordinator.dart';
-import '../shared/app_error_handler.dart';
-import '../shared/app_failure.dart';
-import '../shared/app_state_widgets.dart';
-import '../shared/load_state.dart';
+import '../core/state/refresh_coordinator.dart';
+import '../core/network/app_error_handler.dart';
+import '../core/network/app_failure.dart';
+import '../shared/widgets/app_state_widgets.dart';
+import '../core/state/load_state.dart';
+import '../core/services/student_read_cache.dart';
 import 'payments/widgets/payments_theme.dart';
 
 class StudentHomeScreen extends StatefulWidget {
@@ -40,6 +42,9 @@ class StudentHomeScreen extends StatefulWidget {
 }
 
 class _StudentHomeScreenState extends State<StudentHomeScreen> {
+  static const _mealCacheKey = 'home.meals';
+  static const _mealTypes = {'breakfast', 'lunch', 'dinner'};
+
   final _supabase = Supabase.instance.client;
   late final _payments = PaymentsRepository(_supabase);
   AccountProfile? _launchProfile;
@@ -47,20 +52,19 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
   String _firstName = 'Student';
   String? _roomNo;
   String? _bedNo;
+  bool _profileKnown = false;
 
-  // Rent state
   num? _amountDue;
-  late final _refresh = RefreshCoordinator(_loadHomeData);
   String? _rentMonth;
   String? _dueDateStr;
   String? _rentStatus;
+  final _rentLoad = LoadStateController();
+  late final _rentRefresh = RefreshCoordinator(_loadRentData);
 
-  // Mess opt-ins for today
-  bool _breakfastAttending = false;
-  bool _lunchAttending = false;
-  bool _dinnerAttending = false;
-
-  final _load = LoadStateController();
+  String? _mealDate;
+  Set<String> _attendingMeals = const {};
+  final _mealLoad = LoadStateController();
+  late final _mealRefresh = RefreshCoordinator(_loadMealData);
 
   StreamSubscription<AdminAction>? _adminSub;
   RealtimeChannel? _messChannel;
@@ -71,24 +75,49 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
     final profile = widget.initialProfile;
     if (profile != null && profile.userId == _supabase.auth.currentUser?.id) {
       _launchProfile = profile;
-      final name = profile.name?.trim() ?? '';
-      _firstName = name.isEmpty ? 'Student' : name.split(RegExp(r'\s+')).first;
-      _roomNo = profile.roomNo;
+      _applyProfile(profile.name, profile.roomNo, profile.bedNo);
     }
-    _refresh.refresh();
-    _setupRealtime();
+    unawaited(_rentRefresh.refresh());
+    unawaited(_mealRefresh.refresh());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _setupRealtime();
+    });
+  }
+
+  @override
+  void didUpdateWidget(StudentHomeScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final profile = widget.initialProfile;
+    if (!identical(oldWidget.initialProfile, profile) &&
+        profile != null &&
+        profile.userId == _supabase.auth.currentUser?.id) {
+      _applyProfile(profile.name, profile.roomNo, profile.bedNo);
+    }
+  }
+
+  void _applyProfile(String? name, String? room, String? bed) {
+    final fullName = name?.trim() ?? '';
+    _firstName = fullName.isEmpty
+        ? 'Student'
+        : fullName.split(RegExp(r'\s+')).first;
+    _roomNo = room;
+    _bedNo = bed == null ? null : legacyBedNumber(bed) ?? bed;
+    _profileKnown = true;
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _refresh.bindTo(context);
+    _rentRefresh.bindTo(context);
+    _mealRefresh.bindTo(context);
   }
 
   @override
   void dispose() {
-    _refresh.dispose();
-    _load.dispose();
+    _rentRefresh.dispose();
+    _mealRefresh.dispose();
+    _rentLoad.dispose();
+    _mealLoad.dispose();
     _adminSub?.cancel();
     if (_messChannel != null) _supabase.removeChannel(_messChannel!);
     super.dispose();
@@ -103,9 +132,10 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
         .where((action) => action.targets(user.id))
         .listen((_) {
           _payments.invalidate(user.id);
-          _refresh.schedule();
+          _rentRefresh.schedule();
         });
 
+    var subscribedBefore = false;
     _messChannel = _supabase
         .channel('student_home:mess')
         .onPostgresChanges(
@@ -117,7 +147,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
             column: 'resident_id',
             value: user.id,
           ),
-          callback: (_) => _refresh.schedule(),
+          callback: (_) => _mealRefresh.schedule(),
         )
         .onPostgresChanges(
           event: PostgresChangeEvent.all,
@@ -130,7 +160,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
           ),
           callback: (_) {
             _payments.invalidate(user.id);
-            _refresh.schedule();
+            _rentRefresh.schedule();
           },
         )
         .onPostgresChanges(
@@ -144,81 +174,175 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
           ),
           callback: (_) {
             _payments.invalidate(user.id);
-            _refresh.schedule();
+            _rentRefresh.schedule();
             widget.onProfileRefresh?.call();
           },
         )
         .subscribe((status, _) {
           if (status == RealtimeSubscribeStatus.subscribed) {
-            _payments.invalidate(user.id);
-            _refresh.schedule();
+            // Initial HTTP reads already run. Reconcile after a recovery
+            // without issuing a duplicate read on a healthy launch.
+            if (subscribedBefore || _rentLoad.phase == LoadPhase.failed) {
+              _payments.invalidate(user.id);
+              _rentRefresh.schedule();
+            }
+            if (subscribedBefore || _mealLoad.phase == LoadPhase.failed) {
+              _mealRefresh.schedule();
+            }
+            subscribedBefore = true;
           }
         });
   }
 
-  Future<void> _fetchHomeData() {
+  Future<void> _refreshRentData() {
     final uid = _supabase.auth.currentUser?.id;
     if (uid != null) _payments.invalidate(uid);
-    return _refresh.refresh();
+    return _rentRefresh.refresh();
   }
 
-  Future<void> _loadHomeData() async {
-    if (!mounted) return;
-    _load.begin();
-    final user = _supabase.auth.currentUser;
-    if (user == null) {
-      _load.fail(const AppSessionExpiredException());
-      return;
-    }
-    // Keep the authenticated launch snapshot for the first Home presentation.
-    // The shared billing snapshot still contains the complete server profile;
-    // subsequent refreshes display those current details, including after a
-    // failed first load. Never seed another account's details.
-    final launchProfile = _launchProfile?.userId == user.id
-        ? _launchProfile
-        : null;
-    _launchProfile = null;
+  Future<void> _fetchHomeData() =>
+      Future.wait<void>([_refreshRentData(), _mealRefresh.refresh()]);
 
-    try {
-      final todayStr = DateFormat('yyyy-MM-dd').format(TimeService.now());
-      final results = await Future.wait<dynamic>([
-        _payments.fetch(user.id, force: true),
-        _supabase
+  Future<void> _loadRentData() {
+    final launchProfile = _launchProfile;
+    _launchProfile = null;
+    final suppliedProfile = widget.initialProfile;
+    return _loadSection<PaymentsSnapshot>(
+      state: _rentLoad,
+      source: 'student.home.rent',
+      restore: (session, _) => _payments.readCached(session.user.id),
+      fetch: (session) => _payments.fetch(session.user.id),
+      apply: (snapshot, cached) {
+        _processRent(snapshot);
+        if (cached || !identical(suppliedProfile, widget.initialProfile)) {
+          return;
+        }
+        final profile = snapshot.profile;
+        _applyProfile(
+          launchProfile?.name ?? profile.name,
+          launchProfile == null ? profile.roomNo : launchProfile.roomNo,
+          launchProfile == null ? profile.bedNo : launchProfile.bedNo,
+        );
+      },
+    );
+  }
+
+  static String get _today =>
+      DateFormat('yyyy-MM-dd').format(TimeService.now());
+
+  Future<void> _loadMealData() {
+    final date = _today;
+    if (_mealDate != date) {
+      _mealDate = date;
+      _attendingMeals = const {};
+      _mealLoad.reset();
+    }
+    return _loadSection<Set<String>>(
+      state: _mealLoad,
+      source: 'student.home.meals',
+      matchesQuery: () => _mealDate == date,
+      restore: (_, scope) => StudentReadCache.instance.read<Set<String>?>(
+        scope,
+        _mealCacheKey,
+        (json) {
+          if (json is! Map || json['date'] != date || json['meals'] is! List) {
+            return null;
+          }
+          return (json['meals'] as List).whereType<String>().toSet();
+        },
+      ),
+      fetch: (session) async {
+        final rows = await _supabase
             .from('mess_opt_ins')
             .select('meal_type')
-            .eq('resident_id', user.id)
-            .eq('opt_in_date', todayStr),
-      ]).timeout(const Duration(seconds: 10));
+            .eq('resident_id', session.user.id)
+            .eq('opt_in_date', date);
+        return {
+          for (final row in rows)
+            if (row['meal_type'] is String)
+              (row['meal_type'] as String).toLowerCase(),
+        }.intersection(_mealTypes);
+      },
+      apply: (meals, cached) {
+        _attendingMeals = meals;
+        final scope = StudentReadCache.scopeFor(_supabase.auth.currentSession);
+        if (!cached && scope != null) {
+          unawaited(
+            StudentReadCache.instance.write(scope, _mealCacheKey, {
+              'date': date,
+              'meals': meals.toList(),
+            }),
+          );
+        }
+      },
+      cacheKey: _mealCacheKey,
+    );
+  }
 
-      if (!mounted) return;
-      if (_supabase.auth.currentUser?.id != user.id) {
-        _load.fail(const AppSessionExpiredException());
-        return;
+  Future<void> _loadSection<T>({
+    required LoadStateController state,
+    required String source,
+    required Future<T?> Function(Session, String) restore,
+    required Future<T> Function(Session) fetch,
+    required void Function(T, bool cached) apply,
+    String? cacheKey,
+    bool Function()? matchesQuery,
+  }) async {
+    if (!mounted) return;
+    final session = _supabase.auth.currentSession;
+    if (session == null) {
+      state.fail(const AppSessionExpiredException());
+      return;
+    }
+    final scope = StudentReadCache.scopeFor(session);
+    bool isCurrent() {
+      final current = _supabase.auth.currentSession;
+      return mounted &&
+          current?.user.id == session.user.id &&
+          StudentReadCache.scopeFor(current) == scope;
+    }
+
+    state.begin();
+    var canRestore = true;
+    if (!state.hasLoaded && scope != null) {
+      unawaited(
+        restore(session, scope)
+            .then((cached) {
+              final error = state.error;
+              if (cached == null ||
+                  !canRestore ||
+                  !isCurrent() ||
+                  matchesQuery?.call() == false ||
+                  state.hasLoaded ||
+                  (error != null && !AppFailure.from(error).canRetry)) {
+                return;
+              }
+              apply(cached, true);
+              state.seedCached();
+            })
+            .catchError((Object error) {
+              reportAppError(error, source: '$source.cache');
+            }),
+      );
+    }
+
+    try {
+      final data = await fetch(session)
+          .timeout(StudentReadCache.requestTimeout);
+      canRestore = false;
+      if (!isCurrent() || matchesQuery?.call() == false) return;
+      apply(data, false);
+      state.succeed();
+    } catch (error) {
+      if (!isCurrent() || matchesQuery?.call() == false) return;
+      final kind = AppFailure.from(error).kind;
+      canRestore =
+          kind != FailureKind.sessionExpired && kind != FailureKind.permission;
+      if (!canRestore && scope != null && cacheKey != null) {
+        unawaited(StudentReadCache.instance.remove(scope, cacheKey));
       }
-
-      final snapshot = results[0] as PaymentsSnapshot;
-      final messRes = List<Map<String, dynamic>>.from(results[1] as List);
-      _processRent(snapshot);
-      final profile = snapshot.profile;
-      final fullName = (launchProfile?.name ?? profile.name).trim();
-      _firstName = fullName.isEmpty
-          ? 'Student'
-          : fullName.split(RegExp(r'\s+')).first;
-      _roomNo = launchProfile == null ? profile.roomNo : launchProfile.roomNo;
-      final rawBed = launchProfile == null
-          ? profile.bedNo
-          : launchProfile.bedNo;
-      _bedNo = rawBed == null ? null : legacyBedNumber(rawBed) ?? rawBed;
-
-      _processMess(messRes);
-
-      setState(() {});
-      _load.succeed();
-    } catch (e) {
-      reportAppError(e, source: 'student.home');
-      if (mounted) {
-        _load.fail(e);
-      }
+      reportAppError(error, source: source);
+      state.fail(error);
     }
   }
 
@@ -255,23 +379,6 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
         }
       }
     }
-  }
-
-  void _processMess(List messRes) {
-    bool bOpt = false;
-    bool lOpt = false;
-    bool dOpt = false;
-
-    for (var row in messRes) {
-      final type = row['meal_type']?.toString().toLowerCase() ?? '';
-      if (type == 'breakfast') bOpt = true;
-      if (type == 'lunch') lOpt = true;
-      if (type == 'dinner') dOpt = true;
-    }
-
-    _breakfastAttending = bOpt;
-    _lunchAttending = lOpt;
-    _dinnerAttending = dOpt;
   }
 
   void _showWardenEmergencySheet(BuildContext context) {
@@ -483,15 +590,19 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
                 color: ThemeColors.brand700,
                 borderRadius: BorderRadius.circular(10),
               ),
-              child: const Row(
+              child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(Icons.call, size: 13, color: Colors.white),
-                  SizedBox(width: 4),
+                  Icon(
+                    Icons.call,
+                    size: 13,
+                    color: Theme.of(context).colorScheme.onPrimary,
+                  ),
+                  const SizedBox(width: 4),
                   Text(
                     'Call',
                     style: TextStyle(
-                      color: Colors.white,
+                      color: Theme.of(context).colorScheme.onPrimary,
                       fontWeight: FontWeight.bold,
                       fontSize: 12,
                     ),
@@ -508,18 +619,56 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: _load,
+      listenable: Listenable.merge([_rentLoad, _mealLoad]),
       builder: (context, _) {
-        if (!_load.hasLoaded && _load.isLoading && !_load.isSlow) {
-          return _buildMinimalSkeleton();
+        for (final state in [_rentLoad, _mealLoad]) {
+          final error = state.error;
+          if (error != null && AppFailure.from(error).requiresSignIn) {
+            return AppFailureView(error: error);
+          }
         }
-        return LoadStateView(
-          state: _load,
-          onRetry: _fetchHomeData,
-          loadingLabel: 'Loading Home…',
-          child: _buildContent(context),
+        return Column(
+          children: [
+            GroupedLoadStateBanner(
+              states: [_rentLoad, _mealLoad],
+              onRetry: _fetchHomeData,
+            ),
+            Expanded(child: _buildContent(context)),
+          ],
         );
       },
+    );
+  }
+
+  Widget _buildSectionStatus(
+    BuildContext context, {
+    required LoadStateController state,
+    required String loading,
+    required Future<void> Function() onRetry,
+  }) {
+    final error = state.error;
+    final offline = AppConnectivityScope.maybeOf(context)?.isOffline ?? false;
+    final failure = error == null
+        ? null
+        : AppFailure.from(error, offline: offline);
+    final label =
+        failure?.title ??
+        (offline
+            ? 'Connect to load this information.'
+            : state.isSlow
+            ? 'Still loading. Check your connection.'
+            : loading);
+    return Semantics(
+      liveRegion: failure != null || state.isSlow,
+      child: Wrap(
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 8,
+        children: [
+          Text(label, style: Theme.of(context).textTheme.bodySmall),
+          if (failure?.canRetry == true)
+            TextButton(onPressed: onRetry, child: const Text('Retry')),
+        ],
+      ),
     );
   }
 
@@ -585,7 +734,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
         padding: const EdgeInsets.only(
           left: 20.0,
           right: 20.0,
-          top: 18.0,
+          top: 16.0,
           bottom: 120.0,
         ),
         child: Column(
@@ -605,12 +754,12 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
               ),
             ),
             const SizedBox(height: 4),
-            Text(
-              _roomNo != null && _bedNo != null
-                  ? 'Room $_roomNo • Bed $_bedNo'
-                  : 'Room not assigned yet',
-              style: TextStyle(fontSize: 13, color: ThemeColors.ink500),
-            ),
+            Text(switch ((_roomNo, _bedNo)) {
+              (final room?, final bed?) => 'Room $room • Bed $bed',
+              (final room?, null) => 'Room $room',
+              _ when _profileKnown => 'Room not assigned yet',
+              _ => 'Room details unavailable',
+            }, style: TextStyle(fontSize: 13, color: ThemeColors.ink500)),
             const SizedBox(height: 16),
 
             // 2. Micro Status Badges (Wrap to prevent overflow on any screen size)
@@ -640,11 +789,11 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
             const SizedBox(height: 24),
 
             // 3. Hero Rent Card
-            MotionEntrance(index: 2, child: _buildRentCard()),
+            MotionEntrance(index: 2, child: _buildRentCard(context)),
             const SizedBox(height: 20),
 
             // 4. Dining & Mess Meal Plan Card
-            MotionEntrance(index: 3, child: _buildMessCard()),
+            MotionEntrance(index: 3, child: _buildMessCard(context)),
             const SizedBox(height: 24),
 
             // 5. Discreet Campus Support / Warden Helpdesk Action
@@ -749,7 +898,26 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
     );
   }
 
-  Widget _buildRentCard() {
+  Widget _buildRentCard(BuildContext context) {
+    if (!_rentLoad.hasLoaded) {
+      return FrostedGlassCard(
+        borderRadius: 20,
+        padding: const EdgeInsets.all(18),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Rent summary', style: Theme.of(context).textTheme.titleSmall),
+            const SizedBox(height: 6),
+            _buildSectionStatus(
+              context,
+              state: _rentLoad,
+              loading: 'Loading rent summary…',
+              onRetry: _refreshRentData,
+            ),
+          ],
+        ),
+      );
+    }
     final isDark = ThemeColors.isDark;
 
     if (_amountDue == null) {
@@ -963,7 +1131,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
     );
   }
 
-  Widget _buildMessCard() {
+  Widget _buildMessCard(BuildContext context) {
     final now = TimeService.now();
     final hour = now.hour;
 
@@ -985,7 +1153,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
         Navigator.push(
           context,
           MotionPageRoute(builder: (context) => const MessMealPlanScreen()),
-        ).then((_) => _fetchHomeData());
+        ).then((_) => _mealRefresh.refresh());
       },
       child: FrostedGlassCard(
         borderRadius: 20,
@@ -1035,15 +1203,31 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
               ],
             ),
             const SizedBox(height: 14),
-            Row(
-              children: [
-                _buildMealChip('Breakfast', _breakfastAttending),
-                const SizedBox(width: 8),
-                _buildMealChip('Lunch', _lunchAttending),
-                const SizedBox(width: 8),
-                _buildMealChip('Dinner', _dinnerAttending),
-              ],
-            ),
+            if (_mealDate != _today)
+              TextButton(
+                onPressed: _mealRefresh.refresh,
+                child: const Text('Refresh meal choices'),
+              )
+            else if (_mealLoad.hasLoaded)
+              Row(
+                children: [
+                  _buildMealChip(
+                    'Breakfast',
+                    _attendingMeals.contains('breakfast'),
+                  ),
+                  const SizedBox(width: 8),
+                  _buildMealChip('Lunch', _attendingMeals.contains('lunch')),
+                  const SizedBox(width: 8),
+                  _buildMealChip('Dinner', _attendingMeals.contains('dinner')),
+                ],
+              )
+            else
+              _buildSectionStatus(
+                context,
+                state: _mealLoad,
+                loading: 'Loading meal choices…',
+                onRetry: _mealRefresh.refresh,
+              ),
           ],
         ),
       ),
@@ -1108,80 +1292,6 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
             ),
           ],
         ),
-      ),
-    );
-  }
-
-  Widget _buildMinimalSkeleton() {
-    final isDark = ThemeColors.isDark;
-    final skeletonColor = isDark
-        ? Colors.white.withValues(alpha: 0.06)
-        : Colors.black.withValues(alpha: 0.06);
-
-    return SingleChildScrollView(
-      physics: const NeverScrollableScrollPhysics(),
-      padding: const EdgeInsets.all(20),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Container(
-            height: 24,
-            width: 160,
-            decoration: BoxDecoration(
-              color: skeletonColor,
-              borderRadius: BorderRadius.circular(6),
-            ),
-          ),
-          const SizedBox(height: 8),
-          Container(
-            height: 14,
-            width: 120,
-            decoration: BoxDecoration(
-              color: skeletonColor,
-              borderRadius: BorderRadius.circular(6),
-            ),
-          ),
-          const SizedBox(height: 18),
-          Row(
-            children: [
-              Container(
-                height: 28,
-                width: 110,
-                decoration: BoxDecoration(
-                  color: skeletonColor,
-                  borderRadius: BorderRadius.circular(20),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Container(
-                height: 28,
-                width: 140,
-                decoration: BoxDecoration(
-                  color: skeletonColor,
-                  borderRadius: BorderRadius.circular(20),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 24),
-          Container(
-            height: 160,
-            width: double.infinity,
-            decoration: BoxDecoration(
-              color: skeletonColor,
-              borderRadius: BorderRadius.circular(20),
-            ),
-          ),
-          const SizedBox(height: 20),
-          Container(
-            height: 90,
-            width: double.infinity,
-            decoration: BoxDecoration(
-              color: skeletonColor,
-              borderRadius: BorderRadius.circular(20),
-            ),
-          ),
-        ],
       ),
     );
   }

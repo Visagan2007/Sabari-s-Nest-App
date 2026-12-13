@@ -1,11 +1,11 @@
 import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
-import '../core/motion.dart';
-import '../core/app_theme.dart';
+import '../core/theme/motion.dart';
+import '../core/theme/app_theme.dart';
 
 /// An organic fluid background with smooth ambient floating gradient orbs
 /// that creates a living, liquid visual aesthetic.

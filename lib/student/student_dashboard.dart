@@ -1,36 +1,39 @@
 import 'dart:async';
 
-import 'package:flutter/cupertino.dart';
-import 'package:flutter/material.dart';
+import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-import '../shared/lazy_indexed_stack.dart';
-import '../shared/adaptive_navigation_scaffold.dart';
-import '../shared/app_avatar.dart';
-import '../shared/liquid_glass_navigation_bar.dart';
-import '../shared/account_role.dart';
-import '../shared/external_uri.dart';
-import '../shared/app_error_handler.dart';
-import '../shared/refresh_coordinator.dart';
-import '../shared/app_failure.dart';
-import '../shared/app_state_widgets.dart';
-import '../shared/load_state.dart';
-import '../core/motion.dart';
-import '../core/app_theme.dart';
+import '../shared/navigation/lazy_indexed_stack.dart';
+import '../shared/navigation/adaptive_navigation_scaffold.dart';
+import '../shared/widgets/app_avatar.dart';
+import '../shared/glass/liquid_glass_navigation_bar.dart';
+import '../core/services/account_role.dart';
+import '../core/network/external_uri.dart';
+import '../core/network/app_error_handler.dart';
+import '../core/state/refresh_coordinator.dart';
+import '../core/services/student_read_cache.dart';
+import '../core/theme/motion.dart';
+import '../core/theme/app_theme.dart';
 import 'student_profile_screen.dart';
 import 'student_payments_screen.dart';
 import 'student_room_screen.dart';
 import 'student_tickets_screen.dart';
-import '../features/student_outpass_screen.dart';
-import '../shared/admin_actions_bus.dart';
-import '../shared/bouncing_button.dart';
+import '../features/outpass/student_outpass_screen.dart';
+import '../core/state/admin_actions_bus.dart';
+import '../shared/widgets/bouncing_button.dart';
 import 'student_home_screen.dart';
 
 class StudentDashboardScreen extends StatefulWidget {
-  const StudentDashboardScreen({super.key, this.initialProfile});
+  const StudentDashboardScreen({
+    super.key,
+    this.initialProfile,
+    this.accountVerified = true,
+  });
 
   final AccountProfile? initialProfile;
+  final bool accountVerified;
 
   @override
   State<StudentDashboardScreen> createState() => _StudentDashboardScreenState();
@@ -42,7 +45,6 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
   int _currentIndex = 0;
   StreamSubscription<AdminAction>? _adminSub;
   late final _profileRefresh = RefreshCoordinator(_loadProfile);
-  final _profileLoad = LoadStateController();
 
   @override
   void initState() {
@@ -50,11 +52,23 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
     final profile = widget.initialProfile;
     if (profile != null && profile.userId == _supabase.auth.currentUser?.id) {
       _avatarUrl = parseHttpsUri(profile.avatarUrl)?.toString();
-      _profileLoad.seed();
     } else {
-      _fetchProfile();
+      unawaited(_fetchProfile());
     }
-    _setupAdminChannel();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _setupAdminChannel();
+    });
+  }
+
+  @override
+  void didUpdateWidget(StudentDashboardScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final profile = widget.initialProfile;
+    if (!identical(oldWidget.initialProfile, profile) &&
+        profile != null &&
+        profile.userId == _supabase.auth.currentUser?.id) {
+      _avatarUrl = parseHttpsUri(profile.avatarUrl)?.toString();
+    }
   }
 
   void _setupAdminChannel() {
@@ -70,7 +84,8 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
                   .from('profiles')
                   .select('id')
                   .eq('id', user.id)
-                  .maybeSingle();
+                  .maybeSingle()
+                  .timeout(StudentReadCache.requestTimeout);
               if (mounted &&
                   profile == null &&
                   _supabase.auth.currentUser?.id == user.id) {
@@ -92,7 +107,6 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
   @override
   void dispose() {
     _profileRefresh.dispose();
-    _profileLoad.dispose();
     _adminSub?.cancel();
     super.dispose();
   }
@@ -107,38 +121,25 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
   Future<void> _fetchProfile() => _profileRefresh.refresh();
 
   Future<void> _loadProfile() async {
-    if (!mounted) return;
-    _profileLoad.begin();
     final user = _supabase.auth.currentUser;
-    if (user == null) {
-      _avatarUrl = null;
-      _profileLoad.fail(const AppSessionExpiredException());
-      return;
-    }
+    if (!mounted || user == null) return;
+    final suppliedProfile = widget.initialProfile;
     try {
       final res = await _supabase
           .from('profiles')
           .select('avatar_url')
           .eq('id', user.id)
           .maybeSingle()
-          .timeout(const Duration(seconds: 15));
-
-      if (mounted) {
-        if (_supabase.auth.currentUser?.id != user.id) {
-          throw const AppSessionExpiredException();
-        }
-        if (res == null) throw const AppPermissionDeniedException();
+          .timeout(StudentReadCache.requestTimeout);
+      if (mounted &&
+          _supabase.auth.currentUser?.id == user.id &&
+          identical(suppliedProfile, widget.initialProfile)) {
         setState(() {
-          _avatarUrl = parseHttpsUri(res['avatar_url'])?.toString();
+          _avatarUrl = parseHttpsUri(res?['avatar_url'])?.toString();
         });
-        _profileLoad.succeed();
       }
     } catch (e) {
       reportAppError(e, source: 'student.avatar');
-      if (mounted) {
-        _profileLoad.fail(e);
-        if (!_profileLoad.hasLoaded) setState(() => _avatarUrl = null);
-      }
     }
   }
 
@@ -156,7 +157,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
         pageIcon = Icons.hotel;
         break;
       case 2:
-        pageTitle = 'Payment';
+        pageTitle = 'Payments';
         pageIcon = Icons.account_balance_wallet;
         break;
       case 3:
@@ -254,7 +255,9 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
                           child: AppAvatar(
                             imageUrl: _avatarUrl,
                             backgroundColor: ThemeColors.brand700,
-                            foregroundColor: Colors.white,
+                            foregroundColor: Theme.of(context)
+                                .colorScheme
+                                .onPrimary,
                             radius: 16,
                             fallbackIcon: Icons.person,
                           ),
@@ -265,30 +268,23 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
                 ),
               ],
             ),
-            // IndexedStack preserves the state of all child screens
-            body: LoadStateView(
-              state: _profileLoad,
-              onRetry: _fetchProfile,
-              loadingLabel: 'Loading profile…',
-              showCachedBanner: false,
-              child: LazyIndexedStack(
-                index: _currentIndex,
-                children: [
-                  StudentHomeScreen(
-                    initialProfile: widget.initialProfile,
-                    onNavigateTab: (index) {
-                      setState(() {
-                        _currentIndex = index;
-                      });
-                    },
-                    onProfileRefresh: _fetchProfile,
-                  ),
-                  const StudentRoomScreen(),
-                  const StudentPaymentsScreen(),
-                  StudentTicketsScreen(onReturnHome: _returnHome),
-                  const StudentOutpassScreen(),
-                ],
-              ),
+            body: LazyIndexedStack(
+              index: _currentIndex,
+              children: [
+                StudentHomeScreen(
+                  initialProfile: widget.initialProfile,
+                  onNavigateTab: (index) {
+                    setState(() {
+                      _currentIndex = index;
+                    });
+                  },
+                  onProfileRefresh: _fetchProfile,
+                ),
+                const StudentRoomScreen(),
+                StudentPaymentsScreen(accountVerified: widget.accountVerified),
+                StudentTicketsScreen(onReturnHome: _returnHome),
+                const StudentOutpassScreen(),
+              ],
             ),
             currentIndex: _currentIndex,
             onDestinationSelected: (index) =>

@@ -1,24 +1,24 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-import '../core/motion.dart';
-import '../core/app_theme.dart';
-import '../shared/refresh_coordinator.dart';
-import '../shared/load_state.dart';
-import '../shared/app_state_widgets.dart';
-import '../shared/loading_skeletons.dart';
-import '../shared/app_failure.dart';
-import '../shared/app_error_handler.dart';
-import '../shared/bouncing_button.dart';
-import '../shared/time_service.dart';
+import '../core/theme/motion.dart';
+import '../core/theme/app_theme.dart';
+import '../core/state/refresh_coordinator.dart';
+import '../core/state/load_state.dart';
+import '../shared/widgets/app_state_widgets.dart';
+import '../shared/widgets/loading_skeletons.dart';
+import '../core/network/app_failure.dart';
+import '../core/network/app_error_handler.dart';
+import '../shared/widgets/bouncing_button.dart';
+import '../core/services/time_service.dart';
 import 'admin_ticket_detail_screen.dart';
 import 'tickets_repository.dart';
-import '../shared/app_avatar.dart';
-import '../shared/swipe_action_reveal.dart';
+import '../shared/widgets/app_avatar.dart';
+import '../shared/widgets/swipe_action_reveal.dart';
 
 class AdminTicketsScreen extends StatefulWidget {
   const AdminTicketsScreen({super.key, this.onReturnHome});
@@ -540,165 +540,157 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
                 onRefresh: _fetchTickets,
                 color: ThemeColors.brand700,
                 backgroundColor: ThemeColors.surface0,
-                child: Scrollbar(
+                child: CustomScrollView(
                   controller: _scrollController,
-                  interactive: true,
-                  thumbVisibility: MediaQuery.sizeOf(context).width >= 900,
-                  child: CustomScrollView(
-                    controller: _scrollController,
-                    physics: const AlwaysScrollableScrollPhysics(),
-                    slivers: [
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  slivers: [
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            MotionEntrance(index: 0, child: _buildHeader()),
+                            const SizedBox(height: 20),
+                            MotionEntrance(
+                              index: 1,
+                              child: _buildStatsOverview(),
+                            ),
+                            const SizedBox(height: 20),
+                            if (_statsError != null)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 8),
+                                child: Text(
+                                  _statsAvailable
+                                      ? 'Ticket totals could not be refreshed. Previous totals are shown.'
+                                      : 'Ticket totals are unavailable. Refresh to try again.',
+                                  style: TextStyle(color: ThemeColors.ink500),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+
+                    PinnedHeaderSliver(
+                      child: Container(
+                        color: ThemeColors.surface,
+                        padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            _buildSearchBar(),
+                            const SizedBox(height: 12),
+                            _buildFilterDropdowns(),
+                            const SizedBox(height: 12),
+                            _buildResultsHeader(filteredTickets.length),
+                          ],
+                        ),
+                      ),
+                    ),
+
+                    // Tickets Grid / List
+                    SliverPadding(
+                      padding: filteredTickets.isEmpty
+                          ? EdgeInsets.zero
+                          : const EdgeInsets.fromLTRB(20, 0, 20, 0),
+                      sliver: SliverLayoutBuilder(
+                        builder: (context, constraints) {
+                          final isWide = constraints.crossAxisExtent >= 900;
+                          if (isWide) {
+                            final cardHeight =
+                                ((constraints.crossAxisExtent - 16) / 2 / 2.1)
+                                    .clamp(
+                                      MediaQuery.textScalerOf(context)
+                                              .scale(140) +
+                                          60,
+                                      double.infinity,
+                                    );
+                            return SliverGrid(
+                              gridDelegate:
+                                  SliverGridDelegateWithFixedCrossAxisCount(
+                                    crossAxisCount: 2,
+                                    mainAxisExtent: cardHeight,
+                                    crossAxisSpacing: 16,
+                                    mainAxisSpacing: 16,
+                                  ),
+                              delegate: SliverChildBuilderDelegate(
+                                (context, index) => MotionEntrance(
+                                  key: ValueKey(filteredTickets[index]['id']),
+                                  index: index,
+                                  child: _buildAdminTicketItem(
+                                    filteredTickets[index],
+                                  ),
+                                ),
+                                childCount: filteredTickets.length,
+                                findChildIndexCallback: (key) {
+                                  if (key is! ValueKey) return null;
+                                  final index = filteredTickets.indexWhere(
+                                    (ticket) => ticket['id'] == key.value,
+                                  );
+                                  return index < 0 ? null : index;
+                                },
+                              ),
+                            );
+                          } else {
+                            return MotionSliverList<Map<String, dynamic>>(
+                              items: filteredTickets,
+                              itemKey: (ticket) => ticket['id'].toString(),
+                              itemBuilder: (context, ticket, index) => Padding(
+                                padding: const EdgeInsets.only(bottom: 14),
+                                child: _buildAdminTicketItem(ticket),
+                              ),
+                            );
+                          }
+                        },
+                      ),
+                    ),
+                    if (filteredTickets.isNotEmpty)
                       SliverToBoxAdapter(
                         child: Padding(
-                          padding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+                          padding: const EdgeInsets.fromLTRB(20, 12, 20, 120),
                           child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              MotionEntrance(index: 0, child: _buildHeader()),
-                              const SizedBox(height: 20),
-                              MotionEntrance(
-                                index: 1,
-                                child: _buildStatsOverview(),
-                              ),
-                              const SizedBox(height: 20),
-                              if (_statsError != null)
-                                Padding(
-                                  padding: const EdgeInsets.only(bottom: 8),
+                              if (_pageError != null)
+                                const Padding(
+                                  padding: EdgeInsets.only(bottom: 8),
                                   child: Text(
-                                    _statsAvailable
-                                        ? 'Ticket totals could not be refreshed. Previous totals are shown.'
-                                        : 'Ticket totals are unavailable. Refresh to try again.',
-                                    style: TextStyle(color: ThemeColors.ink500),
+                                    'More tickets could not be loaded. Your current list is kept.',
+                                  ),
+                                ),
+                              if (_nextPage != null)
+                                FilledButton.tonalIcon(
+                                  onPressed: _loadingMore ? null : _loadMore,
+                                  icon: _loadingMore
+                                      ? const SizedBox(
+                                          width: 18,
+                                          height: 18,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                          ),
+                                        )
+                                      : const Icon(Icons.expand_more_rounded),
+                                  label: Text(
+                                    _loadingMore
+                                        ? 'Loading tickets…'
+                                        : _pageError != null
+                                        ? 'Retry loading more'
+                                        : 'Load more tickets',
                                   ),
                                 ),
                             ],
                           ),
                         ),
                       ),
-
-                      PinnedHeaderSliver(
-                        child: Container(
-                          color: ThemeColors.surface,
-                          padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              _buildSearchBar(),
-                              const SizedBox(height: 12),
-                              _buildFilterDropdowns(),
-                              const SizedBox(height: 12),
-                              _buildResultsHeader(filteredTickets.length),
-                            ],
-                          ),
+                    if (filteredTickets.isEmpty)
+                      SliverFillRemaining(
+                        hasScrollBody: false,
+                        child: Padding(
+                          padding: const EdgeInsets.only(bottom: 120),
+                          child: MotionEntrance(child: _buildEmptyState()),
                         ),
                       ),
-
-                      // Tickets Grid / List
-                      SliverPadding(
-                        padding: filteredTickets.isEmpty
-                            ? EdgeInsets.zero
-                            : const EdgeInsets.fromLTRB(20, 0, 20, 0),
-                        sliver: SliverLayoutBuilder(
-                          builder: (context, constraints) {
-                            final isWide = constraints.crossAxisExtent >= 900;
-                            if (isWide) {
-                              final cardHeight =
-                                  ((constraints.crossAxisExtent - 16) / 2 / 2.1)
-                                      .clamp(
-                                        MediaQuery.textScalerOf(context)
-                                                .scale(140) +
-                                            60,
-                                        double.infinity,
-                                      );
-                              return SliverGrid(
-                                gridDelegate:
-                                    SliverGridDelegateWithFixedCrossAxisCount(
-                                      crossAxisCount: 2,
-                                      mainAxisExtent: cardHeight,
-                                      crossAxisSpacing: 16,
-                                      mainAxisSpacing: 16,
-                                    ),
-                                delegate: SliverChildBuilderDelegate(
-                                  (context, index) => MotionEntrance(
-                                    key: ValueKey(filteredTickets[index]['id']),
-                                    index: index,
-                                    child: _buildAdminTicketItem(
-                                      filteredTickets[index],
-                                    ),
-                                  ),
-                                  childCount: filteredTickets.length,
-                                  findChildIndexCallback: (key) {
-                                    if (key is! ValueKey) return null;
-                                    final index = filteredTickets.indexWhere(
-                                      (ticket) => ticket['id'] == key.value,
-                                    );
-                                    return index < 0 ? null : index;
-                                  },
-                                ),
-                              );
-                            } else {
-                              return MotionSliverList<Map<String, dynamic>>(
-                                items: filteredTickets,
-                                itemKey: (ticket) => ticket['id'].toString(),
-                                itemBuilder: (context, ticket, index) =>
-                                    Padding(
-                                      padding: const EdgeInsets.only(
-                                        bottom: 14,
-                                      ),
-                                      child: _buildAdminTicketItem(ticket),
-                                    ),
-                              );
-                            }
-                          },
-                        ),
-                      ),
-                      if (filteredTickets.isNotEmpty)
-                        SliverToBoxAdapter(
-                          child: Padding(
-                            padding: const EdgeInsets.fromLTRB(20, 12, 20, 120),
-                            child: Column(
-                              children: [
-                                if (_pageError != null)
-                                  const Padding(
-                                    padding: EdgeInsets.only(bottom: 8),
-                                    child: Text(
-                                      'More tickets could not be loaded. Your current list is kept.',
-                                    ),
-                                  ),
-                                if (_nextPage != null)
-                                  FilledButton.tonalIcon(
-                                    onPressed: _loadingMore ? null : _loadMore,
-                                    icon: _loadingMore
-                                        ? const SizedBox(
-                                            width: 18,
-                                            height: 18,
-                                            child: CircularProgressIndicator(
-                                              strokeWidth: 2,
-                                            ),
-                                          )
-                                        : const Icon(Icons.expand_more_rounded),
-                                    label: Text(
-                                      _loadingMore
-                                          ? 'Loading tickets…'
-                                          : _pageError != null
-                                          ? 'Retry loading more'
-                                          : 'Load more tickets',
-                                    ),
-                                  ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      if (filteredTickets.isEmpty)
-                        SliverFillRemaining(
-                          hasScrollBody: false,
-                          child: Padding(
-                            padding: const EdgeInsets.only(bottom: 120),
-                            child: MotionEntrance(child: _buildEmptyState()),
-                          ),
-                        ),
-                    ],
-                  ),
+                  ],
                 ),
               ),
             ),

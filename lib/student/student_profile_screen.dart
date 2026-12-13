@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:image_picker/image_picker.dart';
@@ -10,18 +10,19 @@ import 'dart:ui' as ui;
 import 'package:crop_image/crop_image.dart';
 import 'package:intl/intl.dart';
 
-import '../core/motion.dart';
-import '../core/app_theme.dart';
-import '../shared/bed_number.dart';
-import '../shared/bouncing_button.dart';
-import '../shared/frosted_glass_card.dart';
-import '../shared/theme_mode_slider.dart';
-import '../shared/external_uri.dart';
-import '../shared/time_service.dart';
-import '../shared/app_failure.dart';
-import '../shared/app_state_widgets.dart';
-import '../shared/load_state.dart';
-import '../shared/refresh_coordinator.dart';
+import '../core/theme/motion.dart';
+import '../core/theme/app_theme.dart';
+import '../shared/utils/bed_number.dart';
+import '../core/services/account_role.dart';
+import '../shared/widgets/bouncing_button.dart';
+import '../shared/glass/frosted_glass_card.dart';
+import '../shared/widgets/theme_mode_slider.dart';
+import '../core/network/external_uri.dart';
+import '../core/services/time_service.dart';
+import '../core/network/app_failure.dart';
+import '../shared/widgets/app_state_widgets.dart';
+import '../core/state/load_state.dart';
+import '../core/state/refresh_coordinator.dart';
 import 'payments/payments_models.dart';
 import 'payments/widgets/payments_theme.dart';
 
@@ -192,7 +193,7 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                   child: ElevatedButton(
                     style: ElevatedButton.styleFrom(
                       backgroundColor: ThemeColors.brand700,
-                      foregroundColor: Colors.white,
+                      foregroundColor: Theme.of(context).colorScheme.onPrimary,
                     ),
                     onPressed: cropping
                         ? null
@@ -456,8 +457,17 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
         final institution =
             _profile?['institution']?.toString() ?? 'Not Provided';
         final email = user?.email ?? '';
-        final role = _profile?['role']?.toString().toLowerCase() ?? 'student';
-        final isAdmin = role == 'admin' || role == 'warden' || role == 'staff';
+        final role =
+            _profile?['role']?.toString().trim().toLowerCase() ?? 'student';
+        final isAdmin = isStaffRole(role);
+        final isStudent = role == 'student';
+        final accountLabel = isAdmin
+            ? '#SN-${role.toUpperCase()} • ${switch (role) {
+                'admin' => 'Administrator',
+                'warden' => 'Warden',
+                _ => 'Staff',
+              }}'
+            : '#SN-RESIDENT • $institution';
         final moveInDate = TimeService.parseIst(_profile?['created_at']);
         final parsedDeposit = num.tryParse(
           '${_profile?['security_deposit'] ?? ''}',
@@ -532,432 +542,609 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                 ),
               ),
             ),
-            body: LoadStateView(
-              state: _load,
-              onRetry: _fetchProfile,
-              loadingLabel: 'Loading profile…',
-              child: RefreshIndicator(
-                onRefresh: _fetchProfile,
-                child: SingleChildScrollView(
-                  physics: const AlwaysScrollableScrollPhysics(
-                    parent: BouncingScrollPhysics(),
-                  ),
-                  padding: const EdgeInsets.all(20.0),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      if (_avatarWriteUncertain) ...[
-                        const Text(
-                          'Could not confirm the photo change. Refresh your profile before trying again.',
-                        ),
-                        MotionPress(
-                          enabled: true,
-                          child: TextButton(
-                            onPressed: _fetchProfile,
-                            child: const Text('Refresh profile'),
-                          ),
-                        ),
-                      ],
-                      // Top Resident Hero Card
-                      MotionEntrance(
-                        index: 0,
-                        child: FrostedGlassCard(
-                          padding: const EdgeInsets.all(16),
-                          borderRadius: 16,
-                          child: Column(
-                            children: [
-                              Row(
-                                crossAxisAlignment: CrossAxisAlignment.start,
+            body: Align(
+              alignment: Alignment.topCenter,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 960),
+                child: LoadStateView(
+                  state: _load,
+                  onRetry: _fetchProfile,
+                  loadingLabel: 'Loading profile…',
+                  child: RefreshIndicator(
+                    onRefresh: _fetchProfile,
+                    child: SingleChildScrollView(
+                      physics: const AlwaysScrollableScrollPhysics(
+                        parent: BouncingScrollPhysics(),
+                      ),
+                      padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          if (_avatarWriteUncertain) ...[
+                            const Text(
+                              'Could not confirm the photo change. Refresh your profile before trying again.',
+                            ),
+                            MotionPress(
+                              enabled: true,
+                              child: TextButton(
+                                onPressed: _fetchProfile,
+                                child: const Text('Refresh profile'),
+                              ),
+                            ),
+                          ],
+                          // Top Resident Hero Card
+                          MotionEntrance(
+                            index: 0,
+                            child: FrostedGlassCard(
+                              padding: const EdgeInsets.all(16),
+                              borderRadius: 16,
+                              child: Column(
                                 children: [
-                                  BouncingButton(
-                                    onTap:
-                                        _isUploadingAvatar ||
-                                            _avatarWriteUncertain
-                                        ? null
-                                        : _showProfilePicOptions,
-                                    child: Stack(
-                                      alignment: Alignment.center,
-                                      children: [
-                                        CircleAvatar(
-                                          radius: 32,
-                                          backgroundColor: ThemeColors.mint100,
-                                          backgroundImage:
-                                              _profile?['avatar_url'] != null
-                                              ? ResizeImage(
-                                                  NetworkImage(
-                                                    _profile!['avatar_url'],
-                                                  ),
-                                                  width: 256,
-                                                )
-                                              : null,
-                                          onBackgroundImageError:
-                                              _profile?['avatar_url'] == null
-                                              ? null
-                                              : (_, _) {},
-                                          child: _profile?['avatar_url'] == null
-                                              ? Text(
-                                                  name.isNotEmpty
-                                                      ? name[0].toUpperCase()
-                                                      : 'S',
-                                                  style: TextStyle(
-                                                    fontSize: 24,
-                                                    fontWeight: FontWeight.bold,
-                                                    color: ThemeColors.brand700,
-                                                  ),
-                                                )
-                                              : null,
-                                        ),
-                                        if (_isUploadingAvatar)
-                                          MotionProgress(
-                                            child: CircularProgressIndicator(
-                                              color: ThemeColors.brand700,
-                                              strokeWidth: 3,
-                                            ),
-                                          )
-                                        else
-                                          Positioned(
-                                            bottom: 0,
-                                            right: 0,
-                                            child: Container(
-                                              padding: const EdgeInsets.all(4),
-                                              decoration: BoxDecoration(
-                                                color:
-                                                    _profile?['avatar_url'] ==
-                                                        null
-                                                    ? ThemeColors.brand700
-                                                    : ThemeColors.surface0,
-                                                shape: BoxShape.circle,
-                                                border:
-                                                    _profile?['avatar_url'] ==
-                                                        null
-                                                    ? null
-                                                    : Border.all(
-                                                        color: ThemeColors
-                                                            .surfaceContainer,
-                                                        width: 1.5,
-                                                      ),
-                                              ),
-                                              child: Icon(
-                                                _profile?['avatar_url'] == null
-                                                    ? Icons.camera_alt
-                                                    : Icons.edit,
-                                                size: 14,
-                                                color:
-                                                    _profile?['avatar_url'] ==
-                                                        null
-                                                    ? Colors.white
-                                                    : ThemeColors.ink500,
-                                              ),
-                                            ),
-                                          ),
-                                      ],
-                                    ),
-                                  ),
-                                  const SizedBox(width: 16),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Row(
+                                  Row(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      BouncingButton(
+                                        onTap:
+                                            _isUploadingAvatar ||
+                                                _avatarWriteUncertain
+                                            ? null
+                                            : _showProfilePicOptions,
+                                        child: Stack(
+                                          alignment: Alignment.center,
                                           children: [
-                                            Expanded(
-                                              child: Text(
-                                                name,
-                                                style: TextStyle(
-                                                  fontSize: 20,
-                                                  fontWeight: FontWeight.bold,
-                                                  color: ThemeColors.ink900,
-                                                ),
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                              ),
+                                            CircleAvatar(
+                                              radius: 32,
+                                              backgroundColor:
+                                                  ThemeColors.mint100,
+                                              backgroundImage:
+                                                  _profile?['avatar_url'] !=
+                                                      null
+                                                  ? ResizeImage(
+                                                      NetworkImage(
+                                                        _profile!['avatar_url'],
+                                                      ),
+                                                      width: 256,
+                                                    )
+                                                  : null,
+                                              onBackgroundImageError:
+                                                  _profile?['avatar_url'] ==
+                                                      null
+                                                  ? null
+                                                  : (_, _) {},
+                                              child:
+                                                  _profile?['avatar_url'] ==
+                                                      null
+                                                  ? Text(
+                                                      name.isNotEmpty
+                                                          ? name[0]
+                                                                .toUpperCase()
+                                                          : 'S',
+                                                      style: TextStyle(
+                                                        fontSize: 24,
+                                                        fontWeight:
+                                                            FontWeight.bold,
+                                                        color: ThemeColors
+                                                            .brand700,
+                                                      ),
+                                                    )
+                                                  : null,
                                             ),
-                                            Container(
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                    horizontal: 8,
-                                                    vertical: 2,
-                                                  ),
-                                              decoration: BoxDecoration(
-                                                color: ThemeColors.mint100,
-                                                borderRadius:
-                                                    BorderRadius.circular(12),
-                                              ),
-                                              child: Row(
-                                                children: [
-                                                  Container(
-                                                    width: 6,
-                                                    height: 6,
-                                                    decoration: BoxDecoration(
+                                            if (_isUploadingAvatar)
+                                              MotionProgress(
+                                                child:
+                                                    CircularProgressIndicator(
                                                       color:
                                                           ThemeColors.brand700,
-                                                      shape: BoxShape.circle,
+                                                      strokeWidth: 3,
                                                     ),
+                                              )
+                                            else
+                                              Positioned(
+                                                bottom: 0,
+                                                right: 0,
+                                                child: Container(
+                                                  padding: const EdgeInsets.all(
+                                                    4,
                                                   ),
-                                                  const SizedBox(width: 4),
-                                                  Text(
-                                                    'Active',
+                                                  decoration: BoxDecoration(
+                                                    color:
+                                                        _profile?['avatar_url'] ==
+                                                            null
+                                                        ? ThemeColors.brand700
+                                                        : ThemeColors.surface0,
+                                                    shape: BoxShape.circle,
+                                                    border:
+                                                        _profile?['avatar_url'] ==
+                                                            null
+                                                        ? null
+                                                        : Border.all(
+                                                            color: ThemeColors
+                                                                .surfaceContainer,
+                                                            width: 1.5,
+                                                          ),
+                                                  ),
+                                                  child: Icon(
+                                                    _profile?['avatar_url'] ==
+                                                            null
+                                                        ? Icons.camera_alt
+                                                        : Icons.edit,
+                                                    size: 14,
+                                                    color:
+                                                        _profile?['avatar_url'] ==
+                                                            null
+                                                        ? Theme.of(context)
+                                                              .colorScheme
+                                                              .onPrimary
+                                                        : ThemeColors.ink500,
+                                                  ),
+                                                ),
+                                              ),
+                                          ],
+                                        ),
+                                      ),
+                                      const SizedBox(width: 16),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Row(
+                                              children: [
+                                                Expanded(
+                                                  child: Text(
+                                                    name,
                                                     style: TextStyle(
-                                                      color:
-                                                          ThemeColors.brand700,
-                                                      fontSize: 11,
+                                                      fontSize: 20,
                                                       fontWeight:
                                                           FontWeight.bold,
+                                                      color: ThemeColors.ink900,
                                                     ),
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
                                                   ),
-                                                ],
+                                                ),
+                                                Container(
+                                                  padding:
+                                                      const EdgeInsets.symmetric(
+                                                        horizontal: 8,
+                                                        vertical: 2,
+                                                      ),
+                                                  decoration: BoxDecoration(
+                                                    color: ThemeColors.mint100,
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                          12,
+                                                        ),
+                                                  ),
+                                                  child: Row(
+                                                    children: [
+                                                      Container(
+                                                        width: 6,
+                                                        height: 6,
+                                                        decoration:
+                                                            BoxDecoration(
+                                                              color: ThemeColors
+                                                                  .brand700,
+                                                              shape: BoxShape
+                                                                  .circle,
+                                                            ),
+                                                      ),
+                                                      const SizedBox(width: 4),
+                                                      Text(
+                                                        'Active',
+                                                        style: TextStyle(
+                                                          color: ThemeColors
+                                                              .brand700,
+                                                          fontSize: 11,
+                                                          fontWeight:
+                                                              FontWeight.bold,
+                                                        ),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                            const SizedBox(height: 4),
+                                            Text(
+                                              accountLabel,
+                                              style: TextStyle(
+                                                fontSize: 13,
+                                                color: ThemeColors.ink500,
                                               ),
                                             ),
                                           ],
                                         ),
-                                        const SizedBox(height: 4),
-                                        Text(
-                                          '#SN-RESIDENT • $institution',
-                                          style: TextStyle(
-                                            fontSize: 13,
-                                            color: ThemeColors.ink500,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 16),
-
-                              if (!isAdmin) ...[
-                                // Room Pill Banner
-                                Container(
-                                  padding: const EdgeInsets.all(12),
-                                  decoration: BoxDecoration(
-                                    color: ThemeColors.mint100.withValues(
-                                      alpha: 0.5,
-                                    ),
-                                    borderRadius: BorderRadius.circular(10),
-                                  ),
-                                  child: Wrap(
-                                    alignment: WrapAlignment.spaceBetween,
-                                    crossAxisAlignment:
-                                        WrapCrossAlignment.center,
-                                    spacing: 8,
-                                    runSpacing: 8,
-                                    children: [
-                                      Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Icon(
-                                            Icons.bed,
-                                            color: ThemeColors.brand700,
-                                            size: 20,
-                                          ),
-                                          const SizedBox(width: 8),
-                                          Flexible(
-                                            child: Text(
-                                              _profile?['room_no'] != null &&
-                                                      _profile?['bed_no'] !=
-                                                          null
-                                                  ? 'Room ${_profile!['room_no']} • Bed ${_formatBedNo(_profile!['bed_no'])}'
-                                                  : 'Room not assigned',
-                                              style: TextStyle(
-                                                fontWeight: FontWeight.bold,
-                                                color: ThemeColors.brand700,
-                                                fontSize: 14,
-                                              ),
-                                            ),
-                                          ),
-                                        ],
                                       ),
-                                      if (_profile?['room_no'] != null)
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 6,
-                                            vertical: 2,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: ThemeColors.surface0,
-                                            borderRadius: BorderRadius.circular(
-                                              6,
-                                            ),
-                                          ),
-                                          child: Text(
-                                            _profile!['room_no']
-                                                    .toString()
-                                                    .startsWith('S')
-                                                ? '2nd Floor'
-                                                : '1st Floor',
-                                            style: TextStyle(
-                                              fontSize: 11,
-                                              color: ThemeColors.ink700,
-                                            ),
-                                          ),
-                                        ),
                                     ],
                                   ),
-                                ),
+                                  const SizedBox(height: 16),
 
-                                const SizedBox(height: 16),
-
-                                // Digital ID Trigger
-                                BouncingButton(
-                                  onTap: () {
-                                    setState(
-                                      () => _showDigitalId = !_showDigitalId,
-                                    );
-                                  },
-                                  child: SizedBox(
-                                    width: double.infinity,
-                                    child: ElevatedButton(
-                                      onPressed: null,
-                                      style: ElevatedButton.styleFrom(
-                                        disabledBackgroundColor:
-                                            ThemeColors.brand700,
-                                        disabledForegroundColor:
-                                            ThemeColors.isDark
-                                            ? const Color(0xFF121A18)
-                                            : Colors.white,
-                                        padding: const EdgeInsets.symmetric(
-                                          vertical: 12,
+                                  if (!isAdmin) ...[
+                                    // Room Pill Banner
+                                    Container(
+                                      padding: const EdgeInsets.all(12),
+                                      decoration: BoxDecoration(
+                                        color: ThemeColors.mint100.withValues(
+                                          alpha: 0.5,
                                         ),
-                                        shape: RoundedRectangleBorder(
-                                          borderRadius: BorderRadius.circular(
-                                            8,
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
+                                      child: Wrap(
+                                        alignment: WrapAlignment.spaceBetween,
+                                        crossAxisAlignment:
+                                            WrapCrossAlignment.center,
+                                        spacing: 8,
+                                        runSpacing: 8,
+                                        children: [
+                                          Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Icon(
+                                                Icons.bed,
+                                                color: ThemeColors.brand700,
+                                                size: 20,
+                                              ),
+                                              const SizedBox(width: 8),
+                                              Flexible(
+                                                child: Text(
+                                                  _profile?['room_no'] !=
+                                                              null &&
+                                                          _profile?['bed_no'] !=
+                                                              null
+                                                      ? 'Room ${_profile!['room_no']} • Bed ${_formatBedNo(_profile!['bed_no'])}'
+                                                      : 'Room not assigned',
+                                                  style: TextStyle(
+                                                    fontWeight: FontWeight.bold,
+                                                    color: ThemeColors.brand700,
+                                                    fontSize: 14,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                          if (_profile?['room_no'] != null)
+                                            Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                    horizontal: 6,
+                                                    vertical: 2,
+                                                  ),
+                                              decoration: BoxDecoration(
+                                                color: ThemeColors.surface0,
+                                                borderRadius:
+                                                    BorderRadius.circular(6),
+                                              ),
+                                              child: Text(
+                                                _profile!['room_no']
+                                                        .toString()
+                                                        .startsWith('S')
+                                                    ? '2nd Floor'
+                                                    : '1st Floor',
+                                                style: TextStyle(
+                                                  fontSize: 11,
+                                                  color: ThemeColors.ink700,
+                                                ),
+                                              ),
+                                            ),
+                                        ],
+                                      ),
+                                    ),
+
+                                    const SizedBox(height: 16),
+
+                                    // Digital ID Trigger
+                                    BouncingButton(
+                                      onTap: () {
+                                        setState(
+                                          () =>
+                                              _showDigitalId = !_showDigitalId,
+                                        );
+                                      },
+                                      child: SizedBox(
+                                        width: double.infinity,
+                                        child: ElevatedButton(
+                                          onPressed: null,
+                                          style: ElevatedButton.styleFrom(
+                                            disabledBackgroundColor:
+                                                ThemeColors.brand700,
+                                            disabledForegroundColor:
+                                                ThemeColors.isDark
+                                                ? const Color(0xFF121A18)
+                                                : Colors.white,
+                                            padding: const EdgeInsets.symmetric(
+                                              vertical: 12,
+                                            ),
+                                            shape: RoundedRectangleBorder(
+                                              borderRadius:
+                                                  BorderRadius.circular(8),
+                                            ),
+                                            elevation: 0,
+                                          ),
+                                          child: AnimatedSwitcher(
+                                            duration: AppMotion.durationOf(
+                                              context,
+                                              AppMotion.standard,
+                                            ),
+                                            switchInCurve: AppMotion.enter,
+                                            switchOutCurve: AppMotion.exit,
+                                            child: Row(
+                                              key: ValueKey<bool>(
+                                                _showDigitalId,
+                                              ),
+                                              mainAxisAlignment:
+                                                  MainAxisAlignment.center,
+                                              children: [
+                                                const Icon(
+                                                  Icons.badge,
+                                                  size: 18,
+                                                ),
+                                                const SizedBox(width: 8),
+                                                Flexible(
+                                                  child: Text(
+                                                    _showDigitalId
+                                                        ? 'Hide Digital ID Pass'
+                                                        : 'View Resident Digital ID Pass',
+                                                    style: const TextStyle(
+                                                      fontWeight:
+                                                          FontWeight.bold,
+                                                    ),
+                                                    textAlign: TextAlign.center,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
                                           ),
                                         ),
-                                        elevation: 0,
                                       ),
+                                    ),
+
+                                    MotionSize(
+                                      duration: AppMotion.durationOf(
+                                        context,
+                                        AppMotion.standard,
+                                      ),
+                                      reverseDuration: AppMotion.durationOf(
+                                        context,
+                                        AppMotion.micro,
+                                      ),
+                                      curve: AppMotion.enter,
+                                      alignment: Alignment.topCenter,
                                       child: AnimatedSwitcher(
                                         duration: AppMotion.durationOf(
                                           context,
                                           AppMotion.standard,
                                         ),
+                                        reverseDuration: AppMotion.durationOf(
+                                          context,
+                                          AppMotion.micro,
+                                        ),
                                         switchInCurve: AppMotion.enter,
                                         switchOutCurve: AppMotion.exit,
-                                        child: Row(
-                                          key: ValueKey<bool>(_showDigitalId),
-                                          mainAxisAlignment:
-                                              MainAxisAlignment.center,
-                                          children: [
-                                            const Icon(Icons.badge, size: 18),
-                                            const SizedBox(width: 8),
-                                            Flexible(
-                                              child: Text(
-                                                _showDigitalId
-                                                    ? 'Hide Digital ID Pass'
-                                                    : 'View Resident Digital ID Pass',
-                                                style: const TextStyle(
-                                                  fontWeight: FontWeight.bold,
+                                        child: _showDigitalId
+                                            ? Column(
+                                                key: const ValueKey(
+                                                  'digital_id',
                                                 ),
-                                                textAlign: TextAlign.center,
+                                                children: [
+                                                  const SizedBox(height: 16),
+                                                  _buildDigitalIdCard(name),
+                                                ],
+                                              )
+                                            : const SizedBox(
+                                                key: ValueKey('empty'),
+                                                width: double.infinity,
+                                                height: 0,
                                               ),
-                                            ),
-                                          ],
-                                        ),
                                       ),
                                     ),
-                                  ),
-                                ),
-
-                                MotionSize(
-                                  duration: AppMotion.durationOf(
-                                    context,
-                                    AppMotion.standard,
-                                  ),
-                                  reverseDuration: AppMotion.durationOf(
-                                    context,
-                                    AppMotion.micro,
-                                  ),
-                                  curve: AppMotion.enter,
-                                  alignment: Alignment.topCenter,
-                                  child: AnimatedSwitcher(
-                                    duration: AppMotion.durationOf(
-                                      context,
-                                      AppMotion.standard,
-                                    ),
-                                    reverseDuration: AppMotion.durationOf(
-                                      context,
-                                      AppMotion.micro,
-                                    ),
-                                    switchInCurve: AppMotion.enter,
-                                    switchOutCurve: AppMotion.exit,
-                                    child: _showDigitalId
-                                        ? Column(
-                                            key: const ValueKey('digital_id'),
-                                            children: [
-                                              const SizedBox(height: 16),
-                                              _buildDigitalIdCard(name),
-                                            ],
-                                          )
-                                        : const SizedBox(
-                                            key: ValueKey('empty'),
-                                            width: double.infinity,
-                                            height: 0,
-                                          ),
-                                  ),
-                                ),
-                              ],
-                            ],
-                          ),
-                        ),
-                      ),
-
-                      const SizedBox(height: 16),
-
-                      // Personal & Academic Credentials Card
-                      MotionEntrance(
-                        index: 1,
-                        child: _buildSectionCard(
-                          title: 'Personal & Academic',
-                          icon: Icons.person_outline,
-                          badge: 'KYC Verified',
-                          child: Column(
-                            children: [
-                              _buildDetailRow(
-                                'Registered Mobile',
-                                phone,
-                                icon: Icons.chat,
-                                iconText: 'WhatsApp',
+                                  ],
+                                ],
                               ),
-                              const SizedBox(height: 8),
-                              _buildDetailRow(
-                                'Email & Campus',
-                                email,
-                                subtext: institution,
-                              ),
-                            ],
+                            ),
                           ),
-                        ),
-                      ),
 
-                      if (!isAdmin) ...[
-                        const SizedBox(height: 16),
+                          const SizedBox(height: 16),
 
-                        // Room & Stay Contract Details
-                        MotionEntrance(
-                          index: 2,
-                          child: _buildSectionCard(
-                            title: 'Room & Agreement',
-                            icon: Icons.apartment,
-                            badge: 'Active Lease',
-                            child: Column(
-                              children: [
-                                Row(
+                          // Personal & Academic Credentials Card
+                          MotionEntrance(
+                            index: 1,
+                            child: _buildSectionCard(
+                              title: isStudent
+                                  ? 'Personal & Academic'
+                                  : 'Personal details',
+                              icon: Icons.person_outline,
+                              badge: isAdmin ? 'Staff account' : 'KYC Verified',
+                              child: Column(
+                                children: [
+                                  _buildDetailRow(
+                                    'Registered Mobile',
+                                    phone,
+                                    icon: Icons.chat,
+                                    iconText: 'WhatsApp',
+                                  ),
+                                  const SizedBox(height: 8),
+                                  _buildDetailRow(
+                                    isAdmin
+                                        ? 'Email'
+                                        : isStudent
+                                        ? 'Email & Campus'
+                                        : 'Email & Workplace',
+                                    email,
+                                    subtext: isAdmin ? null : institution,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+
+                          if (!isAdmin) ...[
+                            const SizedBox(height: 16),
+
+                            // Room & Stay Contract Details
+                            MotionEntrance(
+                              index: 2,
+                              child: _buildSectionCard(
+                                title: 'Room & Agreement',
+                                icon: Icons.apartment,
+                                badge: 'Active Lease',
+                                child: Column(
                                   children: [
-                                    Expanded(
-                                      child: Container(
-                                        padding: const EdgeInsets.all(12),
-                                        decoration: BoxDecoration(
-                                          color: ThemeColors.surface50,
-                                          borderRadius: BorderRadius.circular(
-                                            8,
+                                    Row(
+                                      children: [
+                                        Expanded(
+                                          child: Container(
+                                            padding: const EdgeInsets.all(12),
+                                            decoration: BoxDecoration(
+                                              color: ThemeColors.surface50,
+                                              borderRadius:
+                                                  BorderRadius.circular(8),
+                                            ),
+                                            child: Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              children: [
+                                                Text(
+                                                  'Move-in Date',
+                                                  style: TextStyle(
+                                                    fontSize: 11,
+                                                    color: ThemeColors.ink500,
+                                                  ),
+                                                ),
+                                                const SizedBox(height: 4),
+                                                Text(
+                                                  moveInDate == null
+                                                      ? 'Not recorded'
+                                                      : DateFormat(
+                                                          'dd MMM yyyy',
+                                                        ).format(moveInDate),
+                                                  style: TextStyle(
+                                                    fontSize: 14,
+                                                    fontWeight: FontWeight.bold,
+                                                    color: ThemeColors.ink900,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
                                           ),
                                         ),
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: Container(
+                                            padding: const EdgeInsets.all(12),
+                                            decoration: BoxDecoration(
+                                              color: ThemeColors.surface50,
+                                              borderRadius:
+                                                  BorderRadius.circular(8),
+                                            ),
+                                            child: Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              children: [
+                                                Text(
+                                                  'Monthly Tariff',
+                                                  style: TextStyle(
+                                                    fontSize: 11,
+                                                    color: ThemeColors.ink500,
+                                                  ),
+                                                ),
+                                                const SizedBox(height: 4),
+                                                Text(
+                                                  _monthlyTariff == null
+                                                      ? 'Not recorded'
+                                                      : '${Money.format(_monthlyTariff!)}/mo',
+                                                  style: TextStyle(
+                                                    fontSize: 14,
+                                                    fontWeight: FontWeight.bold,
+                                                    color: ThemeColors.brand700,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 12),
+                                    Container(
+                                      padding: const EdgeInsets.all(12),
+                                      decoration: BoxDecoration(
+                                        color: ThemeColors.surface100,
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                      child: Wrap(
+                                        alignment: WrapAlignment.spaceBetween,
+                                        crossAxisAlignment:
+                                            WrapCrossAlignment.center,
+                                        spacing: 8,
+                                        runSpacing: 6,
+                                        children: [
+                                          Text(
+                                            (_profile?['deposit_paid'] == true)
+                                                ? 'Security Deposit Held'
+                                                : 'Security Deposit Pending',
+                                            style: TextStyle(
+                                              fontSize: 13,
+                                              fontWeight: FontWeight.w500,
+                                              color:
+                                                  (_profile?['deposit_paid'] ==
+                                                      true)
+                                                  ? ThemeColors.ink700
+                                                  : ThemeColors.statusDanger,
+                                            ),
+                                          ),
+                                          Text(
+                                            deposit == null
+                                                ? 'Not recorded'
+                                                : Money.format(deposit),
+                                            style: TextStyle(
+                                              fontSize: 14,
+                                              fontWeight: FontWeight.bold,
+                                              color:
+                                                  (_profile?['deposit_paid'] ==
+                                                      true)
+                                                  ? ThemeColors.brand700
+                                                  : ThemeColors.statusDanger,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
+
+                          if (!isAdmin) ...[
+                            const SizedBox(height: 16),
+
+                            // Wi-Fi Access Card
+                            MotionEntrance(
+                              index: 3,
+                              child: _buildSectionCard(
+                                title: 'Hostel Resident Wi-Fi',
+                                icon: Icons.wifi_tethering,
+                                badge: '300 Mbps',
+                                child: Container(
+                                  padding: const EdgeInsets.all(12),
+                                  decoration: BoxDecoration(
+                                    color: ThemeColors.surface50,
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: Row(
+                                    mainAxisAlignment:
+                                        MainAxisAlignment.spaceBetween,
+                                    children: [
+                                      Expanded(
                                         child: Column(
                                           crossAxisAlignment:
                                               CrossAxisAlignment.start,
                                           children: [
                                             Text(
-                                              'Move-in Date',
+                                              'Network SSID',
                                               style: TextStyle(
                                                 fontSize: 11,
                                                 color: ThemeColors.ink500,
@@ -965,10 +1152,7 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                                             ),
                                             const SizedBox(height: 4),
                                             Text(
-                                              moveInDate == null
-                                                  ? 'Not recorded'
-                                                  : DateFormat('dd MMM yyyy')
-                                                        .format(moveInDate),
+                                              'SabariNest_Girls_5G',
                                               style: TextStyle(
                                                 fontSize: 14,
                                                 fontWeight: FontWeight.bold,
@@ -978,223 +1162,88 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                                           ],
                                         ),
                                       ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Expanded(
-                                      child: Container(
-                                        padding: const EdgeInsets.all(12),
-                                        decoration: BoxDecoration(
-                                          color: ThemeColors.surface50,
-                                          borderRadius: BorderRadius.circular(
-                                            8,
+                                      const SizedBox(width: 8),
+                                      BouncingButton(
+                                        onTap: _hostelWifiPassword.isEmpty
+                                            ? null
+                                            : () {
+                                                copyWithFeedback(
+                                                  context,
+                                                  _hostelWifiPassword,
+                                                  'Wi-Fi password',
+                                                );
+                                              },
+                                        child: ElevatedButton.icon(
+                                          onPressed: null,
+                                          icon: const Icon(
+                                            Icons.content_copy,
+                                            size: 14,
                                           ),
-                                        ),
-                                        child: Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.start,
-                                          children: [
-                                            Text(
-                                              'Monthly Tariff',
-                                              style: TextStyle(
-                                                fontSize: 11,
-                                                color: ThemeColors.ink500,
-                                              ),
+                                          label: const Text(
+                                            'Copy',
+                                            style: TextStyle(fontSize: 12),
+                                          ),
+                                          style: ElevatedButton.styleFrom(
+                                            disabledBackgroundColor:
+                                                ThemeColors.surface0,
+                                            disabledForegroundColor:
+                                                ThemeColors.brand700,
+                                            elevation: 1,
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 12,
                                             ),
-                                            const SizedBox(height: 4),
-                                            Text(
-                                              _monthlyTariff == null
-                                                  ? 'Not recorded'
-                                                  : '${Money.format(_monthlyTariff!)}/mo',
-                                              style: TextStyle(
-                                                fontSize: 14,
-                                                fontWeight: FontWeight.bold,
-                                                color: ThemeColors.brand700,
-                                              ),
+                                            shape: RoundedRectangleBorder(
+                                              borderRadius:
+                                                  BorderRadius.circular(8),
                                             ),
-                                          ],
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                const SizedBox(height: 12),
-                                Container(
-                                  padding: const EdgeInsets.all(12),
-                                  decoration: BoxDecoration(
-                                    color: ThemeColors.surface100,
-                                    borderRadius: BorderRadius.circular(8),
-                                  ),
-                                  child: Wrap(
-                                    alignment: WrapAlignment.spaceBetween,
-                                    crossAxisAlignment:
-                                        WrapCrossAlignment.center,
-                                    spacing: 8,
-                                    runSpacing: 6,
-                                    children: [
-                                      Text(
-                                        (_profile?['deposit_paid'] == true)
-                                            ? 'Security Deposit Held'
-                                            : 'Security Deposit Pending',
-                                        style: TextStyle(
-                                          fontSize: 13,
-                                          fontWeight: FontWeight.w500,
-                                          color:
-                                              (_profile?['deposit_paid'] ==
-                                                  true)
-                                              ? ThemeColors.ink700
-                                              : ThemeColors.statusDanger,
-                                        ),
-                                      ),
-                                      Text(
-                                        deposit == null
-                                            ? 'Not recorded'
-                                            : Money.format(deposit),
-                                        style: TextStyle(
-                                          fontSize: 14,
-                                          fontWeight: FontWeight.bold,
-                                          color:
-                                              (_profile?['deposit_paid'] ==
-                                                  true)
-                                              ? ThemeColors.brand700
-                                              : ThemeColors.statusDanger,
+                                          ),
                                         ),
                                       ),
                                     ],
                                   ),
                                 ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ],
-
-                      if (!isAdmin) ...[
-                        const SizedBox(height: 16),
-
-                        // Wi-Fi Access Card
-                        MotionEntrance(
-                          index: 3,
-                          child: _buildSectionCard(
-                            title: 'Hostel Resident Wi-Fi',
-                            icon: Icons.wifi_tethering,
-                            badge: '300 Mbps',
-                            child: Container(
-                              padding: const EdgeInsets.all(12),
-                              decoration: BoxDecoration(
-                                color: ThemeColors.surface50,
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                              child: Row(
-                                mainAxisAlignment:
-                                    MainAxisAlignment.spaceBetween,
-                                children: [
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          'Network SSID',
-                                          style: TextStyle(
-                                            fontSize: 11,
-                                            color: ThemeColors.ink500,
-                                          ),
-                                        ),
-                                        const SizedBox(height: 4),
-                                        Text(
-                                          'SabariNest_Girls_5G',
-                                          style: TextStyle(
-                                            fontSize: 14,
-                                            fontWeight: FontWeight.bold,
-                                            color: ThemeColors.ink900,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  BouncingButton(
-                                    onTap: _hostelWifiPassword.isEmpty
-                                        ? null
-                                        : () {
-                                            copyWithFeedback(
-                                              context,
-                                              _hostelWifiPassword,
-                                              'Wi-Fi password',
-                                            );
-                                          },
-                                    child: ElevatedButton.icon(
-                                      onPressed: null,
-                                      icon: const Icon(
-                                        Icons.content_copy,
-                                        size: 14,
-                                      ),
-                                      label: const Text(
-                                        'Copy',
-                                        style: TextStyle(fontSize: 12),
-                                      ),
-                                      style: ElevatedButton.styleFrom(
-                                        disabledBackgroundColor:
-                                            ThemeColors.surface0,
-                                        disabledForegroundColor:
-                                            ThemeColors.brand700,
-                                        elevation: 1,
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 12,
-                                        ),
-                                        shape: RoundedRectangleBorder(
-                                          borderRadius: BorderRadius.circular(
-                                            8,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ],
                               ),
                             ),
-                          ),
-                        ),
-                      ],
+                          ],
 
-                      const SizedBox(height: 16),
+                          const SizedBox(height: 16),
 
-                      // App Settings
-                      const NotificationPermissionNotice(),
-                      MotionEntrance(
-                        index: 4,
-                        child: _buildSectionCard(
-                          title: 'App Settings',
-                          icon: Icons.settings,
-                          badge: 'Customize',
-                          child: ValueListenableBuilder<ThemeMode>(
-                            valueListenable: appThemeMode,
-                            builder: (context, currentMode, _) {
-                              return ThemeModeSlider(
-                                currentMode: currentMode,
-                                onModeChanged: (mode) {
-                                  appThemeMode.value = mode;
+                          // App Settings
+                          const NotificationPermissionNotice(),
+                          MotionEntrance(
+                            index: 4,
+                            child: _buildSectionCard(
+                              title: 'App Settings',
+                              icon: Icons.settings,
+                              badge: 'Customize',
+                              child: ValueListenableBuilder<ThemeMode>(
+                                valueListenable: appThemeMode,
+                                builder: (context, currentMode, _) {
+                                  return ThemeModeSlider(
+                                    currentMode: currentMode,
+                                    onModeChanged: (mode) {
+                                      appThemeMode.value = mode;
+                                    },
+                                  );
                                 },
-                              );
-                            },
+                              ),
+                            ),
                           ),
-                        ),
-                      ),
 
-                      const SizedBox(height: 32),
+                          const SizedBox(height: 32),
 
-                      // Logout
-                      MotionEntrance(
-                        index: 5,
-                        child: BouncingButton(
-                          onTap: _isSigningOut
-                              ? null
-                              : () async {
-                                  if (_isSigningOut || !mounted) return;
-                                  setState(() => _isSigningOut = true);
-                                  try {
-                                    final confirm =
-                                        await showMotionDialog<bool>(
+                          // Logout
+                          MotionEntrance(
+                            index: 5,
+                            child: BouncingButton(
+                              onTap: _isSigningOut
+                                  ? null
+                                  : () async {
+                                      if (_isSigningOut || !mounted) return;
+                                      setState(() => _isSigningOut = true);
+                                      Session? signingOutSession;
+                                      try {
+                                        final confirm = await showMotionDialog<bool>(
                                           context: context,
                                           builder: (context) => AlertDialog(
                                             title: const Text('Confirm Logout'),
@@ -1235,81 +1284,93 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                                             ],
                                           ),
                                         );
-                                    if (confirm == true && mounted) {
-                                      await _supabase.auth.signOut().timeout(
-                                        const Duration(seconds: 15),
-                                      );
-                                      if (context.mounted) {
-                                        Navigator.of(context)
-                                            .popUntil((route) => route.isFirst);
+                                        if (confirm == true && mounted) {
+                                          signingOutSession =
+                                              _supabase.auth.currentSession;
+                                          await _supabase.auth
+                                              .signOut(
+                                                scope: SignOutScope.local,
+                                              )
+                                              .timeout(
+                                                const Duration(seconds: 10),
+                                              );
+                                        }
+                                      } catch (error) {
+                                        if (context.mounted &&
+                                            (signingOutSession == null ||
+                                                identical(
+                                                  _supabase.auth.currentSession,
+                                                  signingOutSession,
+                                                ))) {
+                                          showActionFailure(
+                                            context,
+                                            error,
+                                            fallback: 'Could not log out. Please try again.',
+                                          );
+                                        }
+                                      } finally {
+                                        if (mounted) {
+                                          setState(() => _isSigningOut = false);
+                                        }
                                       }
-                                    }
-                                  } catch (error) {
-                                    if (context.mounted) {
-                                      showActionFailure(
-                                        context,
-                                        error,
-                                        fallback: 'Could not log out. Please try again.',
-                                      );
-                                    }
-                                  } finally {
-                                    if (mounted) {
-                                      setState(() => _isSigningOut = false);
-                                    }
-                                  }
-                                },
-                          child: SizedBox(
-                            width: double.infinity,
-                            height: 48,
-                            child: ElevatedButton.icon(
-                              onPressed: null,
-                              icon: MotionSwitcher(
-                                child: _isSigningOut
-                                    ? const SizedBox(
-                                        width: 18,
-                                        height: 18,
-                                        child: MotionProgress(
-                                          child: CircularProgressIndicator(
-                                            strokeWidth: 2,
-                                          ),
-                                        ),
-                                      )
-                                    : const Icon(Icons.logout),
-                              ),
-                              label: Text(
-                                _isSigningOut
-                                    ? 'Logging out…'
-                                    : 'Log Out from Device',
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                              style: ElevatedButton.styleFrom(
-                                disabledBackgroundColor: ThemeColors.pink100,
-                                disabledForegroundColor:
-                                    ThemeColors.statusDanger,
-                                elevation: 0,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(12),
+                                    },
+                              child: SizedBox(
+                                width: double.infinity,
+                                height: 48,
+                                child: ElevatedButton.icon(
+                                  onPressed: null,
+                                  icon: MotionSwitcher(
+                                    child: _isSigningOut
+                                        ? const SizedBox(
+                                            width: 18,
+                                            height: 18,
+                                            child: MotionProgress(
+                                              child: CircularProgressIndicator(
+                                                strokeWidth: 2,
+                                              ),
+                                            ),
+                                          )
+                                        : const Icon(Icons.logout),
+                                  ),
+                                  label: Text(
+                                    _isSigningOut
+                                        ? 'Logging out…'
+                                        : 'Log Out from Device',
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                  style: ElevatedButton.styleFrom(
+                                    disabledBackgroundColor:
+                                        ThemeColors.pink100,
+                                    disabledForegroundColor:
+                                        ThemeColors.statusDanger,
+                                    elevation: 0,
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(12),
+                                    ),
+                                  ),
                                 ),
                               ),
                             ),
                           ),
-                        ),
-                      ),
 
-                      const SizedBox(height: 16),
-                      Text(
-                        "Sabari's Nest Resident Companion v2.4.1\nBBMP Safety Compliant • 24/7 CCTV Monitored PG",
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: ThemeColors.ink300,
-                          height: 1.5,
-                        ),
+                          const SizedBox(height: 16),
+                          Text(
+                            isAdmin
+                                ? "Sabari's Nest Hostel management v2.4.1\nBBMP Safety Compliant • 24/7 CCTV Monitored PG"
+                                : "Sabari's Nest Resident Companion v2.4.1\nBBMP Safety Compliant • 24/7 CCTV Monitored PG",
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: ThemeColors.ink300,
+                              height: 1.5,
+                            ),
+                          ),
+                          const SizedBox(height: 24),
+                        ],
                       ),
-                      const SizedBox(height: 24),
-                    ],
+                    ),
                   ),
                 ),
               ),

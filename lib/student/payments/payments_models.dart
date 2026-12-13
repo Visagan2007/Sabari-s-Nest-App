@@ -3,7 +3,8 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:intl/intl.dart';
 
-import '../../shared/time_service.dart';
+import '../../shared/utils/bed_number.dart';
+import '../../core/services/time_service.dart';
 
 // =============================================================================
 // Formatting
@@ -207,7 +208,8 @@ class ResidentProfile {
   final bool depositPaid;
   final num? securityDeposit;
 
-  String get roomBedLabel => '${roomNo ?? '-'} / Bed ${bedNo ?? '-'}';
+  String get roomBedLabel =>
+      '${roomNo ?? '-'} / Bed ${bedNo == null ? '-' : normalizedBedNumber(bedNo!)}';
 }
 
 // =============================================================================

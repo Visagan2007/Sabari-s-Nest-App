@@ -1,20 +1,21 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-import '../core/motion.dart';
-import '../core/app_theme.dart';
-import '../shared/refresh_coordinator.dart';
-import '../shared/swipe_action_reveal.dart';
-import '../shared/bouncing_button.dart';
-import '../shared/time_service.dart';
-import '../shared/app_error_handler.dart';
-import '../shared/app_failure.dart';
-import '../shared/app_state_widgets.dart';
-import '../shared/loading_skeletons.dart';
-import '../shared/load_state.dart';
+import '../core/theme/motion.dart';
+import '../core/theme/app_theme.dart';
+import '../core/state/refresh_coordinator.dart';
+import '../shared/widgets/swipe_action_reveal.dart';
+import '../shared/widgets/bouncing_button.dart';
+import '../core/services/time_service.dart';
+import '../core/network/app_error_handler.dart';
+import '../core/network/app_failure.dart';
+import '../shared/widgets/app_state_widgets.dart';
+import '../shared/widgets/loading_skeletons.dart';
+import '../core/state/load_state.dart';
+import '../core/services/student_read_cache.dart';
 import 'student_ticket_detail_screen.dart';
 
 class StudentTicketsScreen extends StatefulWidget {
@@ -27,7 +28,10 @@ class StudentTicketsScreen extends StatefulWidget {
 }
 
 class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
+  static const _cacheKey = 'tickets';
   final _supabase = Supabase.instance.client;
+  String? get _cacheScope =>
+      StudentReadCache.scopeFor(_supabase.auth.currentSession);
 
   final _load = LoadStateController();
   final _formLoad = LoadStateController();
@@ -35,6 +39,7 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
   late final _refresh = RefreshCoordinator(_loadTickets);
   bool _isSubmitting = false;
   bool _submissionUncertain = false;
+  bool _formOpened = false;
   final Set<String> _cancellingTicketIds = {};
   final Set<String> _uncertainTicketIds = {};
 
@@ -164,8 +169,8 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
   @override
   void initState() {
     super.initState();
-    _fetchFormData();
     _fetchTickets();
+    unawaited(_restoreTickets());
     _setupRealtime();
 
     _activeSearchController.addListener(() {
@@ -179,7 +184,7 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     _refresh.bindTo(context);
-    _formRefresh.bindTo(context);
+    if (_formOpened) _formRefresh.bindTo(context);
   }
 
   @override
@@ -204,6 +209,17 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
 
   Future<void> _fetchFormData() => _formRefresh.refresh();
 
+  void _selectTab(int index) {
+    if (_selectedTab == index) return;
+    setState(() => _selectedTab = index);
+    if (index == 1 && !_formOpened) {
+      _formOpened = true;
+      _formRefresh.bindTo(context);
+      _setupFormRealtime();
+      unawaited(_fetchFormData());
+    }
+  }
+
   Future<void> _loadFormData() async {
     if (!mounted) return;
     _formLoad.begin();
@@ -213,11 +229,16 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
       final results = await Future.wait<dynamic>([
         _supabase
             .from('profiles')
-            .select('room_no, name')
+            .select('room_no')
             .eq('id', userId)
-            .maybeSingle(),
-        _supabase.from('categories').select('id, name').order('name'),
-      ]).timeout(const Duration(seconds: 15));
+            .maybeSingle()
+            .retry(enabled: false),
+        _supabase
+            .from('categories')
+            .select('id, name')
+            .order('name')
+            .retry(enabled: false),
+      ], eagerError: true).timeout(StudentReadCache.requestTimeout);
       if (!mounted) return;
       if (_supabase.auth.currentUser?.id != userId) {
         throw const AppSessionExpiredException();
@@ -278,10 +299,28 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
 
   Future<void> _fetchTickets() => _refresh.refresh();
 
+  Future<void> _restoreTickets() async {
+    final scope = _cacheScope;
+    if (scope == null) return;
+    final saved = await StudentReadCache.instance.read(
+      scope,
+      _cacheKey,
+      (json) => (json as List)
+          .map((row) => Map<String, dynamic>.from(row as Map))
+          .toList(growable: false),
+    );
+    if (!mounted || saved == null || _cacheScope != scope || _load.hasLoaded) {
+      return;
+    }
+    _load.seedCached(empty: saved.isEmpty);
+    if (_load.hasCachedSnapshot) setState(() => _activeTickets = saved);
+  }
+
   Future<void> _loadTickets() async {
     if (!mounted) return;
     _load.begin();
     final user = _supabase.auth.currentUser;
+    final scope = _cacheScope;
     if (user == null) {
       _load.fail(const AppSessionExpiredException());
       return;
@@ -298,12 +337,12 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
           .neq('status', 'Closed')
           .neq('status', 'Rejected')
           .order('created_at', ascending: false)
-          .timeout(const Duration(seconds: 15));
+          .retry(enabled: false)
+          .timeout(StudentReadCache.requestTimeout);
 
       if (mounted) {
-        if (_supabase.auth.currentUser?.id != user.id) {
-          _load.fail(const AppSessionExpiredException());
-          return;
+        if (_supabase.auth.currentUser?.id != user.id || _cacheScope != scope) {
+          throw const AppSessionExpiredException();
         }
         final activeList = List<Map<String, dynamic>>.from(res).where((t) {
           final s = (t['status'] ?? '').toString().trim().toLowerCase();
@@ -315,15 +354,22 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
           _uncertainTicketIds.clear();
         });
         _load.succeed(empty: activeList.isEmpty);
+        if (scope != null && _cacheScope == scope) {
+          unawaited(
+            StudentReadCache.instance.write(scope, _cacheKey, activeList),
+          );
+        }
       }
     } catch (e) {
+      final kind = AppFailure.from(e).kind;
+      final accessLost =
+          kind == FailureKind.permission || kind == FailureKind.sessionExpired;
+      if (scope != null && accessLost) {
+        unawaited(StudentReadCache.instance.remove(scope, _cacheKey));
+      }
       if (mounted) {
         _load.fail(e);
-        final kind = AppFailure.from(e).kind;
-        if (kind == FailureKind.permission ||
-            kind == FailureKind.sessionExpired) {
-          _formLoad.fail(e);
-        }
+        if (accessLost && _formOpened) _formLoad.fail(e);
       }
     }
   }
@@ -348,6 +394,11 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
           },
         )
         .subscribe();
+  }
+
+  void _setupFormRealtime() {
+    final user = _supabase.auth.currentUser;
+    if (user == null) return;
 
     _profileChannel = _supabase
         .channel('student_tickets_profile_${user.id}')
@@ -758,6 +809,7 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
       return;
     }
     if (_uncertainTicketIds.contains(ticketId) ||
+        _load.hasCachedSnapshot ||
         !_cancellingTicketIds.add(ticketId)) {
       return;
     }
@@ -1006,7 +1058,7 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
         children: [
           if (_submissionUncertain || _uncertainTicketIds.isNotEmpty)
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
+              padding: const EdgeInsets.symmetric(horizontal: 20),
               child: Row(
                 children: [
                   const Expanded(
@@ -1063,7 +1115,7 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
 
     return Container(
       color: ThemeColors.surface0,
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+      padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
       child: AnimatedContainer(
         duration: AppMotion.durationOf(context, AppMotion.standard),
         curve: AppMotion.move,
@@ -1173,13 +1225,13 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
           onTap: () {
             if (_selectedTab != index) {
               HapticFeedback.selectionClick();
-              setState(() => _selectedTab = index);
+              _selectTab(index);
             }
           },
           child: AnimatedOpacity(
             duration: AppMotion.durationOf(context, AppMotion.standard),
             curve: AppMotion.enter,
-            opacity: isActive ? 1.0 : 0.6,
+            opacity: 1,
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 5),
               child: Center(
@@ -1211,7 +1263,7 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
                                 ? (isDark
                                       ? const Color(0xFF81C784)
                                       : ThemeColors.brand700)
-                                : ThemeColors.ink500,
+                                : ThemeColors.ink700,
                           ),
                         ),
                       ),
@@ -1226,8 +1278,7 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
                         curve: AppMotion.enter,
                         overflow: TextOverflow.ellipsis,
                         maxLines: 1,
-                        style: TextStyle(
-                          fontFamily: 'Inter',
+                        style: Theme.of(context).textTheme.labelLarge!.copyWith(
                           fontSize: 11.5,
                           fontWeight: isActive
                               ? FontWeight.bold
@@ -1235,7 +1286,7 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
                           letterSpacing: -0.15,
                           color: isActive
                               ? (isDark ? Colors.white : ThemeColors.ink900)
-                              : ThemeColors.ink500,
+                              : ThemeColors.ink700,
                         ),
                         child: Text(title),
                       ),
@@ -1360,7 +1411,7 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
         physics: const AlwaysScrollableScrollPhysics(
           parent: BouncingScrollPhysics(),
         ),
-        padding: const EdgeInsets.fromLTRB(16, 20, 16, 100),
+        padding: const EdgeInsets.fromLTRB(20, 16, 20, 100),
         child: _buildEmptyActiveState(isFiltered: false),
       );
     }
@@ -1404,76 +1455,69 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
       filtered.add(ticket);
     }
 
-    return Scrollbar(
+    return CustomScrollView(
       controller: _activeScrollController,
-      interactive: true,
-      thumbVisibility: MediaQuery.sizeOf(context).width >= 900,
-      child: CustomScrollView(
-        controller: _activeScrollController,
-        physics: const AlwaysScrollableScrollPhysics(
-          parent: BouncingScrollPhysics(),
-        ),
-        slivers: [
-          SliverPadding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 100),
-            sliver: SliverMainAxisGroup(
-              slivers: [
-                SliverToBoxAdapter(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      MotionEntrance(
-                        index: 0,
-                        child: _buildActiveStatsBar(
-                          openCount,
-                          inProgressCount,
-                          urgentCount,
-                        ),
-                      ),
-                      const SizedBox(height: 16),
-                    ],
-                  ),
-                ),
-                PinnedHeaderSliver(
-                  child: Container(
-                    color: ThemeColors.surface,
-                    padding: const EdgeInsets.only(bottom: 16),
-                    child: _buildActiveFilters(
-                      openCount,
-                      inProgressCount,
-                      urgentCount,
-                    ),
-                  ),
-                ),
-                if (filtered.isEmpty)
-                  SliverToBoxAdapter(
-                    child: _buildEmptyActiveState(isFiltered: true),
-                  ),
-                MotionSliverList<Map<String, dynamic>>(
-                  items: filtered,
-                  itemKey: (ticket) =>
-                      ticket['id'] ??
-                      ticket['display_id'] ??
-                      '${ticket['created_at']}-${ticket['title']}',
-                  itemBuilder: (context, ticket, index) => Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      SwipeActionReveal(
-                        key: ValueKey('student-ticket-actions-${ticket['id']}'),
-                        onAction: () =>
-                            _openTicketDetail(ticket['id'].toString()),
-                        child: _buildTicketCard(ticket, isActive: true),
-                      ),
-                      if (index < filtered.length - 1)
-                        const SizedBox(height: 14),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
+      physics: const AlwaysScrollableScrollPhysics(
+        parent: BouncingScrollPhysics(),
       ),
+      slivers: [
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 100),
+          sliver: SliverMainAxisGroup(
+            slivers: [
+              SliverToBoxAdapter(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    MotionEntrance(
+                      index: 0,
+                      child: _buildActiveStatsBar(
+                        openCount,
+                        inProgressCount,
+                        urgentCount,
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                  ],
+                ),
+              ),
+              PinnedHeaderSliver(
+                child: Container(
+                  color: ThemeColors.surface,
+                  padding: const EdgeInsets.only(bottom: 16),
+                  child: _buildActiveFilters(
+                    openCount,
+                    inProgressCount,
+                    urgentCount,
+                  ),
+                ),
+              ),
+              if (filtered.isEmpty)
+                SliverToBoxAdapter(
+                  child: _buildEmptyActiveState(isFiltered: true),
+                ),
+              MotionSliverList<Map<String, dynamic>>(
+                items: filtered,
+                itemKey: (ticket) =>
+                    ticket['id'] ??
+                    ticket['display_id'] ??
+                    '${ticket['created_at']}-${ticket['title']}',
+                itemBuilder: (context, ticket, index) => Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    SwipeActionReveal(
+                      key: ValueKey('student-ticket-actions-${ticket['id']}'),
+                      onAction: () => _openTicketDetail(ticket),
+                      child: _buildTicketCard(ticket, isActive: true),
+                    ),
+                    if (index < filtered.length - 1) const SizedBox(height: 14),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 
@@ -1539,7 +1583,6 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
                 Text(
                   value,
                   style: TextStyle(
-                    fontFamily: 'Inter',
                     fontSize: 16,
                     fontWeight: FontWeight.bold,
                     color: ThemeColors.ink900,
@@ -1549,7 +1592,6 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
                 Text(
                   label,
                   style: TextStyle(
-                    fontFamily: 'Inter',
                     fontSize: 10.5,
                     fontWeight: FontWeight.w500,
                     color: ThemeColors.ink500,
@@ -1579,7 +1621,7 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
             style: TextStyle(fontSize: 13, color: ThemeColors.ink900),
             decoration: InputDecoration(
               hintText: 'Search complaints by title, ID, or room...',
-              hintStyle: TextStyle(fontSize: 12.5, color: ThemeColors.ink300),
+              hintStyle: TextStyle(fontSize: 12.5, color: ThemeColors.ink500),
               prefixIcon: Icon(
                 Icons.search_rounded,
                 size: 18,
@@ -1687,10 +1729,9 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
         child: Text(
           label,
           style: TextStyle(
-            fontFamily: 'Inter',
             fontSize: 11.5,
             fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
-            color: isSelected ? activeColor : ThemeColors.ink500,
+            color: isSelected ? activeColor : ThemeColors.ink700,
           ),
         ),
       ),
@@ -1762,7 +1803,7 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
             BouncingButton(
               onTap: () {
                 HapticFeedback.selectionClick();
-                setState(() => _selectedTab = 1);
+                _selectTab(1);
               },
               child: Container(
                 padding: const EdgeInsets.symmetric(
@@ -1812,11 +1853,18 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
   // TICKET CARD COMPONENT (Digital Pass Look)
   // ==========================================
 
-  void _openTicketDetail(String ticketId) {
+  void _openTicketDetail(Map<String, dynamic> ticket) {
+    final ticketId = ticket['id']?.toString();
+    if (ticketId == null || ticketId.isEmpty) return;
+    final scope = _cacheScope;
     Navigator.push(
       context,
       MotionPageRoute(
-        builder: (context) => StudentTicketDetailScreen(ticketId: ticketId),
+        builder: (context) => StudentTicketDetailScreen(
+          ticketId: ticketId,
+          initialTicket: ticket,
+          initialTicketScope: scope,
+        ),
       ),
     ).then((_) {
       if (!mounted) return;
@@ -1860,7 +1908,7 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
     final priorityColor = _getPriorityColor(priority);
 
     return BouncingButton(
-      onTap: () => _openTicketDetail(rawId),
+      onTap: () => _openTicketDetail(ticket),
       child: Container(
         decoration: BoxDecoration(
           color: ThemeColors.cardColor,
@@ -1907,7 +1955,6 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
                           Text(
                             displayId,
                             style: TextStyle(
-                              fontFamily: 'RobotoMono',
                               fontSize: 12,
                               fontWeight: FontWeight.bold,
                               letterSpacing: 0.5,
@@ -1930,7 +1977,7 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
                           Icon(
                             Icons.schedule_rounded,
                             size: 11,
-                            color: ThemeColors.ink300,
+                            color: ThemeColors.ink500,
                           ),
                           const SizedBox(width: 4),
                           Flexible(
@@ -1938,7 +1985,7 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
                               timeAgo,
                               style: TextStyle(
                                 fontSize: 11,
-                                color: ThemeColors.ink300,
+                                color: ThemeColors.ink500,
                               ),
                             ),
                           ),
@@ -1946,7 +1993,7 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
                           Icon(
                             Icons.location_on_outlined,
                             size: 11,
-                            color: ThemeColors.ink300,
+                            color: ThemeColors.ink500,
                           ),
                           const SizedBox(width: 2),
                           Expanded(
@@ -2012,7 +2059,6 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
             Text(
               title,
               style: TextStyle(
-                fontFamily: 'Inter',
                 fontSize: 15,
                 fontWeight: FontWeight.bold,
                 color: ThemeColors.ink900,
@@ -2088,7 +2134,7 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
                   spacing: 8,
                   runSpacing: 4,
                   children: [
-                    if (s == 'open') ...[
+                    if (s == 'open' && !_load.hasCachedSnapshot) ...[
                       BouncingButton(
                         onTap:
                             _cancellingTicketIds.contains(rawId) ||
@@ -2114,7 +2160,7 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
                       ),
                     ],
                     TextButton.icon(
-                      onPressed: () => _openTicketDetail(rawId),
+                      onPressed: () => _openTicketDetail(ticket),
                       icon: const Icon(Icons.arrow_forward_rounded, size: 16),
                       label: const Text('View Details'),
                     ),
@@ -2190,7 +2236,7 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
               color: isDone ? activeColor : Colors.transparent,
               shape: BoxShape.circle,
               border: Border.all(
-                color: isDone ? activeColor : ThemeColors.ink300,
+                color: isDone ? activeColor : ThemeColors.ink500,
                 width: 1.5,
               ),
             ),
@@ -2205,7 +2251,7 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
               style: TextStyle(
                 fontSize: 10,
                 fontWeight: isDone ? FontWeight.bold : FontWeight.normal,
-                color: isDone ? ThemeColors.ink900 : ThemeColors.ink300,
+                color: isDone ? ThemeColors.ink900 : ThemeColors.ink500,
               ),
             ),
           ),
@@ -2225,7 +2271,7 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
       physics: const AlwaysScrollableScrollPhysics(
         parent: BouncingScrollPhysics(),
       ),
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 100),
+      padding: const EdgeInsets.fromLTRB(20, 16, 20, 100),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -2419,7 +2465,7 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
               style: TextStyle(fontSize: 14, color: ThemeColors.ink900),
               decoration: InputDecoration(
                 hintText: 'e.g. Washroom tap is continuously leaking',
-                hintStyle: TextStyle(color: ThemeColors.ink300, fontSize: 13),
+                hintStyle: TextStyle(color: ThemeColors.ink500, fontSize: 13),
                 filled: true,
                 fillColor: ThemeColors.surface0,
                 contentPadding: const EdgeInsets.symmetric(
@@ -2469,7 +2515,7 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
               style: TextStyle(fontSize: 13.5, color: ThemeColors.ink900),
               decoration: InputDecoration(
                 hintText: 'Please provide extra details (e.g. Which tap? When did it start? Specific floor/room details...)',
-                hintStyle: TextStyle(color: ThemeColors.ink300, fontSize: 12.5),
+                hintStyle: TextStyle(color: ThemeColors.ink500, fontSize: 12.5),
                 filled: true,
                 fillColor: ThemeColors.surface0,
                 contentPadding: const EdgeInsets.all(16),
@@ -2718,7 +2764,7 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
             style: TextStyle(fontSize: 13, color: ThemeColors.ink900),
             decoration: InputDecoration(
               hintText: 'Specify location (e.g. 2nd Floor Balcony, Gym Area)',
-              hintStyle: TextStyle(color: ThemeColors.ink300, fontSize: 12.5),
+              hintStyle: TextStyle(color: ThemeColors.ink500, fontSize: 12.5),
               filled: true,
               fillColor: ThemeColors.surface0,
               contentPadding: const EdgeInsets.symmetric(

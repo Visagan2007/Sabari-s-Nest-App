@@ -1,7 +1,7 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
-import '../../../core/motion.dart';
-import '../../../shared/bouncing_button.dart';
+import '../../../core/theme/motion.dart';
+import '../../../shared/widgets/bouncing_button.dart';
 
 import 'package:flutter/services.dart';
 
@@ -31,7 +31,7 @@ class PaymentsSegmentedControl extends StatelessWidget {
     return ColoredBox(
       color: p.surface0,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+        padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
         child: Container(
           height: 44,
           decoration: BoxDecoration(
@@ -167,7 +167,7 @@ class _SegmentTab extends StatelessWidget {
           child: AnimatedOpacity(
             duration: AppMotion.durationOf(context, AppMotion.standard),
             curve: AppMotion.enter,
-            opacity: isActive ? 1.0 : 0.6,
+            opacity: 1,
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 5),
               child: Center(
@@ -193,7 +193,7 @@ class _SegmentTab extends StatelessWidget {
                           child: Icon(
                             icon,
                             size: 14,
-                            color: isActive ? p.brand : p.ink500,
+                            color: isActive ? p.brand : p.ink700,
                           ),
                         ),
                       ),
@@ -202,7 +202,6 @@ class _SegmentTab extends StatelessWidget {
                         title,
                         maxLines: 1,
                         style: TextStyle(
-                          fontFamily: 'Inter',
                           fontSize: 11.5,
                           fontWeight: isActive
                               ? FontWeight.bold
@@ -210,7 +209,7 @@ class _SegmentTab extends StatelessWidget {
                           letterSpacing: -0.15,
                           color: isActive
                               ? (p.isDark ? Colors.white : p.ink900)
-                              : p.ink500,
+                              : p.ink700,
                         ),
                       ),
                       if (badgeText != null) ...[

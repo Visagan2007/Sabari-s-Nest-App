@@ -1,13 +1,13 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
-import '../../../core/motion.dart';
+import '../../../core/theme/motion.dart';
 
-import '../../../shared/app_error_handler.dart';
-import '../../../shared/app_failure.dart';
-import '../../../shared/app_state_widgets.dart';
-import '../../../shared/load_state.dart';
+import '../../../core/network/app_error_handler.dart';
+import '../../../core/network/app_failure.dart';
+import '../../../shared/widgets/app_state_widgets.dart';
+import '../../../core/state/load_state.dart';
 
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -113,7 +113,7 @@ class _AutopayCardState extends State<AutopayCard> {
     return PaymentCard(
       padding: const EdgeInsets.all(14),
       radius: 14,
-      child: AnimatedSize(
+      child: MotionSize(
         duration: AppMotion.durationOf(context, AppMotion.standard),
         curve: AppMotion.move,
         alignment: Alignment.topCenter,

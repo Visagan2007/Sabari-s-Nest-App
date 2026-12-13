@@ -1,19 +1,19 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:intl/intl.dart';
 
-import '../core/motion.dart';
-import '../core/app_theme.dart';
-import '../shared/admin_actions_bus.dart';
-import '../shared/time_service.dart';
-import '../shared/bouncing_button.dart';
-import '../shared/refresh_coordinator.dart';
-import '../shared/load_state.dart';
-import '../shared/app_state_widgets.dart';
-import '../shared/app_failure.dart';
-import '../shared/app_error_handler.dart';
+import '../core/theme/motion.dart';
+import '../core/theme/app_theme.dart';
+import '../core/state/admin_actions_bus.dart';
+import '../core/services/time_service.dart';
+import '../shared/widgets/bouncing_button.dart';
+import '../core/state/refresh_coordinator.dart';
+import '../core/state/load_state.dart';
+import '../shared/widgets/app_state_widgets.dart';
+import '../core/network/app_failure.dart';
+import '../core/network/app_error_handler.dart';
 
 class RentLedgerScreen extends StatefulWidget {
   const RentLedgerScreen({super.key});
@@ -342,9 +342,7 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
         return StatefulBuilder(
           builder: (context, setDialogState) {
             return AlertDialog(
-              backgroundColor: ThemeColors.isDark
-                  ? const Color(0xFF1E2823)
-                  : Colors.white,
+              backgroundColor: ThemeColors.cardColor,
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(24),
                 side: BorderSide(color: ThemeColors.borderCard, width: 1),
@@ -465,7 +463,7 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
                     onPressed: () => Navigator.pop(context, true),
                     style: ElevatedButton.styleFrom(
                       backgroundColor: ThemeColors.brand700,
-                      foregroundColor: Colors.white,
+                      foregroundColor: Theme.of(context).colorScheme.onPrimary,
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(12),
                       ),
@@ -534,9 +532,7 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
     final bool? confirm = await _showFinanceDialog<bool>(
       builder: (context) {
         return AlertDialog(
-          backgroundColor: ThemeColors.isDark
-              ? const Color(0xFF1E2823)
-              : Colors.white,
+          backgroundColor: ThemeColors.cardColor,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(24),
             side: BorderSide(color: ThemeColors.borderCard, width: 1),
@@ -633,7 +629,7 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
                 onPressed: () => Navigator.pop(context, true),
                 style: ElevatedButton.styleFrom(
                   backgroundColor: ThemeColors.brand700,
-                  foregroundColor: Colors.white,
+                  foregroundColor: Theme.of(context).colorScheme.onPrimary,
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(12),
                   ),
@@ -707,9 +703,7 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
     final bool? confirm = await _showFinanceDialog<bool>(
       builder: (context) {
         return AlertDialog(
-          backgroundColor: ThemeColors.isDark
-              ? const Color(0xFF1E2823)
-              : Colors.white,
+          backgroundColor: ThemeColors.cardColor,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(24),
             side: BorderSide(color: ThemeColors.borderCard, width: 1),
@@ -782,7 +776,7 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
                 onPressed: () => Navigator.pop(context, true),
                 style: ElevatedButton.styleFrom(
                   backgroundColor: ThemeColors.brand700,
-                  foregroundColor: Colors.white,
+                  foregroundColor: Theme.of(context).colorScheme.onPrimary,
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(12),
                   ),
@@ -1140,7 +1134,7 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
                         // 1. Executive Financial Hero Card
                         SliverToBoxAdapter(
                           child: Padding(
-                            padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
+                            padding: const EdgeInsets.fromLTRB(20, 20, 20, 8),
                             child: _buildExecutiveHeroCard(isDark),
                           ),
                         ),
@@ -1148,7 +1142,7 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
                         // 2. Search & Filter Bar
                         SliverToBoxAdapter(
                           child: Padding(
-                            padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                            padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
                             child: _buildFilterBar(isDark),
                           ),
                         ),
@@ -1245,9 +1239,9 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
                         else
                           SliverPadding(
                             padding: const EdgeInsets.fromLTRB(
-                              16,
+                              20,
                               0,
-                              16,
+                              20,
                               140,
                             ), // Clear bottom nav bar
                             sliver: SliverList(
@@ -1326,12 +1320,9 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
 
     return Container(
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF19241F) : Colors.white,
+        color: ThemeColors.cardColor,
         borderRadius: BorderRadius.circular(26),
-        border: Border.all(
-          color: isDark ? const Color(0xFF26372E) : ThemeColors.borderCard,
-          width: 1.2,
-        ),
+        border: Border.all(color: ThemeColors.borderCard, width: 1.2),
         boxShadow: [
           BoxShadow(
             color: Colors.black.withValues(alpha: isDark ? 0.28 : 0.05),
@@ -1500,7 +1491,7 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
                     title: 'Collected',
                     amount: _formatK(collected),
                     subtitle: '$_paidResidentsCount paid',
-                    accentColor: const Color(0xFF10B981),
+                    accentColor: ThemeColors.brand700,
                     icon: Icons.check_circle_outline_rounded,
                     isDark: isDark,
                   ),
@@ -1670,7 +1661,7 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF141D18) : ThemeColors.surfaceContainer,
+        color: ThemeColors.surface50,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
           color: accentColor.withValues(alpha: 0.22),
@@ -1745,9 +1736,7 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
         Container(
           height: 44,
           decoration: BoxDecoration(
-            color: isDark
-                ? const Color(0xFF19241F)
-                : ThemeColors.surfaceContainer,
+            color: ThemeColors.surfaceContainer,
             borderRadius: BorderRadius.circular(14),
             border: Border.all(color: ThemeColors.borderCard, width: 1),
           ),
@@ -1756,7 +1745,7 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
             style: TextStyle(color: ThemeColors.ink900, fontSize: 13.5),
             decoration: InputDecoration(
               hintText: 'Search resident, room number, or bed...',
-              hintStyle: TextStyle(color: ThemeColors.ink300, fontSize: 13),
+              hintStyle: TextStyle(color: ThemeColors.ink500, fontSize: 13),
               prefixIcon: Icon(
                 Icons.search_rounded,
                 color: ThemeColors.ink500,
@@ -1833,9 +1822,7 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
       decoration: BoxDecoration(
         color: isFiltered
             ? activeColor.withValues(alpha: 0.15)
-            : (isDark
-                  ? const Color(0xFF19241F)
-                  : ThemeColors.surfaceContainer.withValues(alpha: 0.8)),
+            : (ThemeColors.surfaceContainer.withValues(alpha: 0.8)),
         borderRadius: BorderRadius.circular(12),
         border: Border.all(
           color: isFiltered ? activeColor : ThemeColors.borderCard,
@@ -1856,7 +1843,7 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
             fontWeight: FontWeight.bold,
             color: isFiltered ? activeColor : ThemeColors.ink900,
           ),
-          dropdownColor: isDark ? const Color(0xFF19241F) : Colors.white,
+          dropdownColor: ThemeColors.cardColor,
           items: availableFloors.map((floor) {
             return DropdownMenuItem<String>(
               value: floor,
@@ -1971,7 +1958,7 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
       margin: const EdgeInsets.only(bottom: 14),
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF19241F) : Colors.white,
+        color: ThemeColors.cardColor,
         borderRadius: BorderRadius.circular(20),
         border: Border.all(
           color: allSettled
@@ -2001,12 +1988,7 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
                 top: Radius.circular(20),
               ),
               border: Border(
-                bottom: BorderSide(
-                  color: isDark
-                      ? const Color(0xFF23322B)
-                      : ThemeColors.borderCard,
-                  width: 1,
-                ),
+                bottom: BorderSide(color: ThemeColors.borderCard, width: 1),
               ),
             ),
             child: Row(
@@ -2017,24 +1999,33 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
                   color: ThemeColors.brand700,
                 ),
                 const SizedBox(width: 8),
-                Flexible(
-                  child: Text(
-                    'Room $roomNo',
-                    style: TextStyle(
-                      fontWeight: FontWeight.bold,
-                      fontSize: 14.5,
-                      color: ThemeColors.ink900,
-                    ),
+                Expanded(
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
+                        roomNo == 'Unassigned' ? 'Unassigned' : 'Room $roomNo',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 14.5,
+                          color: ThemeColors.ink900,
+                        ),
+                      ),
+                      Text(
+                        '\u2022 ${residentsInRoom.length} Bed${residentsInRoom.length > 1 ? 's' : ''}',
+                        style: TextStyle(
+                          color: ThemeColors.ink500,
+                          fontSize: 12.5,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
                 const SizedBox(width: 8),
-                Flexible(
-                  child: Text(
-                    '\u2022 ${residentsInRoom.length} Bed${residentsInRoom.length > 1 ? 's' : ''}',
-                    style: TextStyle(color: ThemeColors.ink500, fontSize: 12.5),
-                  ),
-                ),
-                const Spacer(),
                 // Status pill
                 if (allSettled)
                   Container(
@@ -2043,22 +2034,22 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
                       vertical: 3,
                     ),
                     decoration: BoxDecoration(
-                      color: const Color(0xFF10B981).withValues(alpha: 0.15),
+                      color: ThemeColors.mint100,
                       borderRadius: BorderRadius.circular(8),
                     ),
-                    child: const Row(
+                    child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Icon(
                           Icons.check_rounded,
                           size: 12,
-                          color: Color(0xFF10B981),
+                          color: ThemeColors.brand700,
                         ),
-                        SizedBox(width: 4),
+                        const SizedBox(width: 4),
                         Text(
                           'All Settled',
                           style: TextStyle(
-                            color: Color(0xFF10B981),
+                            color: ThemeColors.brand700,
                             fontSize: 11,
                             fontWeight: FontWeight.bold,
                           ),
@@ -2092,13 +2083,13 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
                       vertical: 3,
                     ),
                     decoration: BoxDecoration(
-                      color: const Color(0xFFEF4444).withValues(alpha: 0.15),
+                      color: ThemeColors.pink100,
                       borderRadius: BorderRadius.circular(8),
                     ),
-                    child: const Text(
+                    child: Text(
                       'Unbilled',
                       style: TextStyle(
-                        color: Color(0xFFDC2626),
+                        color: ThemeColors.statusDanger,
                         fontSize: 11,
                         fontWeight: FontWeight.bold,
                       ),
@@ -2190,14 +2181,14 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
                     color: ThemeColors.brand700,
                     borderRadius: BorderRadius.circular(6),
                     border: Border.all(
-                      color: isDark ? const Color(0xFF19241F) : Colors.white,
+                      color: ThemeColors.cardColor,
                       width: 1.2,
                     ),
                   ),
                   child: Text(
                     bedNo,
-                    style: const TextStyle(
-                      color: Colors.white,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.onPrimary,
                       fontSize: 9.5,
                       fontWeight: FontWeight.w800,
                     ),
@@ -2351,22 +2342,22 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
                       vertical: 3,
                     ),
                     decoration: BoxDecoration(
-                      color: const Color(0xFF10B981).withValues(alpha: 0.15),
+                      color: ThemeColors.mint100,
                       borderRadius: BorderRadius.circular(6),
                     ),
-                    child: const Row(
+                    child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Icon(
                           Icons.check_rounded,
                           size: 11,
-                          color: Color(0xFF10B981),
+                          color: ThemeColors.brand700,
                         ),
-                        SizedBox(width: 3),
+                        const SizedBox(width: 3),
                         Text(
                           'PAID',
                           style: TextStyle(
-                            color: Color(0xFF10B981),
+                            color: ThemeColors.brand700,
                             fontWeight: FontWeight.w800,
                             fontSize: 10.5,
                             letterSpacing: 0.4,
@@ -2389,23 +2380,13 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
                           vertical: 4,
                         ),
                         decoration: BoxDecoration(
-                          gradient: const LinearGradient(
-                            colors: [Color(0xFF10B981), Color(0xFF059669)],
-                          ),
+                          color: ThemeColors.brand700,
                           borderRadius: BorderRadius.circular(8),
-                          boxShadow: [
-                            BoxShadow(
-                              color: const Color(0xFF10B981)
-                                  .withValues(alpha: 0.25),
-                              blurRadius: 6,
-                              offset: const Offset(0, 2),
-                            ),
-                          ],
                         ),
-                        child: const Text(
+                        child: Text(
                           'MARK PAID',
                           style: TextStyle(
-                            color: Colors.white,
+                            color: Theme.of(context).colorScheme.onPrimary,
                             fontWeight: FontWeight.bold,
                             fontSize: 10.5,
                             letterSpacing: 0.4,

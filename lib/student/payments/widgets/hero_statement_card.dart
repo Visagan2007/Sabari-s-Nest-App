@@ -1,7 +1,7 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
-import '../../../core/motion.dart';
-import '../../../shared/bouncing_button.dart';
+import '../../../core/theme/motion.dart';
+import '../../../shared/widgets/bouncing_button.dart';
 import '../payments_models.dart';
 import 'payments_theme.dart';
 
@@ -15,23 +15,26 @@ class HeroStatementCard extends StatelessWidget {
     required this.onPay,
     required this.onShare,
     required this.onViewInvoice,
+    this.hasCurrentBalance = true,
   });
 
   final PaymentsSnapshot snapshot;
   final DateTime now;
   final VoidCallback onPay;
   final VoidCallback onShare;
+  final bool hasCurrentBalance;
 
   /// Null when the resident has no invoices yet.
   final VoidCallback? onViewInvoice;
 
-  static const Color _mintOnDark = Color(0xFF81C784);
+  static const Color _mintOnDark = Color(0xFFB9E4C9);
 
-  Color _toneColor(DueTone tone, PaymentsPalette p) => switch (tone) {
-    DueTone.overdue => p.danger,
-    DueTone.dueToday => p.warning,
-    DueTone.upcoming => const Color(0xFF66BB6A),
-    DueTone.cleared || DueTone.noDueDate => p.mint500,
+  // The statement keeps its forest ground in both app themes, so its status
+  // text also needs a palette intended for a dark surface.
+  Color _toneColor(DueTone tone) => switch (tone) {
+    DueTone.overdue => const Color(0xFFFFB4AB),
+    DueTone.dueToday => const Color(0xFFFFE082),
+    DueTone.upcoming || DueTone.cleared || DueTone.noDueDate => _mintOnDark,
   };
 
   @override
@@ -39,7 +42,7 @@ class HeroStatementCard extends StatelessWidget {
     final p = PaymentsTheme.of(context);
     final hasDues = snapshot.hasDues;
     final status = snapshot.dueStatus(now);
-    final statusColor = _toneColor(status.tone, p);
+    final statusColor = _toneColor(status.tone);
     final profile = snapshot.profile;
 
     return DecoratedBox(
@@ -85,22 +88,27 @@ class HeroStatementCard extends StatelessWidget {
                   icon: Icons.calendar_month_rounded,
                   label: snapshot.billingLabel(now).toUpperCase(),
                 ),
-                MotionSwitcher(
-                  retainOutgoing: false,
-                  child: KeyedSubtree(
-                    key: ValueKey(status.label),
-                    child: _StatusBadge(
-                      label: status.label,
-                      color: statusColor,
+                if (hasCurrentBalance)
+                  MotionSwitcher(
+                    retainOutgoing: false,
+                    child: KeyedSubtree(
+                      key: ValueKey(status.label),
+                      child: _StatusBadge(
+                        label: status.label,
+                        color: statusColor,
+                      ),
                     ),
-                  ),
-                ),
+                  )
+                else
+                  const _GlassChip(icon: Icons.history, label: 'Saved balance'),
               ],
             ),
             const SizedBox(height: 18),
-            const Text(
-              'Total Payable Balance',
-              style: TextStyle(
+            Text(
+              hasCurrentBalance
+                  ? 'Total Payable Balance'
+                  : 'Last Known Balance',
+              style: const TextStyle(
                 color: Colors.white70,
                 fontSize: 13,
                 fontWeight: FontWeight.w500,
@@ -121,7 +129,7 @@ class HeroStatementCard extends StatelessWidget {
                     letterSpacing: -1,
                   ),
                 ),
-                if (!hasDues)
+                if (hasCurrentBalance && !hasDues)
                   DecoratedBox(
                     decoration: BoxDecoration(
                       color: _mintOnDark.withValues(alpha: 0.25),
@@ -170,21 +178,28 @@ class HeroStatementCard extends StatelessWidget {
               children: [_BreakdownPanel(snapshot: snapshot, profile: profile)],
             ),
             const SizedBox(height: 18),
-            if (hasDues)
+            if (!hasCurrentBalance)
+              const Text(
+                'Connect and refresh to confirm your balance and pay.',
+                style: TextStyle(color: Colors.white70),
+              )
+            else if (hasDues)
               _PayButton(amount: snapshot.totalDue, onTap: onPay)
             else
               const _GoodStandingBanner(),
             const SizedBox(height: 12),
             Row(
               children: [
-                Expanded(
-                  child: _GhostAction(
-                    icon: Icons.share_rounded,
-                    label: 'Share with Parent',
-                    onTap: onShare,
+                if (hasCurrentBalance) ...[
+                  Expanded(
+                    child: _GhostAction(
+                      icon: Icons.share_rounded,
+                      label: 'Share with Parent',
+                      onTap: onShare,
+                    ),
                   ),
-                ),
-                const SizedBox(width: 10),
+                  const SizedBox(width: 10),
+                ],
                 Expanded(
                   child: _GhostAction(
                     icon: Icons.description_outlined,
@@ -378,35 +393,28 @@ class _PayButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return BouncingButton(
       onTap: onTap,
       child: Container(
         width: double.infinity,
-        height: 48,
+        constraints: const BoxConstraints(minHeight: 48),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
         decoration: BoxDecoration(
-          gradient: const LinearGradient(
-            colors: [Color(0xFF4CAF50), Color(0xFF2E7D32)],
-          ),
-          borderRadius: BorderRadius.circular(13),
-          boxShadow: [
-            BoxShadow(
-              color: const Color(0xFF2E7D32).withValues(alpha: 0.45),
-              blurRadius: 10,
-              offset: const Offset(0, 4),
-            ),
-          ],
+          color: colors.primary,
+          borderRadius: BorderRadius.circular(12),
         ),
         child: Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            const Icon(Icons.flash_on_rounded, color: Colors.white, size: 20),
+            Icon(Icons.flash_on_rounded, color: colors.onPrimary, size: 20),
             const SizedBox(width: 8),
             Flexible(
               child: Text(
                 'Pay ${Money.format(amount)} via UPI',
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: Colors.white,
+                style: TextStyle(
+                  color: colors.onPrimary,
                   fontSize: 15,
                   fontWeight: FontWeight.bold,
                 ),

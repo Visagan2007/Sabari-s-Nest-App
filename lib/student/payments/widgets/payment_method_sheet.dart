@@ -1,9 +1,9 @@
 import 'package:barcode/barcode.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
-import '../../../core/motion.dart';
+import '../../../core/theme/motion.dart';
 
-import '../../../shared/bouncing_button.dart';
+import '../../../shared/widgets/bouncing_button.dart';
 import '../payment_config.dart';
 import '../payments_models.dart';
 import '../upi_launcher.dart';

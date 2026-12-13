@@ -1,21 +1,22 @@
 import 'dart:math' as math;
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-import '../core/motion.dart';
-import '../core/app_theme.dart';
-import '../shared/bed_number.dart';
-import '../shared/bouncing_button.dart';
-import '../shared/refresh_coordinator.dart';
-import '../shared/admin_actions_bus.dart';
-import '../shared/external_uri.dart';
-import '../shared/app_error_handler.dart';
-import '../shared/app_failure.dart';
-import '../shared/app_state_widgets.dart';
-import '../shared/load_state.dart';
+import '../core/theme/motion.dart';
+import '../core/theme/app_theme.dart';
+import '../shared/utils/bed_number.dart';
+import '../shared/widgets/bouncing_button.dart';
+import '../core/state/refresh_coordinator.dart';
+import '../core/state/admin_actions_bus.dart';
+import '../core/network/external_uri.dart';
+import '../core/network/app_error_handler.dart';
+import '../core/network/app_failure.dart';
+import '../shared/widgets/app_state_widgets.dart';
+import '../core/state/load_state.dart';
+import '../core/services/student_read_cache.dart';
 
 class StudentRoomScreen extends StatefulWidget {
   const StudentRoomScreen({super.key});
@@ -25,13 +26,17 @@ class StudentRoomScreen extends StatefulWidget {
 }
 
 class _StudentRoomScreenState extends State<StudentRoomScreen> {
+  static const _cacheKey = 'room';
   final _supabase = Supabase.instance.client;
+  String? get _cacheScope =>
+      StudentReadCache.scopeFor(_supabase.auth.currentSession);
 
   final _load = LoadStateController();
   late final _refresh = RefreshCoordinator(_loadRoomData);
   String? _roomNo;
   String? _myBedNo;
   int? _dbFloorNumber;
+  bool _assignmentOnly = false;
   List<Map<String, dynamic>> _allOccupants = [];
   List<Map<String, dynamic>> _dbBeds = [];
 
@@ -55,6 +60,7 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
   void initState() {
     super.initState();
     _fetchRoomData();
+    unawaited(_restoreRoomAssignment());
     _setupProfileRealtime();
     _adminSub = AdminActionsBus.instance
         .on('room_updated')
@@ -132,33 +138,58 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
 
   Future<void> _fetchRoomData() => _refresh.refresh();
 
+  Future<void> _restoreRoomAssignment() async {
+    final scope = _cacheScope;
+    if (scope == null) return;
+    final saved = await StudentReadCache.instance.read(scope, _cacheKey, (
+      json,
+    ) {
+      final data = json as Map;
+      return (
+        room: data['room_no'] as String?,
+        bed: data['bed_no'] as String?,
+        floor: data['floor_number'] as int?,
+      );
+    });
+    if (!mounted || saved == null || _cacheScope != scope || _load.hasLoaded) {
+      return;
+    }
+    _load.seedCached(empty: saved.room == null);
+    if (!_load.hasCachedSnapshot) return;
+    setState(() {
+      _roomNo = saved.room;
+      _myBedNo = saved.bed;
+      _dbFloorNumber = saved.floor;
+      _assignmentOnly = true;
+    });
+  }
+
   Future<void> _loadRoomData() async {
     if (!mounted) return;
     _load.begin();
     final user = _supabase.auth.currentUser;
+    final scope = _cacheScope;
     if (user == null) {
       _load.fail(const AppSessionExpiredException());
       return;
     }
 
     try {
-      // 1. Fetch current user's profile with institution and room assignment
+      final elapsed = Stopwatch()..start();
       final myProfileRes = await _supabase
           .from('profiles')
-          .select(
-            'id, name, phone, institution, room_no, bed_no, avatar_url, role',
-          )
+          .select('room_no, bed_no')
           .eq('id', user.id)
           .maybeSingle()
-          .timeout(const Duration(seconds: 15));
+          .retry(enabled: false)
+          .timeout(StudentReadCache.requestTimeout);
 
       if (!mounted) return;
-      if (_supabase.auth.currentUser?.id != user.id) {
-        _load.fail(const AppSessionExpiredException());
-        return;
+      if (_supabase.auth.currentUser?.id != user.id || _cacheScope != scope) {
+        throw const AppSessionExpiredException();
       }
       if (myProfileRes == null) {
-        throw StateError('Resident profile unavailable.');
+        throw const AppPermissionDeniedException();
       }
 
       final newRoomNo = myProfileRes['room_no']?.toString().trim();
@@ -171,27 +202,59 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
           _allOccupants = [];
           _dbBeds = [];
           _dbFloorNumber = null;
+          _assignmentOnly = false;
         });
         _load.succeed(empty: true);
+        if (scope != null && _cacheScope == scope) {
+          unawaited(
+            StudentReadCache.instance.write(scope, _cacheKey, const {}),
+          );
+        }
         _cleanupRoomChannels();
         return;
       }
 
       final bool roomChanged = _roomNo != newRoomNo;
+      if (roomChanged ||
+          !_load.hasLoaded ||
+          _load.hasCachedSnapshot ||
+          _myBedNo != newBedNo) {
+        // The assignment is available independently of the occupant list.
+        // Drop the old room's data as soon as a new assignment is verified.
+        _cleanupRoomChannels();
+        setState(() {
+          _roomNo = newRoomNo;
+          _myBedNo = newBedNo;
+          _allOccupants = [];
+          _dbBeds = [];
+          if (roomChanged) _dbFloorNumber = null;
+          _assignmentOnly = true;
+        });
+        _load.seed();
+        _load.begin();
+        if (scope != null) {
+          unawaited(
+            StudentReadCache.instance.write(scope, _cacheKey, {
+              'room_no': newRoomNo,
+              'bed_no': newBedNo,
+              'floor_number': _dbFloorNumber,
+            }),
+          );
+        }
+      }
 
-      // 2. Concurrently fetch occupants and room/beds definitions
+      // Fetch occupants and room/beds definitions within the same read budget.
       final occupantsFuture = _fetchRoommates(newRoomNo);
       final roomAndBedsFuture = _fetchRoomAndBedsSafe(newRoomNo);
 
-      final results = await Future.wait<dynamic>([
-        occupantsFuture,
-        roomAndBedsFuture,
-      ]).timeout(const Duration(seconds: 15));
+      final results = await Future.wait<dynamic>(
+        [occupantsFuture, roomAndBedsFuture],
+        eagerError: true,
+      ).timeout(StudentReadCache.requestTimeout - elapsed.elapsed);
 
       if (!mounted) return;
-      if (_supabase.auth.currentUser?.id != user.id) {
-        _load.fail(const AppSessionExpiredException());
-        return;
+      if (_supabase.auth.currentUser?.id != user.id || _cacheScope != scope) {
+        throw const AppSessionExpiredException();
       }
 
       final occupantsRes = List<Map<String, dynamic>>.from(results[0] as List);
@@ -212,13 +275,29 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
             .toList(growable: false);
         _dbFloorNumber = roomAndBeds['floor_number'] as int?;
         _dbBeds = roomAndBeds['beds'] as List<Map<String, dynamic>>;
+        _assignmentOnly = false;
       });
       _load.succeed();
+      if (scope != null && _cacheScope == scope) {
+        unawaited(
+          StudentReadCache.instance.write(scope, _cacheKey, {
+            'room_no': _roomNo,
+            'bed_no': _myBedNo,
+            'floor_number': _dbFloorNumber,
+          }),
+        );
+      }
 
-      if (roomChanged || _roomOccupantsChannel == null) {
+      if (_roomOccupantsChannel == null) {
         _setupRoomSpecificRealtime(newRoomNo);
       }
     } catch (e) {
+      final kind = AppFailure.from(e).kind;
+      if (scope != null &&
+          (kind == FailureKind.permission ||
+              kind == FailureKind.sessionExpired)) {
+        unawaited(StudentReadCache.instance.remove(scope, _cacheKey));
+      }
       if (mounted) {
         _load.fail(e);
       }
@@ -236,7 +315,8 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
           .from('profiles')
           .select('id, name, phone, institution, room_no, bed_no, avatar_url')
           .eq('room_no', roomNo)
-          .order('bed_no');
+          .order('bed_no')
+          .retry(enabled: false);
     }
   }
 
@@ -246,7 +326,8 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
           .from('rooms')
           .select('id, floor_number, room_number')
           .eq('room_number', roomNo)
-          .maybeSingle();
+          .maybeSingle()
+          .retry(enabled: false);
 
       int? floorNumber;
       List<Map<String, dynamic>> beds = [];
@@ -259,7 +340,8 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
               .from('beds')
               .select('id, bed_identifier, is_occupied, resident_id')
               .eq('room_id', roomId)
-              .order('bed_identifier');
+              .order('bed_identifier')
+              .retry(enabled: false);
           beds = List<Map<String, dynamic>>.from(bedsRes);
           // Sort beds in ascending numerical order (Bed 1, Bed 2, Bed 3, Bed 4...)
           beds.sort((a, b) {
@@ -335,35 +417,44 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: ThemeColors.surface,
-      body: LoadStateView(
-        state: _load,
-        onRetry: _fetchRoomData,
-        loadingLabel: 'Loading your room…',
-        empty: _buildNotAssigned(),
-        child: _roomNo == null
-            ? _buildNotAssigned()
-            : RefreshIndicator(
-                onRefresh: _fetchRoomData,
-                color: ThemeColors.brand700,
-                backgroundColor: ThemeColors.surface0,
-                child: SingleChildScrollView(
-                  physics: const AlwaysScrollableScrollPhysics(
-                    parent: BouncingScrollPhysics(),
+      body: Align(
+        alignment: Alignment.topCenter,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 1120),
+          child: LoadStateView(
+            state: _load,
+            onRetry: _fetchRoomData,
+            loadingLabel: 'Loading your room…',
+            empty: _buildNotAssigned(),
+            child: _roomNo == null
+                ? _buildNotAssigned()
+                : RefreshIndicator(
+                    onRefresh: _fetchRoomData,
+                    color: ThemeColors.brand700,
+                    backgroundColor: ThemeColors.surface0,
+                    child: SingleChildScrollView(
+                      physics: const AlwaysScrollableScrollPhysics(
+                        parent: BouncingScrollPhysics(),
+                      ),
+                      padding: const EdgeInsets.fromLTRB(20, 16, 20, 100),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          // 1. Hero Room Showcase
+                          MotionEntrance(index: 0, child: _buildHeroRoomCard()),
+                          if (!_assignmentOnly) ...[
+                            const SizedBox(height: 20),
+                            MotionEntrance(
+                              index: 1,
+                              child: _buildBedLayoutSection(),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
                   ),
-                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 100),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      // 1. Hero Room Showcase
-                      MotionEntrance(index: 0, child: _buildHeroRoomCard()),
-                      const SizedBox(height: 20),
-
-                      // 2. Interactive Bed Layout Matrix
-                      MotionEntrance(index: 1, child: _buildBedLayoutSection()),
-                    ],
-                  ),
-                ),
-              ),
+          ),
+        ),
       ),
     );
   }
@@ -551,86 +642,89 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  '$totalCapacity-Sharing Room • Sabari\'s Nest Hostel',
+                  _assignmentOnly
+                      ? 'Roommates and occupancy appear when room details load.'
+                      : '$totalCapacity-Sharing Room • Sabari\'s Nest Hostel',
                   style: TextStyle(
                     fontSize: 13,
                     color: Colors.white.withValues(alpha: 0.75),
                   ),
                 ),
-                const SizedBox(height: 18),
+                if (!_assignmentOnly) const SizedBox(height: 18),
 
                 // Segmented Progress Bar for Bed Occupancy
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Wrap(
-                      alignment: WrapAlignment.spaceBetween,
-                      spacing: 8,
-                      runSpacing: 4,
-                      children: [
-                        Text(
-                          'Occupancy: $occupiedCount of $totalCapacity Beds',
-                          style: const TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            color: Colors.white,
-                          ),
-                        ),
-                        Text(
-                          vacantCount == 0
-                              ? 'Fully Occupied'
-                              : '$vacantCount Available',
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w600,
-                            color: vacantCount == 0
-                                ? (isDark
-                                      ? const Color(0xFF81C784)
-                                      : const Color(0xFFA5D6A7))
-                                : const Color(0xFFFFD54F),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-
-                    // Multi-segment progress bar
-                    Row(
-                      children: List.generate(totalCapacity, (index) {
-                        final isFilled = index < occupiedCount;
-                        return Expanded(
-                          child: Container(
-                            height: 6,
-                            margin: EdgeInsets.only(
-                              right: index == totalCapacity - 1 ? 0 : 4,
+                if (!_assignmentOnly)
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Wrap(
+                        alignment: WrapAlignment.spaceBetween,
+                        spacing: 8,
+                        runSpacing: 4,
+                        children: [
+                          Text(
+                            'Occupancy: $occupiedCount of $totalCapacity Beds',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: Colors.white,
                             ),
-                            decoration: BoxDecoration(
-                              borderRadius: BorderRadius.circular(3),
-                              color: isFilled
+                          ),
+                          Text(
+                            vacantCount == 0
+                                ? 'Fully Occupied'
+                                : '$vacantCount Available',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              color: vacantCount == 0
                                   ? (isDark
                                         ? const Color(0xFF81C784)
-                                        : const Color(0xFF80E27E))
-                                  : Colors.white.withValues(alpha: 0.18),
-                              boxShadow: isFilled
-                                  ? [
-                                      BoxShadow(
-                                        color:
-                                            (isDark
-                                                    ? const Color(0xFF81C784)
-                                                    : const Color(0xFF80E27E))
-                                                .withValues(alpha: 0.4),
-                                        blurRadius: 4,
-                                        offset: const Offset(0, 1),
-                                      ),
-                                    ]
-                                  : null,
+                                        : const Color(0xFFA5D6A7))
+                                  : const Color(0xFFFFD54F),
                             ),
                           ),
-                        );
-                      }),
-                    ),
-                  ],
-                ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+
+                      // Multi-segment progress bar
+                      Row(
+                        children: List.generate(totalCapacity, (index) {
+                          final isFilled = index < occupiedCount;
+                          return Expanded(
+                            child: Container(
+                              height: 6,
+                              margin: EdgeInsets.only(
+                                right: index == totalCapacity - 1 ? 0 : 4,
+                              ),
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(3),
+                                color: isFilled
+                                    ? (isDark
+                                          ? const Color(0xFF81C784)
+                                          : const Color(0xFF80E27E))
+                                    : Colors.white.withValues(alpha: 0.18),
+                                boxShadow: isFilled
+                                    ? [
+                                        BoxShadow(
+                                          color:
+                                              (isDark
+                                                      ? const Color(0xFF81C784)
+                                                      : const Color(0xFF80E27E))
+                                                  .withValues(alpha: 0.4),
+                                          blurRadius: 4,
+                                          offset: const Offset(0, 1),
+                                        ),
+                                      ]
+                                    : null,
+                              ),
+                            ),
+                          );
+                        }),
+                      ),
+                    ],
+                  ),
               ],
             ),
           ),
@@ -690,9 +784,20 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
               150.0,
               MediaQuery.textScalerOf(context).scale(150),
             );
-            final columnCount = constraints.maxWidth < minCardWidth * 2 + 10
+            final compactColumns = constraints.maxWidth < minCardWidth * 2 + 10
                 ? 1
                 : 2;
+            final preferredCardWidth = math.max(
+              240.0,
+              MediaQuery.textScalerOf(context).scale(240),
+            );
+            final wideColumns =
+                ((constraints.maxWidth + 10) / (preferredCardWidth + 10))
+                    .floor();
+            final columnCount = math.min(
+              totalCapacity,
+              math.max(compactColumns, math.min(4, wideColumns)),
+            );
             // Beds were sorted when fetched. Resolve slots once, before the
             // builder, which may revisit an index or request them out of order.
             final slots = List.generate(totalCapacity, (index) {
@@ -863,8 +968,8 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
                             (occupant?['name']?.toString() ?? 'U')
                                 .substring(0, 1)
                                 .toUpperCase(),
-                            style: const TextStyle(
-                              color: Colors.white,
+                            style: TextStyle(
+                              color: Theme.of(context).colorScheme.onPrimary,
                               fontSize: 11,
                               fontWeight: FontWeight.bold,
                             ),
@@ -1236,12 +1341,12 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
                           color: ThemeColors.brand700,
                           borderRadius: BorderRadius.circular(8),
                         ),
-                        child: const Text(
+                        child: Text(
                           'Copy',
                           style: TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.bold,
-                            color: Colors.white,
+                            color: Theme.of(context).colorScheme.onPrimary,
                           ),
                         ),
                       ),
@@ -1492,15 +1597,19 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
                   color: ThemeColors.brand700,
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: const Row(
+                child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(Icons.refresh_rounded, size: 16, color: Colors.white),
-                    SizedBox(width: 8),
+                    Icon(
+                      Icons.refresh_rounded,
+                      size: 16,
+                      color: Theme.of(context).colorScheme.onPrimary,
+                    ),
+                    const SizedBox(width: 8),
                     Text(
                       'Check Status',
                       style: TextStyle(
-                        color: Colors.white,
+                        color: Theme.of(context).colorScheme.onPrimary,
                         fontWeight: FontWeight.bold,
                         fontSize: 13,
                       ),

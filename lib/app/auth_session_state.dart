@@ -1,0 +1,54 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+import '../core/network/app_error_handler.dart';
+import '../core/network/app_failure.dart';
+
+/// Explicitly handles auth stream errors. Temporary connection failures must
+/// not discard a session or expose another account's cached screen.
+class AuthSessionState extends ChangeNotifier {
+  AuthSessionState({
+    required Stream<AuthState> changes,
+    Session? initialSession,
+  }) : _session = initialSession {
+    _subscription = changes.listen(_onState, onError: _onError);
+  }
+
+  late final StreamSubscription<AuthState> _subscription;
+  Session? _session;
+  Object? _error;
+  bool _expired = false;
+  bool _disposed = false;
+
+  Session? get session => _session;
+  Object? get error => _error;
+  bool get expired => _expired;
+
+  void _onState(AuthState state) {
+    if (_disposed) return;
+    _session = state.session;
+    _error = null;
+    _expired =
+        state.event == AuthChangeEvent.signedOut &&
+        (state.signOutReason == SignOutReason.sessionExpired ||
+            state.signOutReason == SignOutReason.sessionMissing);
+    notifyListeners();
+  }
+
+  void _onError(Object error, StackTrace stack) {
+    if (_disposed) return;
+    reportAppError(error, source: 'Auth session observation');
+    _error = error;
+    if (AppFailure.from(error).requiresSignIn) _expired = true;
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    unawaited(_subscription.cancel());
+    super.dispose();
+  }
+}

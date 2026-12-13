@@ -1,12 +1,12 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-import '../core/motion.dart';
-import '../core/app_theme.dart';
+import '../core/theme/motion.dart';
+import '../core/theme/app_theme.dart';
 import 'signup_screen.dart';
 import 'input_validation.dart';
-import '../shared/load_state.dart';
-import '../shared/app_state_widgets.dart';
+import '../core/state/load_state.dart';
+import '../shared/widgets/app_state_widgets.dart';
 import 'auth_fluid_background.dart';
 
 class LoginScreen extends StatefulWidget {
@@ -90,9 +90,7 @@ class _LoginScreenState extends State<LoginScreen>
     _submitState.begin();
 
     try {
-      await _supabase.auth
-          .signInWithPassword(email: email, password: password)
-          .timeout(const Duration(seconds: 15));
+      await _supabase.auth.signInWithPassword(email: email, password: password);
 
       if (!mounted) return;
       _submitState.succeed();
@@ -254,6 +252,7 @@ class _LoginScreenState extends State<LoginScreen>
                         secondIcon: Icons.admin_panel_settings_rounded,
                         enabled: !isLoading,
                         onChanged: (selected) {
+                          _submitState.reset();
                           setState(() => isResident = selected);
                         },
                       ),

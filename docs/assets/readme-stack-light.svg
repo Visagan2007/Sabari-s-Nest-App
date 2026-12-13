@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="56" viewBox="0 0 1120 56" role="img" aria-labelledby="stack-light-title stack-light-desc">
+  <title id="stack-light-title">Sabari's Nest technology stack</title>
+  <desc id="stack-light-desc">Six brand-styled pills showing Flutter 3.50.3, Dart 3.14.3, Supabase, OneSignal, 6 Platforms, and Release v0.1.0+1.</desc>
+  <g font-family="'Segoe UI', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif" font-size="14" font-weight="600">
+    <!-- Pill 1: Flutter 3.50.3 (54..216) -->
+    <rect x="54" y="8" width="162" height="40" rx="20" fill="#F1F5F3" stroke="#C8DDD5"/>
+    <circle cx="75" cy="28" r="5" fill="#3A655B"/>
+    <text x="90" y="33" fill="#183D34">Flutter 3.50.3</text>
+
+    <!-- Pill 2: Dart 3.14.3 (234..380) -->
+    <rect x="234" y="8" width="146" height="40" rx="20" fill="#F1F5F3" stroke="#C8DDD5"/>
+    <circle cx="255" cy="28" r="5" fill="#3F6D85"/>
+    <text x="270" y="33" fill="#183D34">Dart 3.14.3</text>
+
+    <!-- Pill 3: Supabase (398..536) -->
+    <rect x="398" y="8" width="138" height="40" rx="20" fill="#E8F3F0" stroke="#A9CEC1"/>
+    <circle cx="419" cy="28" r="5" fill="#4C786D"/>
+    <text x="434" y="33" fill="#183D34">Supabase</text>
+
+    <!-- Pill 4: OneSignal (554..696) -->
+    <rect x="554" y="8" width="142" height="40" rx="20" fill="#FCE8E9" stroke="#F5B3B5"/>
+    <circle cx="575" cy="28" r="5" fill="#A94B4B"/>
+    <text x="590" y="33" fill="#67383B">OneSignal</text>
+
+    <!-- Pill 5: 6 Platforms (714..864) -->
+    <rect x="714" y="8" width="150" height="40" rx="20" fill="#FEF7E8" stroke="#E5A92A" stroke-opacity="0.5"/>
+    <circle cx="735" cy="28" r="5" fill="#E5A92A"/>
+    <text x="750" y="33" fill="#8A6513">6 Platforms</text>
+
+    <!-- Pill 6: Release v0.1.0+1 (882..1066) -->
+    <rect x="882" y="8" width="184" height="40" rx="20" fill="#FCF9F8" stroke="#D5DFDB"/>
+    <circle cx="903" cy="28" r="5" fill="#67383B"/>
+    <text x="918" y="33" fill="#202020">Release v0.1.0+1</text>
+  </g>
+</svg>

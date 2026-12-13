@@ -6,7 +6,7 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 
-import '../../shared/time_service.dart';
+import '../../core/services/time_service.dart';
 import 'payment_config.dart';
 import 'payments_models.dart';
 import 'upi_launcher.dart';

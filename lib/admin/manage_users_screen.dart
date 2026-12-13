@@ -1,17 +1,17 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-import '../core/motion.dart';
-import '../shared/app_avatar.dart';
-import '../core/app_theme.dart';
-import '../shared/admin_actions_bus.dart';
-import '../shared/refresh_coordinator.dart';
-import '../shared/load_state.dart';
-import '../shared/app_state_widgets.dart';
-import '../shared/app_failure.dart';
-import '../shared/app_error_handler.dart';
+import '../core/theme/motion.dart';
+import '../shared/widgets/app_avatar.dart';
+import '../core/theme/app_theme.dart';
+import '../core/state/admin_actions_bus.dart';
+import '../core/state/refresh_coordinator.dart';
+import '../core/state/load_state.dart';
+import '../shared/widgets/app_state_widgets.dart';
+import '../core/network/app_failure.dart';
+import '../core/network/app_error_handler.dart';
 
 class ManageUsersScreen extends StatefulWidget {
   const ManageUsersScreen({super.key});
@@ -277,7 +277,7 @@ class _ManageUsersScreenState extends State<ManageUsersScreen> {
                   semanticChildCount: _users.length,
                   slivers: [
                     SliverPadding(
-                      padding: const EdgeInsets.all(16),
+                      padding: const EdgeInsets.all(20),
                       sliver: MotionSliverList<Map<String, dynamic>>(
                         items: _users,
                         itemKey: (user) => user['id'].toString(),
@@ -296,11 +296,7 @@ class _ManageUsersScreenState extends State<ManageUsersScreen> {
                             decoration: BoxDecoration(
                               color: ThemeColors.cardColor,
                               borderRadius: BorderRadius.circular(12),
-                              border: Border.all(
-                                color: ThemeColors.isDark
-                                    ? const Color(0xFF26322D)
-                                    : ThemeColors.surfaceContainer,
-                              ),
+                              border: Border.all(color: ThemeColors.borderCard),
                               boxShadow: [
                                 BoxShadow(
                                   color: Colors.black.withValues(alpha: 0.02),

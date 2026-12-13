@@ -1,14 +1,14 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
-import '../../../core/motion.dart';
+import '../../../core/theme/motion.dart';
 
 import 'package:flutter/services.dart';
 
-import '../../../shared/app_state_widgets.dart';
+import '../../../shared/widgets/app_state_widgets.dart';
 
-import '../../../core/app_theme.dart';
+import '../../../core/theme/app_theme.dart';
 
 /// Colours resolved once per theme change instead of on every getter call
 /// (each `ThemeColors.x` getter re-evaluates `isDark` through the platform

@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:hostel_admin/shared/animated_startup_splash.dart';
+import 'package:hostel_admin/app/animated_startup_splash.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();

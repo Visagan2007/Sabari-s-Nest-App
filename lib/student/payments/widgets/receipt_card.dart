@@ -1,6 +1,6 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
-import '../../../shared/bouncing_button.dart';
+import '../../../shared/widgets/bouncing_button.dart';
 import '../payments_models.dart';
 import 'payments_theme.dart';
 
@@ -108,7 +108,8 @@ class ReceiptCard extends StatelessWidget {
               const SizedBox(height: 5),
               Semantics(
                 button: true,
-                label: 'Open receipt for ${invoice.monthYear}',
+                label:
+                    'Open ${paid ? 'receipt' : 'invoice'} for ${invoice.monthYear}',
                 child: BouncingButton(
                   onTap: onOpen,
                   child: Container(
@@ -127,7 +128,7 @@ class ReceiptCard extends StatelessWidget {
                         Icon(Icons.receipt_rounded, size: 12, color: p.brand),
                         const SizedBox(width: 4),
                         Text(
-                          'Receipt',
+                          paid ? 'Receipt' : 'Invoice',
                           style: TextStyle(
                             color: p.brand,
                             fontSize: 10.5,

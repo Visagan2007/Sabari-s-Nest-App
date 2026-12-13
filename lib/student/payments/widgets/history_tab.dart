@@ -1,10 +1,10 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
-import '../../../core/motion.dart';
+import '../../../core/theme/motion.dart';
 
 import 'package:flutter/services.dart';
 
-import '../../../shared/bouncing_button.dart';
+import '../../../shared/widgets/bouncing_button.dart';
 import '../payments_models.dart';
 import 'payments_theme.dart';
 import 'receipt_card.dart';
@@ -64,7 +64,7 @@ class _HistoryTabState extends State<HistoryTab> {
       ),
       slivers: [
         SliverPadding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
           sliver: SliverToBoxAdapter(
             child: MotionEntrance(
               child: _StatsRibbon(snapshot: widget.snapshot),
@@ -72,7 +72,7 @@ class _HistoryTabState extends State<HistoryTab> {
           ),
         ),
         SliverPadding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
           sliver: SliverToBoxAdapter(
             child: MotionEntrance(
               index: 1,
@@ -98,7 +98,7 @@ class _HistoryTabState extends State<HistoryTab> {
           ),
         ),
         SliverPadding(
-          padding: EdgeInsets.fromLTRB(16, 0, 16, bottomPadding),
+          padding: EdgeInsets.fromLTRB(20, 0, 20, bottomPadding),
           sliver: SliverMainAxisGroup(
             slivers: [
               SliverToBoxAdapter(

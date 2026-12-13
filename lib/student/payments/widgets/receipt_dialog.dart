@@ -1,9 +1,9 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
-import '../../../core/motion.dart';
+import '../../../core/theme/motion.dart';
 
 import 'package:flutter/services.dart';
 
@@ -11,7 +11,7 @@ import '../payment_config.dart';
 import '../payments_models.dart';
 import '../receipt_pdf_service.dart' deferred as receipt_pdf;
 import 'payments_theme.dart';
-import '../../../shared/app_state_widgets.dart';
+import '../../../shared/widgets/app_state_widgets.dart';
 
 /// Itemised receipt / invoice dialog with real PDF export.
 class ReceiptDialog extends StatefulWidget {
@@ -114,7 +114,7 @@ class _ReceiptDialogState extends State<ReceiptDialog> {
                 const SizedBox(width: 6),
                 MotionPress(
                   child: IconButton(
-                    tooltip: 'Close receipt',
+                    tooltip: paid ? 'Close receipt' : 'Close invoice',
                     icon: Icon(Icons.close_rounded, size: 20, color: p.ink500),
                     onPressed: () => Navigator.of(context).pop(),
                   ),
@@ -132,7 +132,7 @@ class _ReceiptDialogState extends State<ReceiptDialog> {
             ),
             const SizedBox(height: 4),
             Text(
-              'Receipt #: ${inv.receiptNumber}',
+              '${paid ? 'Receipt' : 'Invoice'} #: ${inv.receiptNumber}',
               style: TextStyle(fontSize: 11, color: p.ink500),
             ),
             const Divider(height: 20),
@@ -187,20 +187,20 @@ class _ReceiptDialogState extends State<ReceiptDialog> {
                 child: ElevatedButton.icon(
                   onPressed: _exporting ? null : _download,
                   icon: _exporting
-                      ? const SizedBox(
+                      ? SizedBox(
                           width: 16,
                           height: 16,
                           child: MotionProgress(
                             child: CircularProgressIndicator(
                               strokeWidth: 2,
-                              color: Colors.white,
+                              color: Theme.of(context).colorScheme.onPrimary,
                             ),
                           ),
                         )
-                      : const Icon(
+                      : Icon(
                           Icons.download_rounded,
                           size: 16,
-                          color: Colors.white,
+                          color: Theme.of(context).colorScheme.onPrimary,
                         ),
                   label: Text(
                     _exporting
@@ -208,13 +208,14 @@ class _ReceiptDialogState extends State<ReceiptDialog> {
                         : (paid
                               ? 'Download Receipt PDF'
                               : 'Download Invoice PDF'),
-                    style: const TextStyle(
-                      color: Colors.white,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.onPrimary,
                       fontWeight: FontWeight.bold,
                     ),
                   ),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: p.brand,
+                    foregroundColor: Theme.of(context).colorScheme.onPrimary,
                     disabledBackgroundColor: p.brand.withValues(alpha: 0.6),
                     elevation: 0,
                     shape: RoundedRectangleBorder(

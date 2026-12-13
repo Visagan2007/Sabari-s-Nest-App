@@ -1,26 +1,26 @@
 import 'dart:async';
 
-import 'package:flutter/cupertino.dart';
-import 'package:flutter/material.dart';
+import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-import '../shared/lazy_indexed_stack.dart';
-import '../shared/adaptive_navigation_scaffold.dart';
-import '../shared/liquid_glass_navigation_bar.dart';
-import '../core/motion.dart';
-import '../core/app_theme.dart';
-import '../shared/admin_actions_bus.dart';
-import '../shared/bouncing_button.dart';
-import '../shared/time_service.dart';
-import '../shared/refresh_coordinator.dart';
-import '../shared/app_error_handler.dart';
-import '../shared/load_state.dart';
-import '../shared/app_state_widgets.dart';
-import '../shared/app_failure.dart';
+import '../shared/navigation/lazy_indexed_stack.dart';
+import '../shared/navigation/adaptive_navigation_scaffold.dart';
+import '../shared/glass/liquid_glass_navigation_bar.dart';
+import '../core/theme/motion.dart';
+import '../core/theme/app_theme.dart';
+import '../core/state/admin_actions_bus.dart';
+import '../shared/widgets/bouncing_button.dart';
+import '../core/services/time_service.dart';
+import '../core/state/refresh_coordinator.dart';
+import '../core/network/app_error_handler.dart';
+import '../core/state/load_state.dart';
+import '../shared/widgets/app_state_widgets.dart';
+import '../core/network/app_failure.dart';
 import '../student/payments/payments_models.dart';
-import '../features/mess_management_screen.dart';
-import '../features/student_outpass_screen.dart';
+import '../features/mess/mess_management_screen.dart';
+import '../features/outpass/student_outpass_screen.dart';
 import '../student/student_profile_screen.dart';
 import 'admin_tickets_screen.dart';
 import 'manage_users_screen.dart';
@@ -420,11 +420,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
     return ValueListenableBuilder<bool>(
       valueListenable: isBlackAndWhiteTheme,
       builder: (context, isBw, child) {
-        // UI Colors matching the Student Dashboard ThemeColors exactly for Dark Mode,
-        // and using standard AppColors for Light Mode.
-        final Color cardColor = ThemeColors.isDark
-            ? const Color(0xFF1B2520)
-            : ThemeColors.cardColor;
+        final Color cardColor = ThemeColors.cardColor;
         final Color brandColor = ThemeColors.brand700;
         final Color ink900 = ThemeColors.ink900;
         final Color ink500 = ThemeColors.ink500;
@@ -935,19 +931,31 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Container(width: 60, height: 14, color: Colors.black12),
+              Container(
+                width: 60,
+                height: 14,
+                color: ThemeColors.ink300.withValues(alpha: 0.18),
+              ),
               Container(
                 width: 24,
                 height: 24,
-                decoration: const BoxDecoration(
+                decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  color: Colors.black12,
+                  color: ThemeColors.ink300.withValues(alpha: 0.18),
                 ),
               ),
             ],
           ),
-          Container(width: 80, height: 32, color: Colors.black12),
-          Container(width: 100, height: 12, color: Colors.black12),
+          Container(
+            width: 80,
+            height: 32,
+            color: ThemeColors.ink300.withValues(alpha: 0.18),
+          ),
+          Container(
+            width: 100,
+            height: 12,
+            color: ThemeColors.ink300.withValues(alpha: 0.18),
+          ),
         ],
       ),
     );
@@ -1118,20 +1126,13 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
                 decoration: BoxDecoration(
-                  color: const Color(0xFFF59E0B),
+                  color: ThemeColors.warningBg,
                   borderRadius: BorderRadius.circular(12),
-                  boxShadow: [
-                    BoxShadow(
-                      color: const Color(0xFFF59E0B).withValues(alpha: 0.35),
-                      blurRadius: 8,
-                      offset: const Offset(0, 2),
-                    ),
-                  ],
                 ),
                 child: Text(
                   '$badgeCount',
-                  style: const TextStyle(
-                    color: Colors.white,
+                  style: TextStyle(
+                    color: ThemeColors.ink900,
                     fontSize: 12,
                     fontWeight: FontWeight.bold,
                   ),

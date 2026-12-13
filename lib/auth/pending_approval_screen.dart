@@ -1,14 +1,14 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-import '../core/motion.dart';
-import '../core/app_theme.dart';
-import '../shared/account_role.dart';
-import '../shared/app_error_handler.dart';
-import '../shared/app_state_widgets.dart';
-import '../shared/bouncing_button.dart';
+import '../core/theme/motion.dart';
+import '../core/theme/app_theme.dart';
+import '../core/services/account_role.dart';
+import '../core/network/app_error_handler.dart';
+import '../shared/widgets/app_state_widgets.dart';
+import '../shared/widgets/bouncing_button.dart';
 import 'auth_fluid_background.dart';
 
 class PendingApprovalScreen extends StatefulWidget {

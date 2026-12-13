@@ -3,9 +3,10 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-import '../../shared/admin_actions_bus.dart';
-import '../../shared/app_failure.dart';
-import '../../shared/load_state.dart';
+import '../../core/state/admin_actions_bus.dart';
+import '../../core/network/app_connectivity.dart';
+import '../../core/network/app_failure.dart';
+import '../../core/state/load_state.dart';
 import 'payments_models.dart';
 import 'payments_repository.dart';
 
@@ -52,12 +53,19 @@ class PaymentsController extends ChangeNotifier {
   bool _dirty = false;
   bool _automaticReady = false;
   bool _forceNextFetch = false;
+  NetworkAvailability? _networkAvailability;
 
-  bool get _canSchedule => _active && _foreground;
+  bool get _canSchedule =>
+      _active &&
+      _foreground &&
+      _networkAvailability != NetworkAvailability.offline;
 
   /// Last successfully loaded data (kept on screen if a later refresh fails).
   PaymentsSnapshot? get data =>
       _client.auth.currentUser?.id == _userId ? _data : null;
+
+  bool get hasVerifiedBalance =>
+      data != null && loadState.hasLoaded && !loadState.isStale;
 
   void setActive(bool active) {
     _active = active;
@@ -70,6 +78,18 @@ class PaymentsController extends ChangeNotifier {
     // A resumed tab may have missed realtime events (including UPI handoff).
     if (foreground) requestRefresh();
     _schedulePendingRefresh();
+  }
+
+  void setNetworkAvailability(NetworkAvailability? availability) {
+    final previous = _networkAvailability;
+    if (previous == availability) return;
+    _networkAvailability = availability;
+    if (previous == NetworkAvailability.offline &&
+        availability == NetworkAvailability.available) {
+      requestRefresh();
+    } else {
+      _schedulePendingRefresh();
+    }
   }
 
   void _schedulePendingRefresh() {
@@ -93,7 +113,28 @@ class PaymentsController extends ChangeNotifier {
     }
     _userId = user.id;
     refresh(force: false);
+    unawaited(_restorePayments(user.id));
     _subscribe(user.id);
+  }
+
+  Future<void> _restorePayments(String uid) async {
+    final saved = await _repository.readCached(uid);
+    if (_disposed ||
+        saved == null ||
+        _client.auth.currentUser?.id != uid ||
+        loadState.hasLoaded) {
+      return;
+    }
+    final error = loadState.error;
+    if (error != null) {
+      final kind = AppFailure.from(error).kind;
+      if (kind == FailureKind.sessionExpired ||
+          kind == FailureKind.permission) {
+        return;
+      }
+    }
+    _data = saved;
+    loadState.seedCached();
   }
 
   void _subscribe(String uid) {

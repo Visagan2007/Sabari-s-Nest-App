@@ -1,12 +1,15 @@
 # Miscellaneous
 *.class
 *.log
-*.pyc
-__pycache__/
 *.swp
 *.swo
+*~
+*.bak
+*.orig
 .DS_Store
+._*
 Thumbs.db
+ehthumbs.db
 Desktop.ini
 .atom/
 .build/
@@ -16,22 +19,28 @@ Desktop.ini
 .swiftpm/
 migrate_working_dir/
 
-# IntelliJ related
+# Python tooling
+*.pyc
+__pycache__/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+
+# IntelliJ and Visual Studio related
 *.iml
 *.ipr
 *.iws
 .idea/
 .vs/
-
-# The .vscode folder contains launch configuration and tasks you configure in
-# VS Code which you may wish to be included in version control, so this line
-# is commented out by default.
-#.vscode/
+*.VC.db
+*.opendb
 
 # Flutter/Dart/Pub related
 **/doc/api/
 **/ios/Flutter/.last_build_id
 .dart_tool/
+.flutter-plugins
 .flutter-plugins-dependencies
 .pub-cache/
 .pub/
@@ -44,20 +53,25 @@ migrate_working_dir/
 /linux/build/
 /windows/build/
 /coverage/
+lcov.info
+*.lcov
 node_modules/
 
-# Symbolication related
+# Symbolication, dumps, and obfuscation related
 app.*.symbols
-
-# Obfuscation related
 app.*.map.json
+*.hprof
 
-# Exact-build release symbols stay local; retain them with release artifacts.
+# Exact-build release symbols and packages stay local; retain symbols with release artifacts.
 /artifacts/android-symbols/
 *.apk
 *.aab
+*.idsig
 *.ipa
 *.dSYM/
+*.msix
+*.appx
+*.appxbundle
 
 # Android Studio will place build artifacts here
 /android/app/debug
@@ -73,11 +87,13 @@ app.*.map.json
 !.env.example
 !.env.*.example
 !.env.template
+/config.json
 /config.local.json
 /config.*.local.json
 /config.local.*.json
 *.key
 *.pem
+*.p8
 *.p12
 *.pfx
 *.keystore
@@ -106,13 +122,19 @@ keystore.properties
 /migrate_storage.js
 /scratch/
 
-# Local report renders and visual verification output. Keep preview source scripts visible.
+# Local report renders, browser test artifacts, and visual verification output. Keep preview source scripts visible.
 /tmp/pdfs/
 /tmp/verification/**/*.gif
 /tmp/verification/**/*.jpg
 /tmp/verification/**/*.png
+/tmp/verification/**/*.webp
+/tmp/verification/**/*.pdf
 /tmp/verification/*-smoke.json
 /tmp/verification/update-outdated-*.json
+playwright-report/
+test-results/
+.playwright-mcp/
 
-# Graphify generated knowledge graph and caches
+# Graphify knowledge graph and agent scratch workspaces
 graphify-out/
+.superpowers/
