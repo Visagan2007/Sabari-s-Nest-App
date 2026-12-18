@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 bool isStaffRole(Object? role) => const {
@@ -15,7 +17,7 @@ class AccountProfile {
     this.roomNo,
     this.bedNo,
     this.avatarUrl,
-    this.isApproved = true,
+    this.isApproved = false,
   });
 
   final String userId;
@@ -41,8 +43,9 @@ class AccountProfile {
   factory AccountProfile.fromJson(
     Map<String, dynamic> profile, {
     required String userId,
+    bool defaultApproved = false,
   }) {
-    if (profile['id'] != userId) {
+    if (userId.trim().isEmpty || profile['id'] != userId) {
       throw StateError('Your account profile is not available.');
     }
     final validatedRole = _validatedRole(profile['role']);
@@ -51,7 +54,7 @@ class AccountProfile {
         isStaff ||
         (profile.containsKey('is_approved')
             ? profile['is_approved'] == true
-            : true);
+            : defaultApproved);
 
     return AccountProfile._(
       userId: userId,
@@ -71,7 +74,12 @@ Future<AccountProfile> loadAccountProfile(
   String userId, {
   Duration timeout = const Duration(seconds: 10),
 }) async {
+  if (userId.trim().isEmpty) {
+    throw StateError('Your account profile is not available.');
+  }
+  final stopwatch = Stopwatch()..start();
   Map<String, dynamic> profile;
+  var isLegacySchemaFallback = false;
   try {
     profile = await client
         .from('profiles')
@@ -82,19 +90,31 @@ Future<AccountProfile> loadAccountProfile(
         .timeout(timeout);
   } on PostgrestException catch (e) {
     if (e.code == '42703') {
+      final remaining = timeout - stopwatch.elapsed;
+      if (remaining <= Duration.zero) {
+        throw TimeoutException(
+          'Account profile fallback deadline exceeded',
+          timeout,
+        );
+      }
+      isLegacySchemaFallback = true;
       // Graceful fallback if is_approved column has not been added yet
       profile = await client
           .from('profiles')
           .select('id, role, name, room_no, bed_no, avatar_url')
           .eq('id', userId)
           .single()
-          .retry(enabled: false, requestTimeout: timeout)
-          .timeout(timeout);
+          .retry(enabled: false, requestTimeout: remaining)
+          .timeout(remaining);
     } else {
       rethrow;
     }
   }
-  return AccountProfile.fromJson(profile, userId: userId);
+  return AccountProfile.fromJson(
+    profile,
+    userId: userId,
+    defaultApproved: isLegacySchemaFallback,
+  );
 }
 
 String _validatedRole(Object? value) {

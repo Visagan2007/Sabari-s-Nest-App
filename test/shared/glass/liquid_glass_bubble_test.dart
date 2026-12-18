@@ -1,8 +1,10 @@
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hostel_admin/shared/glass/liquid_glass_bubble.dart';
+import 'package:material_ui/material_ui.dart';
 
 const _frameSize = Size(320, 180);
 const _bubbleBounds = Rect.fromLTWH(112, 56, 96, 60);
@@ -269,4 +271,242 @@ void main() {
       }
     });
   });
+
+  testWidgets(
+    'LiquidGlassBubbleBackdrop handles unbounded constraints and keeps child state',
+    (tester) async {
+      expect(
+        () => LiquidGlassBubbleBackdrop(
+          pixelRatio: 0,
+          lift: 0,
+          motion: 0,
+          child: const SizedBox(),
+        ),
+        throwsAssertionError,
+      );
+
+      var refraction = 0.0;
+      var highContrast = false;
+      late StateSetter updateHost;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StatefulBuilder(
+            builder: (context, setState) {
+              updateHost = setState;
+              return MediaQuery(
+                data: MediaQuery.of(context)
+                    .copyWith(highContrast: highContrast),
+                child: Scaffold(
+                  body: UnconstrainedBox(
+                    child: LiquidGlassBubbleBackdrop(
+                      pixelRatio: 2.0,
+                      lift: 0.5,
+                      motion: 0.2,
+                      refraction: refraction,
+                      child: const _CounterChild(),
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      );
+      expect(tester.takeException(), isNull);
+
+      final initialState = tester.state<_CounterChildState>(
+        find.byType(_CounterChild),
+      );
+      await tester.tap(find.byType(TextButton));
+      await tester.pump();
+      expect(find.text('Count: 1'), findsOneWidget);
+
+      // Toggle refraction from 0 -> 1 -> 0 and highContrast false -> true -> false.
+      for (final next in [
+        (1.0, false),
+        (0.0, false),
+        (1.0, true),
+        (1.0, false),
+      ]) {
+        updateHost(() {
+          refraction = next.$1;
+          highContrast = next.$2;
+        });
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        expect(
+          tester.state<_CounterChildState>(find.byType(_CounterChild)),
+          same(initialState),
+        );
+        expect(find.text('Count: 1'), findsOneWidget);
+      }
+    },
+  );
+
+  testWidgets(
+    'LiquidGlassBubbleBackdrop applies clipped frosted fallback on Skia',
+    (tester) async {
+      var refraction = 0.0;
+      var highContrast = false;
+      late StateSetter updateHost;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StatefulBuilder(
+            builder: (context, setState) {
+              updateHost = setState;
+              return MediaQuery(
+                data: MediaQuery.of(context)
+                    .copyWith(highContrast: highContrast),
+                child: Center(
+                  child: SizedBox(
+                    width: 96,
+                    height: 48,
+                    child: LiquidGlassBubbleBackdrop(
+                      pixelRatio: 2.0,
+                      lift: 0.5,
+                      motion: 0,
+                      refraction: refraction,
+                      child: const ColoredBox(color: Colors.transparent),
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      );
+
+      final clipFinder = find.descendant(
+        of: find.byType(LiquidGlassBubbleBackdrop),
+        matching: find.byType(ClipRRect),
+      );
+      final renderBubble = tester.allRenderObjects
+          .whereType<RenderLiquidGlassBubbleBackdrop>()
+          .single;
+
+      expect(tester.widget<ClipRRect>(clipFinder).clipBehavior, Clip.none);
+      expect(renderBubble.alwaysNeedsCompositing, isFalse);
+
+      updateHost(() => refraction = 1.0);
+      await tester.pump();
+      expect(tester.widget<ClipRRect>(clipFinder).clipBehavior, Clip.antiAlias);
+      expect(renderBubble.alwaysNeedsCompositing, isTrue);
+      expect(tester.layers.whereType<BackdropFilterLayer>(), isNotEmpty);
+
+      updateHost(() => highContrast = true);
+      await tester.pump();
+      expect(tester.widget<ClipRRect>(clipFinder).clipBehavior, Clip.none);
+      expect(renderBubble.alwaysNeedsCompositing, isFalse);
+      expect(tester.layers.whereType<BackdropFilterLayer>(), isEmpty);
+      expect(tester.takeException(), isNull);
+    },
+    skip: ui.ImageFilter.isShaderFilterSupported,
+  );
+
+  testWidgets(
+    'RenderLiquidGlassBubbleBackdrop diffs updates and tracks transform bounds',
+    (tester) async {
+      final render = _SpyRenderLiquidGlassBubbleBackdrop(null, 2.0, 0.5, 0, 1);
+      addTearDown(render.dispose);
+
+      expect(() => render.update(null, 0, 0.5, 0, 1), throwsAssertionError);
+
+      render.markNeedsPaintCalls = 0;
+      render.update(null, 2.0, 0.5, 0, 1, true);
+      expect(render.markNeedsPaintCalls, 0);
+
+      render.update(null, 2.0, 0.75, 0, 1, true);
+      expect(render.markNeedsPaintCalls, 1);
+
+      render.layout(const BoxConstraints.tightFor(width: 80, height: 40));
+      final transform = Matrix4.translationValues(15, 25, 0)
+        ..scaleByDouble(0.5, 0.5, 1, 1);
+      expect(
+        render.computePhysicalBounds(transform),
+        const Rect.fromLTWH(30, 50, 80, 40),
+      );
+
+      var left = 20.0;
+      late StateSetter updatePosition;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StatefulBuilder(
+            builder: (context, setState) {
+              updatePosition = setState;
+              return Stack(
+                children: [
+                  Positioned(
+                    left: left,
+                    top: 30,
+                    width: 80,
+                    height: 40,
+                    child: const LiquidGlassBubbleBackdrop(
+                      pixelRatio: 2.0,
+                      lift: 1.0,
+                      motion: 0,
+                      refraction: 1.0,
+                      child: SizedBox.expand(),
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
+      );
+      final widgetRender = tester.allRenderObjects
+          .whereType<RenderLiquidGlassBubbleBackdrop>()
+          .single;
+      expect(
+        widgetRender.computePhysicalBounds(),
+        const Rect.fromLTWH(40, 60, 160, 80),
+      );
+
+      updatePosition(() => left = 110);
+      await tester.pump();
+      expect(
+        widgetRender.computePhysicalBounds(),
+        const Rect.fromLTWH(220, 60, 160, 80),
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+}
+
+class _CounterChild extends StatefulWidget {
+  const _CounterChild();
+
+  @override
+  State<_CounterChild> createState() => _CounterChildState();
+}
+
+class _CounterChildState extends State<_CounterChild> {
+  int count = 0;
+
+  @override
+  Widget build(BuildContext context) => TextButton(
+    onPressed: () => setState(() => count++),
+    child: Text('Count: $count'),
+  );
+}
+
+class _SpyRenderLiquidGlassBubbleBackdrop
+    extends RenderLiquidGlassBubbleBackdrop {
+  _SpyRenderLiquidGlassBubbleBackdrop(
+    super.shader,
+    super.pixelRatio,
+    super.lift,
+    super.motion, [
+    super.refraction,
+  ]);
+
+  int markNeedsPaintCalls = 0;
+
+  @override
+  void markNeedsPaint() {
+    markNeedsPaintCalls++;
+    super.markNeedsPaint();
+  }
 }

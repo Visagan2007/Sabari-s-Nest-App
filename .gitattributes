@@ -1,1 +1,1 @@
-graphify-out/graph.json merge=graphify
+# graphify-out/ is gitignored and local-only (see .gitignore); no tracked graph merge rule is needed.

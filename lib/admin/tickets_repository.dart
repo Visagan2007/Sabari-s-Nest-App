@@ -23,7 +23,9 @@ class TicketsRepository {
     final rows = <Map<String, dynamic>>[];
     final byPriority = filters.sort == 'priority';
     var bucket = byPriority ? after?.priorityBucket ?? 0 : 0;
-    final lastBucket = byPriority ? _priorities.length : 0;
+    final lastBucket = byPriority
+        ? (filters.status == 'Urgent' ? 1 : _priorities.length)
+        : 0;
 
     while (bucket <= lastBucket && rows.length <= pageSize) {
       final category = filters.category == 'All'
@@ -36,9 +38,21 @@ class TicketsRepository {
           .from('tickets')
           .select('$_columns,$category$searchJoin')
           .not('status', 'ilike', 'resolved')
-          .not('status', 'ilike', 'closed');
+          .not('status', 'ilike', 'closed')
+          .not('status', 'ilike', 'rejected');
       if (filters.category != 'All') {
-        query = query.ilike('categories.name', '%${filters.category}%');
+        if (filters.category.contains('*')) {
+          query = query.filter(
+            'categories.name',
+            'imatch',
+            RegExp.escape(filters.category),
+          );
+        } else {
+          query = query.ilike(
+            'categories.name',
+            '%${_escapeLike(filters.category)}%',
+          );
+        }
       }
 
       final clauses = <String>[];
@@ -84,7 +98,9 @@ class TicketsRepository {
           );
         }
       }
-      if (after != null && (!byPriority || bucket == after.priorityBucket)) {
+      if (after != null &&
+          (!byPriority ||
+              (bucket == after.priorityBucket && !after.atBucketStart))) {
         final comparison = filters.sort == 'oldest' ? 'gt' : 'lt';
         final date = _literal(after.createdAt);
         final id = _literal(after.id);
@@ -106,12 +122,24 @@ class TicketsRepository {
 
     final hasMore = rows.length > pageSize;
     final items = rows.take(pageSize).toList(growable: false);
-    return TicketPage(
-      items: items,
-      next: hasMore && items.isNotEmpty
-          ? TicketCursor.fromTicket(items.last, byPriority: byPriority)
-          : null,
-    );
+    TicketCursor? next;
+    if (hasMore && items.isNotEmpty) {
+      if (!byPriority) {
+        next = TicketCursor.fromTicket(items.last);
+      } else {
+        final lastItemBucket = TicketCursor.bucketFor(items.last['priority']);
+        final probe = rows[pageSize];
+        final probeBucket = TicketCursor.bucketFor(probe['priority']);
+        next = probeBucket > lastItemBucket
+            ? TicketCursor.fromTicket(
+                probe,
+                byPriority: true,
+                atBucketStart: true,
+              )
+            : TicketCursor.fromTicket(items.last, byPriority: true);
+      }
+    }
+    return TicketPage(items: items, next: next);
   }
 
   Future<TicketStats> fetchStats() async {
@@ -126,16 +154,43 @@ class TicketsRepository {
           .count(CountOption.exact)
           .not('status', 'ilike', 'resolved')
           .not('status', 'ilike', 'closed')
+          .not('status', 'ilike', 'rejected')
           .or('priority.ilike.urgent,priority.ilike.high'),
     ]).timeout(const Duration(seconds: 15));
     return TicketStats(counts[0], counts[1], counts[2]);
   }
 
-  /// Values in a PostgREST logical expression must be quoted separately from
-  /// its grammar. LIKE metacharacters are escaped so a search remains literal.
-  static String literalContains(String value) => _literal(
-    '%${value.replaceAll(r'\', r'\\').replaceAll('%', r'\%').replaceAll('_', r'\_').replaceAll('*', r'\*')}%',
-  );
+  Future<List<String>> fetchCategories() async {
+    final res = await _client
+        .from('categories')
+        .select('name')
+        .order('name', ascending: true)
+        .limit(100)
+        .timeout(const Duration(seconds: 15));
+    final seen = <String>{};
+    final names = <String>[];
+    for (final row in res) {
+      final name = row['name']?.toString().trim() ?? '';
+      if (name.isEmpty) continue;
+      if (seen.add(name.toLowerCase())) {
+        names.add(name);
+      }
+    }
+    return names;
+  }
+
+  /// Quotes [value] for a PostgREST logical expression and escapes `\`, `%`,
+  /// `_`, and `*` for `ILIKE` containment matching. Callers needing literal
+  /// `*` matching should use `imatch` with [RegExp.escape] because PostgREST
+  /// translates `*` wildcards in `ILIKE` filters.
+  static String literalContains(String value) =>
+      _literal('%${_escapeLike(value)}%');
+
+  static String _escapeLike(String value) => value
+      .replaceAll(r'\', r'\\')
+      .replaceAll('%', r'\%')
+      .replaceAll('_', r'\_')
+      .replaceAll('*', r'\*');
 
   static String _literal(String value) =>
       '"${value.replaceAll(r'\', r'\\').replaceAll('"', r'\"')}"';
@@ -156,31 +211,41 @@ class TicketFilters {
 }
 
 class TicketCursor {
-  const TicketCursor(this.createdAt, this.id, {this.priorityBucket = 0});
+  const TicketCursor(
+    this.createdAt,
+    this.id, {
+    this.priorityBucket = 0,
+    this.atBucketStart = false,
+  });
+
+  static int bucketFor(Object? rawPriority) {
+    final priority = (rawPriority ?? '').toString().trim().toLowerCase();
+    final index = TicketsRepository._priorities.indexOf(priority);
+    return index < 0 ? TicketsRepository._priorities.length : index;
+  }
 
   factory TicketCursor.fromTicket(
     Map<String, dynamic> ticket, {
     bool byPriority = false,
+    bool atBucketStart = false,
   }) {
-    final createdAt = ticket['created_at']?.toString() ?? '';
-    final id = ticket['id']?.toString() ?? '';
+    final createdAt = (ticket['created_at']?.toString() ?? '').trim();
+    final id = (ticket['id']?.toString() ?? '').trim();
     if (DateTime.tryParse(createdAt) == null || id.isEmpty) {
       throw const FormatException('A ticket is missing its paging identity.');
     }
-    final priority = (ticket['priority'] ?? '').toString().toLowerCase();
-    final index = TicketsRepository._priorities.indexOf(priority);
     return TicketCursor(
       createdAt,
       id,
-      priorityBucket: byPriority
-          ? (index < 0 ? TicketsRepository._priorities.length : index)
-          : 0,
+      priorityBucket: byPriority ? bucketFor(ticket['priority']) : 0,
+      atBucketStart: byPriority && atBucketStart,
     );
   }
 
   final String createdAt;
   final String id;
   final int priorityBucket;
+  final bool atBucketStart;
 }
 
 class TicketPage {

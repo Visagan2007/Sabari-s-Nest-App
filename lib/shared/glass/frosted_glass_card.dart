@@ -38,19 +38,28 @@ class FrostedGlassCard extends StatelessWidget {
     this.height,
     this.clipBehavior = Clip.antiAlias,
     this.useBlur = true,
-  });
+  }) : assert(borderRadius >= 0),
+       assert(blur >= 0);
 
   @override
   Widget build(BuildContext context) {
     return ValueListenableBuilder<bool>(
       valueListenable: isBlackAndWhiteTheme,
-      builder: (context, isDark, _) {
-        final effectiveColor =
+      builder: (context, notifierDark, _) {
+        final theme = Theme.of(context);
+        final paletteExtension = theme.extension<AppPalette>();
+        final isDark =
+            paletteExtension?.isDark ??
+            (theme.brightness == Brightness.dark || notifierDark);
+        final palette =
+            paletteExtension ?? (isDark ? AppPalette.dark : AppPalette.light);
+
+        final Color? effectiveColor =
             color ??
             (gradient != null
                 ? null
                 : (isDark
-                      ? const Color(0xFF19221E)
+                      ? palette.cardColor
                       : Colors.white.withValues(alpha: 0.65)));
 
         final effectiveBorder =
@@ -68,16 +77,19 @@ class FrostedGlassCard extends StatelessWidget {
               BoxShadow(
                 color: isDark
                     ? Colors.black.withValues(alpha: 0.35)
-                    : AppColors.brand700.withValues(alpha: 0.08),
+                    : palette.brand700.withValues(alpha: 0.08),
                 blurRadius: 16,
                 spreadRadius: 0,
                 offset: const Offset(0, 4),
               ),
             ];
 
-        // H1 Fix: Skip BackdropFilter when useBlur is false OR in dark mode
-        // (dark mode uses opaque 0xFF19221E background making blur invisible).
-        final bool shouldBlur = useBlur && !isDark;
+        // Skip BackdropFilter when blur is disabled, zero, unclipped, or opaque.
+        final bool shouldBlur =
+            useBlur &&
+            blur > 0 &&
+            clipBehavior != Clip.none &&
+            (effectiveColor == null || effectiveColor.a < 1.0);
 
         final innerContainer = AnimatedContainer(
           duration: AppMotion.durationOf(context, AppMotion.emphasized),

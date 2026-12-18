@@ -64,6 +64,7 @@ class SecurityDepositCard extends StatelessWidget {
               Text(
                 // Unknown amounts render as "—" instead of a made-up ₹10,000.
                 amount == null ? '—' : Money.format(amount),
+                semanticsLabel: amount == null ? 'Not recorded' : null,
                 style: TextStyle(
                   fontSize: 16,
                   fontWeight: FontWeight.bold,

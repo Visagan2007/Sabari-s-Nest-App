@@ -28,7 +28,8 @@ class ReceiptCard extends StatelessWidget {
       statusLabel = 'PAID';
     } else if (invoice.isOverdueOn(now)) {
       statusLabel = 'OVERDUE';
-    } else if (invoice.status == InvoiceStatus.partial) {
+    } else if (invoice.status == InvoiceStatus.partial ||
+        invoice.settledPaise > 0) {
       statusLabel = 'PARTIAL';
     } else {
       statusLabel = 'DUE';
@@ -72,19 +73,17 @@ class ReceiptCard extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 3),
-                Row(
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    Flexible(
-                      child: Text(
-                        created == null
-                            ? 'Recently'
-                            : PaymentDates.full.format(created),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(color: p.ink500, fontSize: 11.5),
-                      ),
+                    Text(
+                      created == null
+                          ? 'Recently'
+                          : PaymentDates.full.format(created),
+                      style: TextStyle(color: p.ink500, fontSize: 11.5),
                     ),
-                    const SizedBox(width: 6),
                     // The old "PAID • UPI" label was hard-coded; the payment
                     // method is not recorded on the ledger.
                     StatusPill(label: statusLabel, color: tone),
@@ -106,37 +105,40 @@ class ReceiptCard extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 5),
-              Semantics(
-                button: true,
-                label:
+              BouncingButton(
+                semanticLabel:
                     'Open ${paid ? 'receipt' : 'invoice'} for ${invoice.monthYear}',
-                child: BouncingButton(
-                  onTap: onOpen,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 9,
-                      vertical: 4,
-                    ),
-                    decoration: BoxDecoration(
-                      color: p.isDark ? const Color(0xFF223328) : p.mint100,
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(color: p.brand.withValues(alpha: 0.3)),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.receipt_rounded, size: 12, color: p.brand),
-                        const SizedBox(width: 4),
-                        Text(
-                          paid ? 'Receipt' : 'Invoice',
-                          style: TextStyle(
-                            color: p.brand,
-                            fontSize: 10.5,
-                            fontWeight: FontWeight.bold,
-                          ),
+                excludeChildSemantics: true,
+                onTap: onOpen,
+                child: Container(
+                  constraints: const BoxConstraints(
+                    minWidth: 48,
+                    minHeight: 48,
+                  ),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                  decoration: BoxDecoration(
+                    color: p.isDark ? const Color(0xFF223328) : p.mint100,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: p.brand.withValues(alpha: 0.3)),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(Icons.receipt_rounded, size: 13, color: p.brand),
+                      const SizedBox(width: 5),
+                      Text(
+                        paid ? 'Receipt' : 'Invoice',
+                        style: TextStyle(
+                          color: p.brand,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.bold,
                         ),
-                      ],
-                    ),
+                      ),
+                    ],
                   ),
                 ),
               ),

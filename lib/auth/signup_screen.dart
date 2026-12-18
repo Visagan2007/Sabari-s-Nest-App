@@ -1,13 +1,15 @@
-import 'package:material_ui/material_ui.dart';
+import 'dart:math' as math;
+
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-import '../core/theme/motion.dart';
-import '../core/theme/app_theme.dart';
-import 'input_validation.dart';
 import '../core/state/load_state.dart';
+import '../core/theme/app_theme.dart';
+import '../core/theme/motion.dart';
 import '../shared/widgets/app_state_widgets.dart';
 import 'auth_fluid_background.dart';
+import 'input_validation.dart';
 
 /// Shows field-specific feedback after leaving a field or attempting submit.
 /// The input remains mounted so editing, autofill and selection are preserved.
@@ -56,7 +58,7 @@ class _SignupFieldValidationState extends State<_SignupFieldValidation> {
                   child: Text(
                     error,
                     style: TextStyle(
-                      color: Theme.of(context).colorScheme.error,
+                      color: AppPalette.of(context).statusDanger,
                       fontSize: 12,
                     ),
                   ),
@@ -104,8 +106,8 @@ class _SignupScreenState extends State<SignupScreen> {
 
   int get _completedRequiredFields => [
     _nameController.text.trim().isNotEmpty,
-    isValidMobileNumber(_phoneController.text.trim()),
-    isValidEmailAddress(_emailController.text.trim()),
+    isValidMobileNumber(_phoneController.text),
+    isValidEmailAddress(_emailController.text),
     _passwordController.text.length >= 6,
   ].where((complete) => complete).length;
 
@@ -195,7 +197,6 @@ class _SignupScreenState extends State<SignupScreen> {
       return;
     }
 
-    if (isLoading) return;
     FocusScope.of(context).unfocus();
 
     setState(() {
@@ -222,6 +223,7 @@ class _SignupScreenState extends State<SignupScreen> {
           .timeout(const Duration(seconds: 15));
 
       if (!mounted || !context.mounted) return;
+      TextInput.finishAutofillContext();
       _submitState.succeed();
 
       setState(() {
@@ -239,58 +241,60 @@ class _SignupScreenState extends State<SignupScreen> {
       if (context.mounted) {
         await showMotionDialog<void>(
           context: context,
-          builder: (dialogCtx) => AlertDialog(
-            scrollable: true,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(20),
-            ),
-            title: Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(8),
-                  decoration: const BoxDecoration(
-                    color: AppColors.brand100,
-                    shape: BoxShape.circle,
+          barrierDismissible: false,
+          builder: (dialogCtx) {
+            final dialogPalette = AppPalette.of(dialogCtx);
+            return AlertDialog(
+              scrollable: true,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(20),
+              ),
+              title: Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: dialogPalette.brand100,
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(
+                      Icons.mark_email_read_rounded,
+                      color: dialogPalette.brand700,
+                      size: 24,
+                    ),
                   ),
-                  child: const Icon(
-                    Icons.mark_email_read_rounded,
-                    color: AppColors.brand700,
-                    size: 24,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                const Expanded(child: Text('Verify your email')),
-              ],
-            ),
-            content: const Text(
-              'We just sent a confirmation link to your email. You MUST click that link to confirm your account before you can log in!',
-            ),
-            actions: [
-              MotionPress(
-                child: TextButton(
-                  onPressed: () {
-                    Navigator.pop(dialogCtx); // Close dialog
-                    if (context.mounted) {
-                      Navigator.pop(context); // Go back to login
-                    }
-                  },
-                  child: const Text(
-                    'OK, I will check my email',
-                    style: TextStyle(
-                      fontWeight: FontWeight.bold,
-                      color: AppColors.brand700,
+                  const SizedBox(width: 12),
+                  const Expanded(child: Text('Verify your email')),
+                ],
+              ),
+              content: const Text(
+                'We just sent a confirmation link to your email. You MUST click that link to confirm your account before you can log in!',
+              ),
+              actions: [
+                MotionPress(
+                  child: TextButton(
+                    onPressed: () => Navigator.pop(dialogCtx),
+                    child: Text(
+                      'OK, I will check my email',
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        color: dialogPalette.brand700,
+                      ),
                     ),
                   ),
                 ),
-              ),
-            ],
-          ),
+              ],
+            );
+          },
         );
+        if (mounted) {
+          await Navigator.maybePop(context);
+        }
       }
     } catch (e) {
       if (mounted) _submitState.fail(e);
     } finally {
-      if (mounted) {
+      if (mounted && isLoading) {
         setState(() => isLoading = false);
       }
     }
@@ -298,38 +302,44 @@ class _SignupScreenState extends State<SignupScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final palette = AppPalette.of(context);
+    final isDark = palette.isDark;
+    final secondaryText = isDark ? palette.ink500 : palette.ink700;
 
     return Scaffold(
-      backgroundColor: isDark ? const Color(0xFF141716) : AppColors.surface50,
+      backgroundColor: isDark ? palette.surface : palette.surface50,
       appBar: AppBar(
         backgroundColor: Colors.transparent,
         elevation: 0,
-        leading: MotionPress(
-          child: Container(
-            margin: const EdgeInsets.all(8),
-            decoration: BoxDecoration(
-              color: (isDark ? const Color(0xFF222927) : Colors.white)
-                  .withValues(alpha: 0.8),
-              shape: BoxShape.circle,
-              border: Border.all(
-                color: (isDark ? Colors.white24 : Colors.black12),
-              ),
-            ),
+        leading: Center(
+          child: MotionPress(
             child: IconButton(
+              tooltip: 'Back',
+              onPressed: () => Navigator.maybePop(context),
+              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+              style: IconButton.styleFrom(
+                minimumSize: const Size(48, 48),
+                tapTargetSize: MaterialTapTargetSize.padded,
+                backgroundColor: (isDark ? palette.surface50 : palette.surface0)
+                    .withValues(alpha: 0.85),
+                side: BorderSide(
+                  color: isDark
+                      ? Colors.white.withValues(alpha: 0.24)
+                      : Colors.black.withValues(alpha: 0.12),
+                ),
+              ),
               icon: Icon(
                 Icons.arrow_back_rounded,
-                color: isDark ? Colors.white : AppColors.ink900,
+                color: palette.ink900,
                 size: 20,
               ),
-              onPressed: () => Navigator.pop(context),
             ),
           ),
         ),
         title: Text(
           "Sabari's Nest",
           style: TextStyle(
-            color: isDark ? Colors.white : AppColors.brand700,
+            color: isDark ? palette.ink900 : palette.brand700,
             fontWeight: FontWeight.bold,
             fontSize: 17,
           ),
@@ -370,8 +380,33 @@ class _SignupScreenState extends State<SignupScreen> {
                                     frameBuilder: MotionImage.frameBuilder,
                                     width: 46,
                                     height: 46,
+                                    cacheWidth: math.max(
+                                      1,
+                                      (46 *
+                                              MediaQuery.devicePixelRatioOf(
+                                                context,
+                                              ))
+                                          .round(),
+                                    ),
                                     fit: BoxFit.cover,
                                     semanticLabel: "Sabari's Nest logo",
+                                    errorBuilder:
+                                        (context, error, stackTrace) =>
+                                            Semantics(
+                                              label: "Sabari's Nest logo",
+                                              image: true,
+                                              child: Container(
+                                                width: 46,
+                                                height: 46,
+                                                color: palette.brand100,
+                                                alignment: Alignment.center,
+                                                child: Icon(
+                                                  Icons.home_work_rounded,
+                                                  color: palette.brand700,
+                                                  size: 24,
+                                                ),
+                                              ),
+                                            ),
                                   ),
                                 ),
                               ),
@@ -389,9 +424,7 @@ class _SignupScreenState extends State<SignupScreen> {
                                           style: TextStyle(
                                             fontWeight: FontWeight.w800,
                                             fontSize: 16,
-                                            color: isDark
-                                                ? Colors.white
-                                                : AppColors.ink900,
+                                            color: palette.ink900,
                                           ),
                                         ),
                                       ),
@@ -402,16 +435,16 @@ class _SignupScreenState extends State<SignupScreen> {
                                           vertical: 2,
                                         ),
                                         decoration: BoxDecoration(
-                                          color: AppColors.pink100,
+                                          color: palette.pink100,
                                           borderRadius: BorderRadius.circular(
                                             12,
                                           ),
                                         ),
-                                        child: const Text(
+                                        child: Text(
                                           'New Joy',
                                           style: TextStyle(
                                             fontSize: 10,
-                                            color: AppColors.statusDanger,
+                                            color: palette.statusDanger,
                                             fontWeight: FontWeight.bold,
                                           ),
                                         ),
@@ -423,9 +456,7 @@ class _SignupScreenState extends State<SignupScreen> {
                                     'Create your resident profile & room pass',
                                     style: TextStyle(
                                       fontSize: 12,
-                                      color: isDark
-                                          ? Colors.white60
-                                          : AppColors.ink500,
+                                      color: secondaryText,
                                     ),
                                   ),
                                 ],
@@ -454,9 +485,7 @@ class _SignupScreenState extends State<SignupScreen> {
                                   'Resident details · $completed of 4 ready',
                                   style: TextStyle(
                                     fontWeight: FontWeight.w600,
-                                    color: isDark
-                                        ? Colors.white
-                                        : AppColors.ink900,
+                                    color: palette.ink900,
                                   ),
                                 ),
                                 const SizedBox(height: 8),
@@ -471,7 +500,10 @@ class _SignupScreenState extends State<SignupScreen> {
                                         value: value,
                                         minHeight: 5,
                                         borderRadius: BorderRadius.circular(8),
-                                        color: AppColors.brand700,
+                                        color: palette.brand700,
+                                        backgroundColor: isDark
+                                            ? palette.surfaceContainer
+                                            : palette.brand100,
                                       ),
                                 ),
                                 const SizedBox(height: 8),
@@ -479,9 +511,7 @@ class _SignupScreenState extends State<SignupScreen> {
                                   'Add your details, then review the emergency contact and resident guidelines.',
                                   style: TextStyle(
                                     fontSize: 12,
-                                    color: isDark
-                                        ? Colors.white70
-                                        : AppColors.ink500,
+                                    color: secondaryText,
                                   ),
                                 ),
                               ],
@@ -497,338 +527,352 @@ class _SignupScreenState extends State<SignupScreen> {
                       index: 1,
                       child: FluidGlassCard(
                         padding: const EdgeInsets.all(22),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'I am joining as a',
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.bold,
-                                color: isDark
-                                    ? const Color(0xFFCAD4D0)
-                                    : AppColors.ink700,
+                        child: AutofillGroup(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'I am joining as a',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.bold,
+                                  color: palette.ink700,
+                                ),
                               ),
-                            ),
-                            const SizedBox(height: 10),
+                              const SizedBox(height: 10),
 
-                            // Role Switcher
-                            FluidRoleToggle(
-                              isFirstSelected: isStudent,
-                              firstLabel: 'Student',
-                              firstIcon: Icons.school_rounded,
-                              secondLabel: 'Professional',
-                              secondIcon: Icons.business_center_rounded,
-                              enabled: !isLoading,
-                              onChanged: (selected) {
-                                setState(() => isStudent = selected);
-                              },
-                            ),
-
-                            const SizedBox(height: 22),
-
-                            // Form Fields
-                            _validatedField(
-                              controller: _nameController,
-                              validate: (value) => value.trim().isEmpty
-                                  ? 'Enter your full name.'
-                                  : null,
-                              child: FluidTextField(
-                                label: 'Full Legal Name',
-                                hint: 'Enter your legal full name',
-                                icon: Icons.person_rounded,
-                                controller: _nameController,
+                              // Role Switcher
+                              FluidRoleToggle(
+                                isFirstSelected: isStudent,
+                                firstLabel: 'Student',
+                                firstIcon: Icons.school_rounded,
+                                secondLabel: 'Professional',
+                                secondIcon: Icons.business_center_rounded,
                                 enabled: !isLoading,
-                                autofillHints: const [AutofillHints.name],
+                                onChanged: (selected) {
+                                  setState(() => isStudent = selected);
+                                },
+                              ),
+
+                              const SizedBox(height: 22),
+
+                              // Form Fields
+                              _validatedField(
+                                controller: _nameController,
+                                validate: (value) => value.trim().isEmpty
+                                    ? 'Enter your full name.'
+                                    : null,
+                                child: FluidTextField(
+                                  label: 'Full Legal Name',
+                                  hint: 'Enter your legal full name',
+                                  icon: Icons.person_rounded,
+                                  controller: _nameController,
+                                  enabled: !isLoading,
+                                  autofillHints: const [AutofillHints.name],
+                                  textInputAction: TextInputAction.next,
+                                ),
+                              ),
+                              const SizedBox(height: 16),
+
+                              // Phone Field with +91 indicator
+                              _validatedField(
+                                controller: _phoneController,
+                                validate: (value) => isValidMobileNumber(value)
+                                    ? null
+                                    : 'Enter a valid 10-digit phone number.',
+                                child: FluidTextField(
+                                  label: 'Mobile Phone Number',
+                                  hint: '10-digit mobile number',
+                                  icon: Icons.phone_iphone_rounded,
+                                  controller: _phoneController,
+                                  enabled: !isLoading,
+                                  keyboardType: TextInputType.phone,
+                                  autofillHints: const [
+                                    AutofillHints.telephoneNumberNational,
+                                  ],
+                                  inputFormatters: [
+                                    FilteringTextInputFormatter.digitsOnly,
+                                    LengthLimitingTextInputFormatter(10),
+                                  ],
+                                  prefixWidget: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 4,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: palette.surface100,
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    child: Text(
+                                      '+91',
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.bold,
+                                        color: isDark
+                                            ? palette.ink900
+                                            : palette.brand700,
+                                      ),
+                                    ),
+                                  ),
+                                  textInputAction: TextInputAction.next,
+                                ),
+                              ),
+                              const SizedBox(height: 16),
+
+                              _validatedField(
+                                controller: _emailController,
+                                validate: (value) => isValidEmailAddress(value)
+                                    ? null
+                                    : 'Enter a valid email address.',
+                                child: FluidTextField(
+                                  label: 'Email Address',
+                                  hint: 'name@example.com',
+                                  icon: Icons.alternate_email_rounded,
+                                  controller: _emailController,
+                                  enabled: !isLoading,
+                                  keyboardType: TextInputType.emailAddress,
+                                  autofillHints: const [AutofillHints.email],
+                                  autocorrect: false,
+                                  textInputAction: TextInputAction.next,
+                                ),
+                              ),
+                              const SizedBox(height: 16),
+
+                              _validatedField(
+                                controller: _passwordController,
+                                validate: (value) => value.length >= 6
+                                    ? null
+                                    : 'Use at least 6 characters.',
+                                child: FluidTextField(
+                                  label: 'Create Password',
+                                  hint: 'Minimum 6 characters',
+                                  icon: Icons.lock_outline_rounded,
+                                  controller: _passwordController,
+                                  isPassword: true,
+                                  enabled: !isLoading,
+                                  autofillHints: const [
+                                    AutofillHints.newPassword,
+                                  ],
+                                  autocorrect: false,
+                                  enableSuggestions: false,
+                                  textInputAction: TextInputAction.next,
+                                ),
+                              ),
+                              const SizedBox(height: 16),
+
+                              // Dynamic Institution / Workplace Field
+                              FluidTextField(
+                                label: isStudent
+                                    ? 'College / University Name'
+                                    : 'Company / Workplace Name',
+                                hint: isStudent
+                                    ? 'Your college or campus name'
+                                    : 'Your company or workplace name',
+                                icon: isStudent
+                                    ? Icons.account_balance_rounded
+                                    : Icons.apartment_rounded,
+                                controller: _institutionController,
+                                enabled: !isLoading,
                                 textInputAction: TextInputAction.next,
                               ),
-                            ),
-                            const SizedBox(height: 16),
+                              const SizedBox(height: 26),
 
-                            // Phone Field with +91 indicator
-                            _validatedField(
-                              controller: _phoneController,
-                              validate: (value) =>
-                                  isValidMobileNumber(value.trim())
-                                  ? null
-                                  : 'Enter a valid 10-digit phone number.',
-                              child: FluidTextField(
-                                label: 'Mobile Phone Number',
-                                hint: '10-digit mobile number',
-                                icon: Icons.phone_iphone_rounded,
-                                controller: _phoneController,
-                                enabled: !isLoading,
-                                keyboardType: TextInputType.phone,
-                                autofillHints: const [
-                                  AutofillHints.telephoneNumberNational,
-                                ],
-                                inputFormatters: [
-                                  FilteringTextInputFormatter.digitsOnly,
-                                  LengthLimitingTextInputFormatter(10),
-                                ],
-                                prefixWidget: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 8,
-                                    vertical: 4,
+                              // Guardian Section Header
+                              Row(
+                                children: [
+                                  Container(
+                                    padding: const EdgeInsets.all(6),
+                                    decoration: BoxDecoration(
+                                      color: palette.brand100,
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    child: Icon(
+                                      Icons.family_restroom_rounded,
+                                      color: palette.brand700,
+                                      size: 18,
+                                    ),
                                   ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Text(
+                                      'Emergency Contact (optional)',
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 15,
+                                        color: palette.ink900,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 14),
+
+                              FluidTextField(
+                                label: 'Parent / Guardian Name',
+                                hint: 'Full guardian name',
+                                icon: Icons.person_outline_rounded,
+                                controller: _guardianNameController,
+                                enabled: !isLoading,
+                                textInputAction: TextInputAction.next,
+                              ),
+                              const SizedBox(height: 16),
+
+                              _validatedField(
+                                controller: _guardianPhoneController,
+                                validate: (value) =>
+                                    value.trim().isEmpty ||
+                                        isValidMobileNumber(value)
+                                    ? null
+                                    : 'Enter a valid 10-digit guardian phone number.',
+                                child: FluidTextField(
+                                  label: 'Guardian Contact Number',
+                                  hint: '10-digit emergency number',
+                                  icon: Icons.phone_enabled_rounded,
+                                  controller: _guardianPhoneController,
+                                  enabled: !isLoading,
+                                  keyboardType: TextInputType.phone,
+                                  inputFormatters: [
+                                    FilteringTextInputFormatter.digitsOnly,
+                                    LengthLimitingTextInputFormatter(10),
+                                  ],
+                                  textInputAction: TextInputAction.done,
+                                ),
+                              ),
+                              const SizedBox(height: 22),
+
+                              // Rules & Curfew Acceptance Tile
+                              MergeSemantics(
+                                child: Container(
                                   decoration: BoxDecoration(
                                     color: isDark
-                                        ? const Color(0xFF2A3430)
-                                        : AppColors.surface100,
-                                    borderRadius: BorderRadius.circular(8),
-                                  ),
-                                  child: Text(
-                                    '+91',
-                                    style: TextStyle(
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.bold,
-                                      color: isDark
-                                          ? Colors.white
-                                          : AppColors.brand700,
+                                        ? palette.surface50
+                                        : palette.surface100.withValues(
+                                            alpha: 0.75,
+                                          ),
+                                    borderRadius: BorderRadius.circular(14),
+                                    border: Border.all(
+                                      color: isRulesAccepted
+                                          ? palette.brand700.withValues(
+                                              alpha: 0.35,
+                                            )
+                                          : palette.borderCard,
                                     ),
                                   ),
-                                ),
-                                textInputAction: TextInputAction.next,
-                              ),
-                            ),
-                            const SizedBox(height: 16),
-
-                            _validatedField(
-                              controller: _emailController,
-                              validate: (value) =>
-                                  isValidEmailAddress(value.trim())
-                                  ? null
-                                  : 'Enter a valid email address.',
-                              child: FluidTextField(
-                                label: 'Email Address',
-                                hint: 'name@example.com',
-                                icon: Icons.alternate_email_rounded,
-                                controller: _emailController,
-                                enabled: !isLoading,
-                                keyboardType: TextInputType.emailAddress,
-                                autofillHints: const [AutofillHints.email],
-                                autocorrect: false,
-                                textInputAction: TextInputAction.next,
-                              ),
-                            ),
-                            const SizedBox(height: 16),
-
-                            _validatedField(
-                              controller: _passwordController,
-                              validate: (value) => value.length >= 6
-                                  ? null
-                                  : 'Use at least 6 characters.',
-                              child: FluidTextField(
-                                label: 'Create Password',
-                                hint: 'Minimum 6 characters',
-                                icon: Icons.lock_outline_rounded,
-                                controller: _passwordController,
-                                isPassword: true,
-                                enabled: !isLoading,
-                                autofillHints: const [
-                                  AutofillHints.newPassword,
-                                ],
-                                autocorrect: false,
-                                enableSuggestions: false,
-                                textInputAction: TextInputAction.next,
-                              ),
-                            ),
-                            const SizedBox(height: 16),
-
-                            // Dynamic Institution / Workplace Field
-                            FluidTextField(
-                              label: isStudent
-                                  ? 'College / University Name'
-                                  : 'Company / Workplace Name',
-                              hint: isStudent
-                                  ? 'Your college or campus name'
-                                  : 'Your company or workplace name',
-                              icon: isStudent
-                                  ? Icons.account_balance_rounded
-                                  : Icons.apartment_rounded,
-                              controller: _institutionController,
-                              enabled: !isLoading,
-                              textInputAction: TextInputAction.next,
-                            ),
-                            const SizedBox(height: 26),
-
-                            // Guardian Section Header
-                            Row(
-                              children: [
-                                Container(
-                                  padding: const EdgeInsets.all(6),
-                                  decoration: BoxDecoration(
-                                    color: AppColors.brand100,
-                                    borderRadius: BorderRadius.circular(8),
-                                  ),
-                                  child: const Icon(
-                                    Icons.family_restroom_rounded,
-                                    color: AppColors.brand700,
-                                    size: 18,
-                                  ),
-                                ),
-                                const SizedBox(width: 10),
-                                Expanded(
-                                  child: Text(
-                                    'Emergency Contact (optional)',
-                                    style: TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                      fontSize: 15,
-                                      color: isDark
-                                          ? Colors.white
-                                          : AppColors.ink900,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 14),
-
-                            FluidTextField(
-                              label: 'Parent / Guardian Name',
-                              hint: 'Full guardian name',
-                              icon: Icons.person_outline_rounded,
-                              controller: _guardianNameController,
-                              enabled: !isLoading,
-                              textInputAction: TextInputAction.next,
-                            ),
-                            const SizedBox(height: 16),
-
-                            _validatedField(
-                              controller: _guardianPhoneController,
-                              validate: (value) =>
-                                  value.trim().isEmpty ||
-                                      isValidMobileNumber(value.trim())
-                                  ? null
-                                  : 'Enter a valid 10-digit guardian phone number.',
-                              child: FluidTextField(
-                                label: 'Guardian Contact Number',
-                                hint: '10-digit emergency number',
-                                icon: Icons.phone_enabled_rounded,
-                                controller: _guardianPhoneController,
-                                enabled: !isLoading,
-                                keyboardType: TextInputType.phone,
-                                inputFormatters: [
-                                  FilteringTextInputFormatter.digitsOnly,
-                                  LengthLimitingTextInputFormatter(10),
-                                ],
-                                textInputAction: TextInputAction.done,
-                              ),
-                            ),
-                            const SizedBox(height: 22),
-
-                            // Rules & Curfew Acceptance Tile
-                            Container(
-                              padding: const EdgeInsets.all(12),
-                              decoration: BoxDecoration(
-                                color: isDark
-                                    ? const Color(0xFF222927)
-                                    : AppColors.surface100.withValues(
-                                        alpha: 0.6,
-                                      ),
-                                borderRadius: BorderRadius.circular(14),
-                                border: Border.all(
-                                  color: isRulesAccepted
-                                      ? AppColors.brand700.withValues(
-                                          alpha: 0.3,
-                                        )
-                                      : Colors.transparent,
-                                ),
-                              ),
-                              child: Row(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Checkbox(
-                                    value: isRulesAccepted,
-                                    onChanged: isLoading
-                                        ? null
-                                        : (val) {
-                                            setState(
+                                  child: Material(
+                                    color: Colors.transparent,
+                                    child: InkWell(
+                                      excludeFromSemantics: true,
+                                      borderRadius: BorderRadius.circular(14),
+                                      onTap: isLoading
+                                          ? null
+                                          : () => setState(
                                               () => isRulesAccepted =
-                                                  val ?? false,
-                                            );
-                                          },
-                                    activeColor: AppColors.brand700,
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(5),
-                                    ),
-                                  ),
-                                  Expanded(
-                                    child: Padding(
-                                      padding: const EdgeInsets.only(top: 8.0),
-                                      child: Text(
-                                        "I accept Sabari Nest's resident guidelines, strict 9:30 PM curfew check-in, and biometric safety protocol.",
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          height: 1.4,
-                                          color: isDark
-                                              ? Colors.white70
-                                              : AppColors.ink700,
+                                                  !isRulesAccepted,
+                                            ),
+                                      child: Padding(
+                                        padding: const EdgeInsets.all(12),
+                                        child: Row(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Checkbox(
+                                              value: isRulesAccepted,
+                                              onChanged: isLoading
+                                                  ? null
+                                                  : (val) {
+                                                      setState(
+                                                        () => isRulesAccepted =
+                                                            val ?? false,
+                                                      );
+                                                    },
+                                              activeColor: palette.brand700,
+                                              checkColor: palette.onBrand,
+                                              shape: RoundedRectangleBorder(
+                                                borderRadius:
+                                                    BorderRadius.circular(5),
+                                              ),
+                                            ),
+                                            Expanded(
+                                              child: Padding(
+                                                padding: const EdgeInsets.only(
+                                                  top: 8.0,
+                                                ),
+                                                child: Text(
+                                                  "I accept Sabari Nest's resident guidelines, strict 9:30 PM curfew check-in, and biometric safety protocol.",
+                                                  style: TextStyle(
+                                                    fontSize: 12,
+                                                    height: 1.4,
+                                                    color: palette.ink700,
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                          ],
                                         ),
                                       ),
                                     ),
                                   ),
-                                ],
+                                ),
                               ),
-                            ),
 
-                            const SizedBox(height: 22),
+                              const SizedBox(height: 22),
 
-                            // Status / Error Messages
-                            ListenableBuilder(
-                              listenable: _submitState,
-                              builder: (context, child) => Column(
-                                children: [
-                                  if (_submitState.error != null) ...[
-                                    AppFailureView(
-                                      error: _submitState.error!,
-                                      fallback: 'Could not complete this request. Please try again.',
-                                    ),
-                                    const SizedBox(height: 12),
-                                  ],
-                                  if (isLoading) ...[
-                                    Text(
-                                      _submitState.isSlow
-                                          ? 'Creating account... This is taking a bit longer.'
-                                          : 'Creating your resident account...',
-                                      textAlign: TextAlign.center,
-                                      style: const TextStyle(
-                                        fontSize: 13,
-                                        color: AppColors.brand700,
-                                        fontWeight: FontWeight.w600,
+                              // Status / Error Messages
+                              ListenableBuilder(
+                                listenable: _submitState,
+                                builder: (context, child) => Column(
+                                  children: [
+                                    if (_submitState.error != null) ...[
+                                      AppFailureView(
+                                        error: _submitState.error!,
+                                        fallback: 'Could not complete this request. Please try again.',
                                       ),
-                                    ),
-                                    const SizedBox(height: 12),
-                                  ],
-                                  if (_successMessage != null) ...[
-                                    Text(
-                                      _successMessage!,
-                                      textAlign: TextAlign.center,
-                                      style: const TextStyle(
-                                        fontSize: 13,
-                                        color: AppColors.brand700,
-                                        fontWeight: FontWeight.bold,
+                                      const SizedBox(height: 12),
+                                    ],
+                                    if (isLoading) ...[
+                                      Text(
+                                        _submitState.isSlow
+                                            ? 'Creating account... This is taking a bit longer.'
+                                            : 'Creating your resident account...',
+                                        textAlign: TextAlign.center,
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          color: palette.brand700,
+                                          fontWeight: FontWeight.w600,
+                                        ),
                                       ),
-                                    ),
-                                    const SizedBox(height: 12),
+                                      const SizedBox(height: 12),
+                                    ],
+                                    if (_successMessage != null) ...[
+                                      Text(
+                                        _successMessage!,
+                                        textAlign: TextAlign.center,
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          color: palette.brand700,
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 12),
+                                    ],
                                   ],
-                                ],
+                                ),
                               ),
-                            ),
 
-                            // Submit Button
-                            FluidSubmitButton(
-                              label: 'Continue to Digital Key',
-                              icon: Icons.arrow_forward_rounded,
-                              isLoading: isLoading,
-                              onPressed:
-                                  (!isRulesAccepted ||
-                                      isLoading ||
-                                      _successMessage != null)
-                                  ? null
-                                  : _handleSignUp,
-                            ),
-                          ],
+                              // Submit Button
+                              FluidSubmitButton(
+                                label: 'Continue to Digital Key',
+                                icon: Icons.arrow_forward_rounded,
+                                isLoading: isLoading,
+                                onPressed:
+                                    (!isRulesAccepted ||
+                                        isLoading ||
+                                        _successMessage != null)
+                                    ? null
+                                    : _handleSignUp,
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                     ),
@@ -846,13 +890,13 @@ class _SignupScreenState extends State<SignupScreen> {
                           children: [
                             Container(
                               padding: const EdgeInsets.all(10),
-                              decoration: const BoxDecoration(
-                                color: AppColors.pink100,
+                              decoration: BoxDecoration(
+                                color: palette.pink100,
                                 shape: BoxShape.circle,
                               ),
-                              child: const Icon(
+                              child: Icon(
                                 Icons.shield_rounded,
-                                color: AppColors.statusDanger,
+                                color: palette.statusDanger,
                                 size: 22,
                               ),
                             ),
@@ -866,9 +910,7 @@ class _SignupScreenState extends State<SignupScreen> {
                                     style: TextStyle(
                                       fontWeight: FontWeight.bold,
                                       fontSize: 13.5,
-                                      color: isDark
-                                          ? Colors.white
-                                          : AppColors.ink900,
+                                      color: palette.ink900,
                                     ),
                                   ),
                                   const SizedBox(height: 3),
@@ -876,9 +918,7 @@ class _SignupScreenState extends State<SignupScreen> {
                                     "24/7 CCTV surveillance, biometric gate locks & female wardens on every floor.",
                                     style: TextStyle(
                                       fontSize: 11.5,
-                                      color: isDark
-                                          ? Colors.white60
-                                          : AppColors.ink700,
+                                      color: secondaryText,
                                       height: 1.35,
                                     ),
                                   ),

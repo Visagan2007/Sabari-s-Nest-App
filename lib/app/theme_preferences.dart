@@ -6,6 +6,8 @@ import '../core/network/app_error_handler.dart';
 class ThemePreferences {
   static const _storageKey = 'app_theme_mode';
   SharedPreferences? _preferences;
+  ThemeMode? _pendingMode;
+  Future<void>? _saving;
 
   Future<ThemeMode> load() async {
     try {
@@ -22,13 +24,33 @@ class ThemePreferences {
     }
   }
 
-  Future<void> save(ThemeMode mode) async {
+  Future<void> save(ThemeMode mode) {
+    _pendingMode = mode;
+    return _saving ??= _drainSaves();
+  }
+
+  Future<void> _drainSaves() async {
+    try {
+      while (_pendingMode != null) {
+        final mode = _pendingMode!;
+        _pendingMode = null;
+        await _writeMode(mode);
+      }
+    } finally {
+      _saving = null;
+    }
+  }
+
+  Future<void> _writeMode(ThemeMode mode) async {
     try {
       final preferences = _preferences ?? await SharedPreferences.getInstance();
       _preferences = preferences;
       final saved = await preferences.setString(_storageKey, mode.name);
       if (!saved) {
-        debugPrint('Unable to save theme preference');
+        reportAppError(
+          StateError('Unable to save theme preference'),
+          source: 'Save theme preference',
+        );
       }
     } catch (error) {
       reportAppError(error, source: 'Save theme preference');

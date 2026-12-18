@@ -8,7 +8,7 @@ import '../../core/network/app_error_handler.dart';
 import '../../core/network/app_failure.dart';
 import '../../core/services/student_read_cache.dart';
 
-typedef _PaymentAccount = ({String id, String? scope, String? fallbackToken});
+typedef _PaymentAccount = ({String id, String? scope});
 
 /// Data access for the student payments screen.
 ///
@@ -38,7 +38,7 @@ class PaymentsRepository {
   final SupabaseClient _client;
   _PaymentAccount? _account;
   PaymentsSnapshot? _cached;
-  DateTime? _cachedAt;
+  final Stopwatch _cacheWatch = Stopwatch();
   Future<PaymentsSnapshot>? _inFlight;
   int? _inFlightGeneration;
   int _generation = 0;
@@ -57,15 +57,13 @@ class PaymentsRepository {
     final scope = StudentReadCache.scopeFor(session);
     final account = session == null
         ? null
-        : (
-            id: session.user.id,
-            scope: scope,
-            fallbackToken: scope == null ? session.accessToken : null,
-          );
+        : (id: session.user.id, scope: scope);
     if (_account == account) return account;
     _account = account;
     _cached = null;
-    _cachedAt = null;
+    _cacheWatch
+      ..stop()
+      ..reset();
     _inFlight = null;
     _inFlightGeneration = null;
     _generation++;
@@ -78,7 +76,9 @@ class PaymentsRepository {
   void invalidate(String userId) {
     if (_syncAccount()?.id != userId) return;
     _cached = null;
-    _cachedAt = null;
+    _cacheWatch
+      ..stop()
+      ..reset();
     _generation++;
   }
 
@@ -104,20 +104,24 @@ class PaymentsRepository {
     if (account == null || account.id != userId) {
       return Future.error(const AppSessionExpiredException());
     }
-    final inFlight = _inFlight;
-    // Reconciliation after a mutation must not join an older generation that
-    // another screen was already reading when the invalidation arrived.
-    if (inFlight != null && _inFlightGeneration == _generation) {
-      return inFlight;
-    }
     if (force) {
       _cached = null;
-      _cachedAt = null;
+      _cacheWatch
+        ..stop()
+        ..reset();
+      _generation++;
+    }
+    final inFlight = _inFlight;
+    // Reconciliation after a mutation or forced refresh must not join an older
+    // generation that another screen was already reading.
+    if (inFlight != null && _inFlightGeneration == _generation) {
+      return inFlight;
     }
     final cached = _cached;
     if (!force &&
         cached != null &&
-        DateTime.now().difference(_cachedAt!) < _cacheLifetime) {
+        _cacheWatch.isRunning &&
+        _cacheWatch.elapsed < _cacheLifetime) {
       return Future.value(cached);
     }
     final generation = _generation;
@@ -134,7 +138,9 @@ class PaymentsRepository {
           final snapshot = PaymentsSnapshot.fromSummaryJson(summary);
           if (generation == _generation) {
             _cached = snapshot;
-            _cachedAt = DateTime.now();
+            _cacheWatch
+              ..reset()
+              ..start();
             if (scope != null) {
               unawaited(
                 StudentReadCache.instance.write(
@@ -214,7 +220,14 @@ class PaymentsRepository {
       ledgerFuture,
       profileFuture,
     ], eagerError: true);
-    return {'invoices': results[0], 'profile': results[1]};
+    final profile = results[1] as Map<String, dynamic>?;
+    if (profile == null) {
+      throw const PostgrestException(
+        message: 'Resident profile not found',
+        code: '42501',
+      );
+    }
+    return {'invoices': results[0], 'profile': profile};
   }
 
   /// Persist only the fields displayed by the payment models, even when the

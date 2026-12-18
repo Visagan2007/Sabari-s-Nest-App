@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/theme/motion.dart';
@@ -93,6 +94,7 @@ class LoadStateView extends StatelessWidget {
                 state: state,
                 onRetry: onRetry,
                 errorFallback: errorFallback,
+                listen: false,
               ),
             Expanded(child: state.wasEmpty && empty != null ? empty! : child),
           ],
@@ -131,129 +133,138 @@ class LoadStateBanner extends StatelessWidget {
     required this.onRetry,
     this.errorFallback =
         'We could not refresh this information. Please try again.',
+    this.listen = true,
   });
 
   final LoadStateController state;
   final Future<void> Function() onRetry;
   final String errorFallback;
+  final bool listen;
 
   @override
-  Widget build(BuildContext context) => AnimatedBuilder(
-    animation: state,
-    builder: (context, _) {
-      final offline = AppConnectivityScope.maybeOf(context)?.isOffline ?? false;
-      final notice = _cachedLoadNotice(
-        state,
-        offline: offline,
-        fallback: errorFallback,
-      );
-      if (notice == null) return const SizedBox.shrink();
-      final (:failure, :updated) = notice;
-      final timestamp = updated == null
-          ? ''
-          : ' Last updated ${TimeOfDay.fromDateTime(updated.toLocal()).format(context)}.';
-      final label = state.hasCachedSnapshot && failure == null
-          ? 'Showing saved data.'
-          : failure == null
-          ? (updated == null
-                ? 'Refresh to update this information.'
-                : timestamp.trim())
-          : '${failure.title}. ${failure.message} Showing saved data.$timestamp';
-      final colors = Theme.of(context).colorScheme;
-      final action = state.isRefreshing || offline
-          ? const SizedBox.shrink()
-          : _GuardedButton(
-              label: failure == null ? 'Refresh' : 'Retry',
-              onPressed: onRetry,
-              style: TextButton.styleFrom(
-                foregroundColor: colors.onSurface,
-                minimumSize: const Size(48, 48),
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-              ),
-            );
-      final message = Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.only(top: 2),
-            child: Icon(
-              offline ? Icons.wifi_off : Icons.update,
-              size: failure == null ? 16 : 20,
-              color: colors.onSurfaceVariant,
+  Widget build(BuildContext context) => listen
+      ? ListenableBuilder(
+          listenable: state,
+          builder: (context, _) => _buildBanner(context),
+        )
+      : _buildBanner(context);
+
+  Widget _buildBanner(BuildContext context) {
+    final offline = AppConnectivityScope.maybeOf(context)?.isOffline ?? false;
+    final notice = _cachedLoadNotice(
+      state,
+      offline: offline,
+      fallback: errorFallback,
+    );
+    if (notice == null) return const SizedBox.shrink();
+    final (:failure, :updated) = notice;
+    final timestamp = updated == null
+        ? ''
+        : ' Last updated ${TimeOfDay.fromDateTime(updated.toLocal()).format(context)}.';
+    final label = state.hasCachedSnapshot && failure == null
+        ? 'Showing saved data.'
+        : failure == null
+        ? (updated == null
+              ? 'Refresh to update this information.'
+              : timestamp.trim())
+        : '${failure.title}. ${failure.message} Showing saved data.$timestamp';
+    final colors = Theme.of(context).colorScheme;
+    final Widget? action = state.isRefreshing || offline
+        ? null
+        : _GuardedButton(
+            label: failure == null ? 'Refresh' : 'Retry',
+            onPressed: onRetry,
+            style: TextButton.styleFrom(
+              foregroundColor: colors.onSurface,
+              minimumSize: const Size(48, 48),
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+            ),
+          );
+    final message = Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(top: 2),
+          child: Icon(
+            offline ? Icons.wifi_off : Icons.update,
+            size: failure == null ? 16 : 20,
+            color: colors.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Text(
+            label,
+            style: TextStyle(
+              color: failure == null
+                  ? colors.onSurfaceVariant
+                  : colors.onSurface,
+              fontSize: failure == null ? 12 : 13,
+              height: 1.35,
             ),
           ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Text(
-              label,
-              style: TextStyle(
-                color: failure == null
-                    ? colors.onSurfaceVariant
-                    : colors.onSurface,
-                fontSize: failure == null ? 12 : 13,
-                height: 1.35,
-              ),
+        ),
+      ],
+    );
+    return Material(
+      color: failure == null
+          ? Colors.transparent
+          : colors.surfaceContainerHighest,
+      borderRadius: BorderRadius.circular(12),
+      child: Semantics(
+        liveRegion: failure != null,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: (MediaQuery.sizeOf(context).height * .4).clamp(
+              96.0,
+              400.0,
             ),
           ),
-        ],
-      );
-      return Material(
-        color: failure == null
-            ? Colors.transparent
-            : colors.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(12),
-        child: Semantics(
-          liveRegion: failure != null,
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              maxHeight: (MediaQuery.sizeOf(context).height * .4).clamp(
-                96.0,
-                400.0,
+          child: SingleChildScrollView(
+            child: Padding(
+              padding: EdgeInsetsDirectional.fromSTEB(
+                12,
+                failure == null ? 0 : 8,
+                4,
+                failure == null ? 0 : 8,
               ),
-            ),
-            child: SingleChildScrollView(
-              child: Padding(
-                padding: EdgeInsetsDirectional.fromSTEB(
-                  12,
-                  failure == null ? 0 : 8,
-                  4,
-                  failure == null ? 0 : 8,
-                ),
-                child: LayoutBuilder(
-                  builder: (context, constraints) {
-                    if (constraints.maxWidth >= 260 &&
-                        MediaQuery.textScalerOf(context).scale(13) <= 20) {
-                      return Row(
-                        children: [
-                          Expanded(child: message),
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  if (constraints.maxWidth >= 260 &&
+                      MediaQuery.textScalerOf(context).scale(13) <= 20) {
+                    return Row(
+                      children: [
+                        Expanded(child: message),
+                        if (action != null) ...[
                           const SizedBox(width: 4),
                           action,
                         ],
-                      );
-                    }
-                    return Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        message,
+                      ],
+                    );
+                  }
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      message,
+                      if (action != null)
                         Align(
                           alignment: AlignmentDirectional.centerEnd,
                           child: action,
                         ),
-                      ],
-                    );
-                  },
-                ),
+                    ],
+                  );
+                },
               ),
             ),
           ),
         ),
-      );
-    },
-  );
+      ),
+    );
+  }
 }
 
 /// A dashboard with independent reads needs one cached-data notice.
-class GroupedLoadStateBanner extends StatelessWidget {
+class GroupedLoadStateBanner extends StatefulWidget {
   const GroupedLoadStateBanner({
     super.key,
     required this.states,
@@ -267,16 +278,31 @@ class GroupedLoadStateBanner extends StatelessWidget {
   final String errorFallback;
 
   @override
+  State<GroupedLoadStateBanner> createState() => _GroupedLoadStateBannerState();
+}
+
+class _GroupedLoadStateBannerState extends State<GroupedLoadStateBanner> {
+  late Listenable _mergedStates = Listenable.merge(widget.states);
+
+  @override
+  void didUpdateWidget(GroupedLoadStateBanner oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!listEquals(oldWidget.states, widget.states)) {
+      _mergedStates = Listenable.merge(widget.states);
+    }
+  }
+
+  @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge(states),
+    listenable: _mergedStates,
     builder: (context, _) {
       final offline = AppConnectivityScope.maybeOf(context)?.isOffline ?? false;
       LoadStateController? candidate;
-      for (final state in states) {
+      for (final state in widget.states) {
         final notice = _cachedLoadNotice(
           state,
           offline: offline,
-          fallback: errorFallback,
+          fallback: widget.errorFallback,
         );
         if (notice == null) continue;
         final current = candidate;
@@ -292,8 +318,9 @@ class GroupedLoadStateBanner extends StatelessWidget {
       return MotionEntrance(
         child: LoadStateBanner(
           state: candidate,
-          onRetry: onRetry,
-          errorFallback: errorFallback,
+          onRetry: widget.onRetry,
+          errorFallback: widget.errorFallback,
+          listen: false,
         ),
       );
     },
@@ -352,46 +379,53 @@ class AppLoadingState extends StatelessWidget {
 
 /// Optional push permission is explained in settings; it never blocks use.
 class NotificationPermissionNotice extends StatelessWidget {
-  const NotificationPermissionNotice({super.key});
+  const NotificationPermissionNotice({super.key, this.manager});
+
+  final OneSignalManager? manager;
 
   @override
-  Widget build(BuildContext context) => MotionSize(
-    duration: AppMotion.durationOf(context, AppMotion.standard),
-    curve: AppMotion.move,
-    alignment: Alignment.topCenter,
-    child: ValueListenableBuilder<bool?>(
-      valueListenable: OneSignalManager().permissionGranted,
-      builder: (context, granted, _) => granted != false
-          ? const SizedBox.shrink()
-          : Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text('Notifications are disabled'),
-                  const SizedBox(height: 8),
-                  const Text(
-                    'To receive hostel updates, allow notifications for Sabari’s Nest in your device Settings. You can continue using the app without notifications.',
-                  ),
-                  _GuardedButton(
-                    label: 'Enable notifications',
-                    onPressed: () async {
-                      final result = await OneSignalManager()
-                          .requestPermission();
-                      if (result == null && context.mounted) {
-                        showAppFailure(
-                          context,
-                          StateError('Push permission unavailable'),
-                          fallback: 'We could not open notification settings. Open your device Settings and allow notifications for Sabari’s Nest.',
+  Widget build(BuildContext context) {
+    final push = manager ?? OneSignalManager();
+    return MotionSize(
+      duration: AppMotion.durationOf(context, AppMotion.standard),
+      curve: AppMotion.move,
+      alignment: Alignment.topCenter,
+      child: ValueListenableBuilder<bool?>(
+        valueListenable: push.permissionGranted,
+        builder: (context, granted, _) => granted != false
+            ? const SizedBox.shrink()
+            : Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Notifications are disabled'),
+                    const SizedBox(height: 8),
+                    const Text(
+                      'To receive hostel updates, allow notifications for Sabari’s Nest in your device Settings. You can continue using the app without notifications.',
+                    ),
+                    const SizedBox(height: 8),
+                    _GuardedButton(
+                      label: 'Enable notifications',
+                      onPressed: () async {
+                        final result = await push.requestPermission(
+                          fallbackToSettings: true,
                         );
-                      }
-                    },
-                  ),
-                ],
+                        if (result == null && context.mounted) {
+                          showAppFailure(
+                            context,
+                            StateError('Push permission unavailable'),
+                            fallback: 'We could not open notification settings. Open your device Settings and allow notifications for Sabari’s Nest.',
+                          );
+                        }
+                      },
+                    ),
+                  ],
+                ),
               ),
-            ),
-    ),
-  );
+      ),
+    );
+  }
 }
 
 class AppEmptyState extends StatelessWidget {
@@ -432,7 +466,7 @@ class AppEmptyState extends StatelessWidget {
   );
 }
 
-class AppFailureView extends StatelessWidget {
+class AppFailureView extends StatefulWidget {
   const AppFailureView({
     super.key,
     required this.error,
@@ -445,18 +479,71 @@ class AppFailureView extends StatelessWidget {
   final String fallback;
 
   @override
-  Widget build(BuildContext context) {
-    final failure = AppFailure.from(
-      error,
-      offline: AppConnectivityScope.maybeOf(context)?.isOffline ?? false,
-      fallback: fallback,
-    );
-    final sessionActions = AppSessionActions.maybeOf(context);
-    if (failure.requiresSignIn && sessionActions?.onSessionExpired != null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (context.mounted) sessionActions!.onSessionExpired!();
-      });
+  State<AppFailureView> createState() => _AppFailureViewState();
+}
+
+class _AppFailureViewState extends State<AppFailureView> {
+  bool _sessionExpiryNotified = false;
+  bool _sessionExpiryScheduled = false;
+
+  AppFailure _classify(BuildContext context) => AppFailure.from(
+    widget.error,
+    offline: AppConnectivityScope.maybeOf(context)?.isOffline ?? false,
+    fallback: widget.fallback,
+  );
+
+  void _syncSessionExpiry() {
+    final failure = _classify(context);
+    if (!failure.requiresSignIn) {
+      _sessionExpiryNotified = false;
+      _sessionExpiryScheduled = false;
+      return;
     }
+    final onSessionExpired = AppSessionActions.maybeOf(context)
+        ?.onSessionExpired;
+    if (onSessionExpired == null ||
+        _sessionExpiryNotified ||
+        _sessionExpiryScheduled) {
+      return;
+    }
+    _sessionExpiryScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _sessionExpiryScheduled = false;
+      if (!mounted) return;
+      final latestFailure = _classify(context);
+      final latestCallback = AppSessionActions.maybeOf(context)
+          ?.onSessionExpired;
+      if (!latestFailure.requiresSignIn ||
+          latestCallback == null ||
+          _sessionExpiryNotified) {
+        return;
+      }
+      _sessionExpiryNotified = true;
+      latestCallback();
+    });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncSessionExpiry();
+  }
+
+  @override
+  void didUpdateWidget(AppFailureView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.error != oldWidget.error ||
+        widget.fallback != oldWidget.fallback) {
+      _syncSessionExpiry();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final failure = _classify(context);
+    final sessionActions = AppSessionActions.maybeOf(context);
+    final showSignIn = failure.requiresSignIn && sessionActions != null;
+    final showRetry = !showSignIn && failure.canRetry && widget.onRetry != null;
     return _StateBody(
       children: [
         Icon(switch (failure.kind) {
@@ -477,14 +564,14 @@ class AppFailureView extends StatelessWidget {
         ),
         const SizedBox(height: 12),
         Text(failure.message, textAlign: TextAlign.center),
-        const SizedBox(height: 16),
-        if (failure.requiresSignIn && sessionActions != null)
+        if (showSignIn || showRetry) const SizedBox(height: 16),
+        if (showSignIn)
           _GuardedButton(
             label: 'Sign in again',
             onPressed: sessionActions.onSignInAgain,
           )
-        else if (failure.canRetry && onRetry != null)
-          _GuardedButton(label: 'Retry', onPressed: onRetry!),
+        else if (showRetry)
+          _GuardedButton(label: 'Retry', onPressed: widget.onRetry!),
       ],
     );
   }
@@ -565,11 +652,14 @@ class _GuardedButtonState extends State<_GuardedButton> {
       child: MotionSwitcher(
         retainOutgoing: false,
         child: _busy
-            ? const SizedBox(
+            ? SizedBox(
                 width: 18,
                 height: 18,
                 child: MotionProgress(
-                  child: CircularProgressIndicator(strokeWidth: 2),
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    semanticsLabel: '${widget.label} in progress',
+                  ),
                 ),
               )
             : Text(widget.label),

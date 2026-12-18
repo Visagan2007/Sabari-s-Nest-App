@@ -1,12 +1,14 @@
-import 'package:material_ui/material_ui.dart';
+import 'dart:async';
+
 import 'package:intl/intl.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-import '../../core/theme/motion.dart';
 import '../../core/network/app_failure.dart';
-import '../../shared/widgets/app_state_widgets.dart';
 import '../../core/state/load_state.dart';
 import '../../core/state/refresh_coordinator.dart';
+import '../../core/theme/motion.dart';
+import '../../shared/widgets/app_state_widgets.dart';
 import 'ticket_activity_repository.dart';
 
 /// A bounded, independently recoverable history of actual recorded events.
@@ -36,6 +38,8 @@ class _TicketActivityPanelState extends State<TicketActivityPanel> {
   late final _refresh = RefreshCoordinator(_load);
   List<TicketActivityEvent> _events = const [];
   bool _hasEarlier = false;
+  bool _skipNextBegin = false;
+  Completer<void>? _activeFetchCancel;
   int _generation = 0;
 
   @override
@@ -53,19 +57,29 @@ class _TicketActivityPanelState extends State<TicketActivityPanel> {
     _refresh.bindTo(context);
   }
 
+  void _cancelActiveFetch() {
+    final active = _activeFetchCancel;
+    _activeFetchCancel = null;
+    if (active != null && !active.isCompleted) {
+      active.complete();
+    }
+  }
+
   @override
   void didUpdateWidget(TicketActivityPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.ticketId != widget.ticketId ||
         oldWidget.client != widget.client) {
       _generation++;
+      _cancelActiveFetch();
       _events = const [];
       _hasEarlier = false;
+      _skipNextBegin = true;
       _state.reset();
       _repository = TicketActivityRepository(
         widget.client ?? Supabase.instance.client,
       );
-      _refresh.refresh();
+      unawaited(_refresh.refresh());
     } else if (oldWidget.revision != widget.revision) {
       _refresh.schedule();
     }
@@ -73,21 +87,39 @@ class _TicketActivityPanelState extends State<TicketActivityPanel> {
 
   Future<void> _load() async {
     final generation = _generation;
-    _state.begin();
+    final ticketId = widget.ticketId;
+    if (_skipNextBegin) {
+      _skipNextBegin = false;
+    } else {
+      _state.begin();
+    }
+    final cancel = Completer<void>();
+    _activeFetchCancel = cancel;
     try {
-      final result = await _repository.fetch(widget.ticketId);
-      if (!mounted || generation != _generation) return;
+      final fetchFuture = _repository.fetch(ticketId);
+      // Avoid unhandled async errors if this read is superseded before settling.
+      unawaited(fetchFuture.then<void>((_) {}, onError: (_) {}));
+      final result = await Future.any<TicketActivityPage?>([
+        fetchFuture,
+        cancel.future.then<TicketActivityPage?>((_) => null),
+      ]);
+      if (!mounted || generation != _generation || result == null) return;
       _events = result.events;
       _hasEarlier = result.hasEarlier;
       _state.succeed(empty: _events.isEmpty);
     } catch (error) {
       if (mounted && generation == _generation) _state.fail(error);
+    } finally {
+      if (identical(_activeFetchCancel, cancel)) {
+        _activeFetchCancel = null;
+      }
     }
   }
 
   @override
   void dispose() {
     _generation++;
+    _cancelActiveFetch();
     _refresh.dispose();
     _state.dispose();
     super.dispose();
@@ -208,6 +240,8 @@ class _ActivityRow extends StatelessWidget {
     required this.isYou,
   });
 
+  static final _timestampFormat = DateFormat('d MMM y, h:mm a');
+
   final TicketActivityEvent event;
   final bool newest;
   final bool last;
@@ -218,13 +252,13 @@ class _ActivityRow extends StatelessWidget {
     final colors = Theme.of(context).colorScheme;
     final timestamp = event.createdAt == null
         ? 'Time unavailable'
-        : DateFormat('d MMM y, h:mm a').format(event.createdAt!.toLocal());
+        : _timestampFormat.format(event.createdAt!.toLocal());
     return MergeSemantics(
       child: Stack(
         children: [
           if (!last)
-            Positioned(
-              left: 11.5,
+            PositionedDirectional(
+              start: 11.5,
               top: 19,
               bottom: 0,
               width: 1,

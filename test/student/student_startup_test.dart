@@ -16,6 +16,13 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 void main() {
   const userId = 'resident-1';
+
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+    TimeService.resetForTesting();
+    addTearDown(TimeService.resetForTesting);
+  });
   const freshProfile = {
     'id': userId,
     'role': 'student',
@@ -102,14 +109,14 @@ void main() {
     bool visible = true,
   }) async {
     // Supabase decodes JSON in its worker isolate, outside the fake clock.
-    for (var attempt = 0; attempt < 50; attempt++) {
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 10)),
-      );
+    final stopwatch = Stopwatch()..start();
+    while (find.text(label).evaluate().isNotEmpty != visible) {
+      if (stopwatch.elapsed > const Duration(seconds: 5)) break;
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
       // Advance motion and debounced refresh work alongside the HTTP isolate.
       await tester.pump(const Duration(milliseconds: 200));
-      if (find.text(label).evaluate().isNotEmpty == visible) return;
     }
+    await tester.pump();
     expect(find.text(label), visible ? findsOneWidget : findsNothing);
   }
 
@@ -156,13 +163,15 @@ void main() {
         isEmpty,
       );
 
-      final refresh = tester.widget<RefreshIndicator>(
-        find.byType(RefreshIndicator),
+      final scrollable = find.descendant(
+        of: find.byType(RefreshIndicator),
+        matching: find.byWidgetPredicate(
+          (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+        ),
       );
-      await tester.runAsync(() async {
-        await refresh.onRefresh();
-        await Future<void>.delayed(Duration.zero);
-      });
+      await tester.fling(scrollable.first, const Offset(0, 400), 1000);
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
       await waitForText(tester, 'Room 102 • Bed 2');
 
       expect(find.textContaining(', Fresh'), findsOneWidget);
@@ -180,6 +189,7 @@ void main() {
         ),
         hasLength(2),
       );
+      expect(tester.takeException(), isNull);
     } finally {
       await close(tester, transport);
     }
@@ -212,6 +222,7 @@ void main() {
         ),
         isTrue,
       );
+      expect(tester.takeException(), isNull);
     } finally {
       await close(tester, transport);
     }
@@ -248,6 +259,7 @@ void main() {
       summary.complete();
       await waitForText(tester, 'Room 102 • Bed 2');
       expect(avatar.isCompleted, isFalse);
+      expect(tester.takeException(), isNull);
     } finally {
       if (!summary.isCompleted) summary.complete();
       avatar.complete();
@@ -258,7 +270,9 @@ void main() {
   testWidgets('Home shows same-session saved rent and meals before refresh', (
     tester,
   ) async {
-    FlutterSecureStorage.setMockInitialValues({});
+    TimeService.configureForTesting(
+      clock: () => DateTime.utc(2026, 10, 15, 10),
+    );
     String encode(Map<String, Object> json) =>
         base64Url.encode(utf8.encode(jsonEncode(json))).replaceAll('=', '');
     final header = encode({'alg': 'HS256', 'typ': 'JWT'});
@@ -308,6 +322,7 @@ void main() {
       await waitForText(tester, 'Going');
       expect(find.text('Showing saved data.'), findsOneWidget);
       expect(find.text('Room 101 • Bed 1'), findsOneWidget);
+      expect(tester.takeException(), isNull);
     } finally {
       network.complete();
       await close(tester, transport);
@@ -405,6 +420,7 @@ void main() {
           ),
           hasLength(summaryReadsBeforeRetry + 1),
         );
+        expect(tester.takeException(), isNull);
       } finally {
         await close(tester, transport);
       }

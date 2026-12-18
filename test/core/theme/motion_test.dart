@@ -1,3 +1,7 @@
+import 'dart:ui' as ui;
+
+import 'package:animations/animations.dart';
+import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -912,6 +916,450 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'MotionPageRoute uses zero duration under reduced motion and avoids double easing',
+    (tester) async {
+      final reduced = ValueNotifier(true);
+      final navigator = GlobalKey<NavigatorState>();
+      addTearDown(reduced.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          navigatorKey: navigator,
+          theme: ThemeData(
+            platform: TargetPlatform.android,
+            pageTransitionsTheme: AppMotion.pageTransitions,
+          ),
+          builder: (context, child) => ValueListenableBuilder<bool>(
+            valueListenable: reduced,
+            builder: (context, value, _) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(disableAnimations: value),
+              child: child!,
+            ),
+          ),
+          home: const Scaffold(body: Text('Root page')),
+        ),
+      );
+
+      final route = MotionPageRoute<String>(
+        builder: (_) => const Scaffold(body: Text('Next page')),
+      );
+      final pushed = navigator.currentState!.push(route);
+      await tester.pump();
+      expect(route.transitionDuration, Duration.zero);
+      expect(route.reverseTransitionDuration, Duration.zero);
+      expect(find.text('Next page'), findsOneWidget);
+      expect(find.text('Root page'), findsNothing);
+
+      navigator.currentState!.pop('done');
+      await tester.pump();
+      expect(await pushed, 'done');
+      expect(find.text('Next page'), findsNothing);
+      expect(find.text('Root page'), findsOneWidget);
+
+      reduced.value = false;
+      await tester.pump();
+      final animatedRoute = MotionPageRoute<void>(
+        builder: (_) => const Scaffold(body: Text('Animated page')),
+      );
+      navigator.currentState!.push(animatedRoute);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      final transition = tester.widget<SharedAxisTransition>(
+        find.byType(SharedAxisTransition).last,
+      );
+      expect(identical(transition.animation, animatedRoute.animation), isTrue);
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'MotionSwitcher and MotionSize preserve child state across live reduced motion flips',
+    (tester) async {
+      final reduced = ValueNotifier(false);
+      final switcherChild = ValueNotifier<String>('one');
+      addTearDown(reduced.dispose);
+      addTearDown(switcherChild.dispose);
+
+      await tester.pumpWidget(
+        _harness(
+          Column(
+            children: [
+              const MotionSize(
+                duration: AppMotion.standard,
+                child: _CounterRow(id: 'size', onMount: _noop),
+              ),
+              ValueListenableBuilder<String>(
+                valueListenable: switcherChild,
+                builder: (context, label, _) => MotionSwitcher(
+                  animateSize: true,
+                  child: _CounterRow(
+                    key: ValueKey(label),
+                    id: 'switch-$label',
+                    onMount: _noop,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          reducedMotion: reduced,
+        ),
+      );
+
+      await tester.tap(find.text('Increment size'));
+      await tester.tap(find.text('Increment switch-one'));
+      await tester.pump();
+      expect(find.text('size count: 1'), findsOneWidget);
+      expect(find.text('switch-one count: 1'), findsOneWidget);
+
+      reduced.value = true;
+      await tester.pump();
+      expect(find.text('size count: 1'), findsOneWidget);
+      expect(find.text('switch-one count: 1'), findsOneWidget);
+
+      reduced.value = false;
+      await tester.pump();
+      expect(find.text('size count: 1'), findsOneWidget);
+      expect(find.text('switch-one count: 1'), findsOneWidget);
+
+      // Rapidly switch A -> B -> C mid-transition with keyed outgoing wrappers.
+      switcherChild.value = 'two';
+      await tester.pump(const Duration(milliseconds: 40));
+      switcherChild.value = 'three';
+      await tester.pump(const Duration(milliseconds: 40));
+      await tester.pumpAndSettle();
+      expect(find.text('switch-three count: 0'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'showMotionDialog propagates caller Directionality and MediaQuery without subscribing caller',
+    (tester) async {
+      var callerBuilds = 0;
+      final reduced = ValueNotifier(false);
+      addTearDown(reduced.dispose);
+      late BuildContext callerContext;
+      TextDirection? dialogDirection;
+      double? dialogTextScale;
+      final probe = _StaticCallerProbe(
+        onBuild: (ctx) {
+          callerBuilds++;
+          callerContext = ctx;
+        },
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          builder: (context, child) => ValueListenableBuilder<bool>(
+            valueListenable: reduced,
+            child: child,
+            builder: (context, isReduced, inner) => MediaQuery(
+              data: MediaQuery.of(context)
+                  .copyWith(disableAnimations: isReduced),
+              child: inner!,
+            ),
+          ),
+          home: Directionality(
+            textDirection: TextDirection.rtl,
+            child: Builder(
+              builder: (context) => MediaQuery(
+                data: MediaQuery.of(context)
+                    .copyWith(textScaler: const TextScaler.linear(2.0)),
+                child: probe,
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(callerBuilds, 1);
+
+      final dialogFuture = showMotionDialog<String>(
+        context: callerContext,
+        useRootNavigator: true,
+        builder: (context) {
+          dialogDirection = Directionality.of(context);
+          dialogTextScale = MediaQuery.textScalerOf(context).scale(10);
+          return AlertDialog(
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(context).pop('ok'),
+                child: const Text('Close'),
+              ),
+            ],
+          );
+        },
+      );
+      await tester.pumpAndSettle();
+      expect(dialogDirection, TextDirection.rtl);
+      expect(dialogTextScale, 20);
+
+      // Toggling disableAnimations must not rebuild caller via constructor subscription.
+      final buildsBeforeFlip = callerBuilds;
+      reduced.value = true;
+      await tester.pump();
+      expect(callerBuilds, buildsBeforeFlip);
+
+      await tester.tap(find.text('Close'));
+      await tester.pump();
+      expect(await dialogFuture, 'ok');
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'MotionPress resets hover on disable/reduced motion, respects TickerMode, and handles IconButton.onLongPress',
+    (tester) async {
+      final reduced = ValueNotifier(false);
+      final tickers = ValueNotifier(true);
+      addTearDown(reduced.dispose);
+      addTearDown(tickers.dispose);
+      const pressKey = ValueKey('hover-press');
+      const iconKey = ValueKey('icon-long-press');
+
+      await tester.pumpWidget(
+        _harness(
+          ValueListenableBuilder<bool>(
+            valueListenable: tickers,
+            builder: (context, enabled, _) => TickerMode(
+              enabled: enabled,
+              child: Column(
+                children: [
+                  MotionPress(
+                    key: pressKey,
+                    child: ElevatedButton(
+                      onPressed: () {},
+                      child: const Text('Hover me'),
+                    ),
+                  ),
+                  MotionPress(
+                    key: iconKey,
+                    child: IconButton(
+                      onPressed: null,
+                      onLongPress: () {},
+                      icon: const Icon(Icons.add),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          reducedMotion: reduced,
+        ),
+      );
+
+      final pointer = TestPointer(1, PointerDeviceKind.mouse);
+      await tester.sendEventToBinding(pointer.addPointer());
+      await tester.sendEventToBinding(
+        pointer.hover(tester.getCenter(find.text('Hover me'))),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(_pressScale(tester, pressKey), lessThan(1));
+
+      // Flip reduced motion on -> scale settles to 1 and hover is cleared.
+      reduced.value = true;
+      await tester.pump();
+      expect(_pressScale(tester, pressKey), 1);
+
+      // Flip reduced motion back off without onExit -> must not spring back to hover.
+      reduced.value = false;
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(_pressScale(tester, pressKey), 1);
+
+      // With TickerMode disabled, pointer down must not start a spring ticker.
+      tickers.value = false;
+      await tester.pump();
+      final disabledGesture = await tester.startGesture(
+        tester.getCenter(find.text('Hover me')),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(_pressScale(tester, pressKey), 1);
+      await disabledGesture.up();
+
+      // IconButton with onLongPress != null is treated as enabled by MotionPress.
+      tickers.value = true;
+      await tester.pump();
+      final iconGesture = await tester.startGesture(
+        tester.getCenter(find.byIcon(Icons.add)),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(_pressScale(tester, iconKey), lessThan(1));
+      await iconGesture.up();
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('MotionSliverList asserts unique keys in debug mode', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _harness(
+        CustomScrollView(
+          slivers: [
+            MotionSliverList<String>(
+              items: const ['dup', 'dup'],
+              itemKey: (item) => item,
+              itemBuilder: (context, item, _) => Text(item),
+            ),
+          ],
+        ),
+      ),
+    );
+    expect(tester.takeException(), isA<FlutterError>());
+  });
+
+  testWidgets('MotionSliverList prunes stale measured heights on removal', (
+    tester,
+  ) async {
+    final rows = ValueNotifier<List<(String, double)>>([
+      ('a', 40),
+      ('b', 120),
+      ('c', 40),
+    ]);
+    addTearDown(rows.dispose);
+    await tester.pumpWidget(
+      _harness(
+        ValueListenableBuilder<List<(String, double)>>(
+          valueListenable: rows,
+          builder: (context, items, _) => CustomScrollView(
+            slivers: [
+              MotionSliverList<(String, double)>(
+                items: items,
+                itemKey: (item) => item.$1,
+                itemBuilder: (context, item, _) =>
+                    SizedBox(height: item.$2, child: Text('Item ${item.$1}')),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Remove 'b' (120px) and verify clean exit, then re-insert 'b' at 30px and relocate.
+    rows.value = [('a', 40), ('c', 40)];
+    await tester.pumpAndSettle();
+    rows.value = [('a', 40), ('b', 30), ('c', 40)];
+    await tester.pumpAndSettle();
+    rows.value = [('b', 30), ('a', 40), ('c', 40)];
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(
+      find.byWidgetPredicate((w) => w is SizedBox && w.height == 120),
+      findsNothing,
+    );
+    expect(
+      find.byWidgetPredicate((w) => w is SizedBox && w.height == 30),
+      findsAtLeastNWidgets(1),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.getSize(find.text('Item b')).height, 30);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'MotionShimmer paints visible highlight in light and dark themes',
+    (tester) async {
+      for (final brightness in [Brightness.light, Brightness.dark]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeData(brightness: brightness),
+            home: const Scaffold(
+              body: Center(
+                child: SizedBox(
+                  width: 120,
+                  height: 40,
+                  child: MotionShimmer(child: SizedBox.expand()),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 250));
+        final customPaint = tester.widget<CustomPaint>(
+          find.descendant(
+            of: find.byType(MotionShimmer),
+            matching: find.byType(CustomPaint),
+          ),
+        );
+        final painter = customPaint.foregroundPainter!;
+        final bytes = await tester.runAsync(() async {
+          final recorder = ui.PictureRecorder();
+          final canvas = Canvas(recorder, const Rect.fromLTWH(0, 0, 120, 40));
+          painter.paint(canvas, const Size(120, 40));
+          final picture = recorder.endRecording();
+          final image = await picture.toImage(120, 40);
+          try {
+            final data = await image.toByteData(
+              format: ui.ImageByteFormat.rawStraightRgba,
+            );
+            return data!.buffer.asUint8List();
+          } finally {
+            image.dispose();
+            picture.dispose();
+          }
+        });
+        var maxAlpha = 0;
+        var hasDarkTint = false;
+        for (var i = 0; i < bytes!.length; i += 4) {
+          final a = bytes[i + 3];
+          if (a > maxAlpha) maxAlpha = a;
+          if (a > 0 && bytes[i] < 128) hasDarkTint = true;
+        }
+        expect(maxAlpha, greaterThan(0), reason: 'Visible in $brightness');
+        if (brightness == Brightness.light) {
+          expect(
+            hasDarkTint,
+            isTrue,
+            reason: 'Light mode shimmer must not be invisible white-on-white.',
+          );
+        }
+        await tester.pumpWidget(const SizedBox.shrink());
+        expect(tester.takeException(), isNull);
+      }
+    },
+  );
+
+  testWidgets(
+    'MotionPress ignores MouseRegion.onExit after the widget unmounts',
+    (tester) async {
+      await tester.pumpWidget(
+        _harness(
+          const Center(
+            child: MotionPress(
+              child: SizedBox(width: 100, height: 48, child: Text('Press')),
+            ),
+          ),
+        ),
+      );
+      final pointer = TestPointer(1, PointerDeviceKind.mouse);
+      await tester.sendEventToBinding(
+        pointer.hover(tester.getCenter(find.text('Press'))),
+      );
+      await tester.pump();
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+    },
+  );
+}
+
+void _noop() {}
+
+class _StaticCallerProbe extends StatelessWidget {
+  const _StaticCallerProbe({required this.onBuild});
+  final void Function(BuildContext context) onBuild;
+
+  @override
+  Widget build(BuildContext context) {
+    onBuild(context);
+    return const Scaffold(body: Text('Scoped host'));
+  }
 }
 
 class _TickingProbe extends StatefulWidget {

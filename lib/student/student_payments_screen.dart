@@ -1,17 +1,15 @@
 import 'dart:async';
-
-import 'package:material_ui/material_ui.dart';
-
-import '../core/theme/motion.dart';
+import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 
-import '../core/theme/app_theme.dart';
 import '../core/network/app_connectivity.dart';
 import '../core/services/time_service.dart';
+import '../core/state/tab_activity_scope.dart';
+import '../core/theme/motion.dart';
 import '../shared/widgets/app_state_widgets.dart';
 import '../shared/widgets/loading_skeletons.dart';
-import '../core/state/tab_activity_scope.dart';
 import 'payments/payment_config.dart';
 import 'payments/payments_controller.dart';
 import 'payments/payments_models.dart';
@@ -43,15 +41,12 @@ class StudentPaymentsScreen extends StatefulWidget {
 
 class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
   final PaymentsController _controller = PaymentsController();
-  final Listenable _themeChanges = Listenable.merge([
-    appThemeMode,
-    isBlackAndWhiteTheme,
-  ]);
   late final AppLifecycleListener _lifecycle;
 
   int _selectedTab = 0;
   bool _launchingPayment = false;
   bool _paymentSheetOpen = false;
+  bool _receiptDialogOpen = false;
 
   bool get _hasCurrentBalance =>
       widget.accountVerified &&
@@ -104,27 +99,38 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
   }
 
   Future<void> _openPaymentSheet({bool showQr = false}) async {
-    if (_paymentSheetOpen || !mounted || !_hasCurrentBalance) return;
+    if (_paymentSheetOpen ||
+        _launchingPayment ||
+        !mounted ||
+        !_hasCurrentBalance) {
+      return;
+    }
     final currentData = _controller.data!;
     if (!currentData.hasDues) return;
     _paymentSheetOpen = true;
     unawaited(HapticFeedback.mediumImpact());
     final now = TimeService.now();
+    UpiApp? selected;
     try {
-      await PaymentMethodSheet.show(
+      selected = await PaymentMethodSheet.show(
         context,
         billingLabel: currentData.billingLabel(now),
         request: _requestFor(currentData, now),
         showQr: showQr,
-        onSelect: (app) => _payWith(app),
       );
     } finally {
       _paymentSheetOpen = false;
     }
+    if (selected != null && mounted) {
+      await _payWith(selected);
+    }
   }
 
   Future<void> _payWith(UpiApp app) async {
-    if (_launchingPayment || !mounted || !_hasCurrentBalance) {
+    if (_paymentSheetOpen ||
+        _launchingPayment ||
+        !mounted ||
+        !_hasCurrentBalance) {
       return;
     }
     final currentData = _controller.data!;
@@ -178,12 +184,21 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
               '${HostelPaymentConfig.upiId} (${HostelPaymentConfig.payeeName}).'
         : 'Hi, all hostel dues for $who are cleared as of '
               '${PaymentDates.full.format(now)}.';
-    copyWithFeedback(context, text, 'Payment note');
+    unawaited(copyWithFeedback(context, text, 'Payment note'));
   }
 
-  void _openReceipt(RentInvoice invoice, ResidentProfile profile) {
-    HapticFeedback.lightImpact();
-    ReceiptDialog.show(context, invoice: invoice, profile: profile);
+  Future<void> _openReceipt(
+    RentInvoice invoice,
+    ResidentProfile profile,
+  ) async {
+    if (_receiptDialogOpen || !mounted) return;
+    _receiptDialogOpen = true;
+    unawaited(HapticFeedback.lightImpact());
+    try {
+      await ReceiptDialog.show(context, invoice: invoice, profile: profile);
+    } finally {
+      _receiptDialogOpen = false;
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -192,33 +207,25 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    // Rebuild the palette only when the theme actually changes. Previously
-    // this screen never listened to theme changes, so a `const` instance in
-    // the dashboard's IndexedStack could keep stale colours.
-    return ListenableBuilder(
-      listenable: _themeChanges,
-      builder: (context, _) {
-        final palette = PaymentsPalette.resolve();
-        return PaymentsTheme(
-          palette: palette,
-          child: Scaffold(
-            backgroundColor: Colors.transparent,
-            body: SafeArea(
-              bottom: false,
-              child: Align(
-                alignment: Alignment.topCenter,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 960),
-                  child: ListenableBuilder(
-                    listenable: _controller,
-                    builder: (context, _) => _buildBody(context),
-                  ),
-                ),
+    final palette = PaymentsPalette.resolve(context);
+    return PaymentsTheme(
+      palette: palette,
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        body: SafeArea(
+          bottom: false,
+          child: Align(
+            alignment: Alignment.topCenter,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 960),
+              child: ListenableBuilder(
+                listenable: _controller,
+                builder: (context, _) => _buildBody(context),
               ),
             ),
           ),
-        );
-      },
+        ),
+      ),
     );
   }
 
@@ -279,14 +286,14 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
                                 onPayWith: _payWith,
                                 onShare: () => _shareWithParent(data),
                                 onOpenReceipt: (inv) =>
-                                    _openReceipt(inv, data.profile),
+                                    unawaited(_openReceipt(inv, data.profile)),
                               )
                             : HistoryTab(
                                 key: const ValueKey('history'),
                                 snapshot: data,
                                 now: now,
                                 onOpenReceipt: (inv) =>
-                                    _openReceipt(inv, data.profile),
+                                    unawaited(_openReceipt(inv, data.profile)),
                               ),
                       ),
                     ),
@@ -323,16 +330,18 @@ class _DuesTab extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final primary = snapshot.primaryInvoice;
-    final bottomPadding = (MediaQuery.paddingOf(context).bottom + 16)
-        .clamp(100.0, double.infinity)
-        .toDouble();
+    final isDesktopRail = MediaQuery.sizeOf(context).width >= 1000;
+    final bottomPadding = math.max(
+      MediaQuery.paddingOf(context).bottom + 16,
+      isDesktopRail ? 16.0 : 100.0,
+    );
 
     return ListView(
       key: const PageStorageKey('payments-dues'),
       physics: const AlwaysScrollableScrollPhysics(
         parent: BouncingScrollPhysics(),
       ),
-      padding: EdgeInsets.fromLTRB(20, 16, 20, bottomPadding),
+      padding: EdgeInsetsDirectional.fromSTEB(20, 16, 20, bottomPadding),
       children: [
         MotionEntrance(
           index: 1,

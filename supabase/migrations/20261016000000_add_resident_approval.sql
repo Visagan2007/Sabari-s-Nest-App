@@ -12,13 +12,15 @@ ALTER TABLE public.profiles
 ADD COLUMN IF NOT EXISTS is_approved BOOLEAN;
 
 -- 2. Grandfather all existing profiles so existing active residents are not locked out
+--    (backfill must run before SET NOT NULL)
 UPDATE public.profiles
 SET is_approved = true
 WHERE is_approved IS NULL;
 
--- 3. Ensure default is false for all subsequent inserts
+-- 3. Ensure default is false and non-nullable for all subsequent inserts
 ALTER TABLE public.profiles
-ALTER COLUMN is_approved SET DEFAULT false;
+ALTER COLUMN is_approved SET DEFAULT false,
+ALTER COLUMN is_approved SET NOT NULL;
 
 -- 4. Index for quick fetching of pending approvals
 CREATE INDEX IF NOT EXISTS idx_profiles_pending_approvals
@@ -53,3 +55,5 @@ BEGIN
   RETURN NEW;
 END;
 $$;
+
+REVOKE ALL ON FUNCTION public.handle_new_user() FROM PUBLIC, anon, authenticated;

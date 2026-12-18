@@ -5,8 +5,10 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hostel_admin/app/account_write_guard.dart';
 import 'package:hostel_admin/core/network/app_connectivity.dart';
 import 'package:hostel_admin/core/network/app_failure.dart';
+import 'package:hostel_admin/core/services/time_service.dart';
 import 'package:hostel_admin/core/state/refresh_coordinator.dart';
 import 'package:hostel_admin/core/state/tab_activity_scope.dart';
 import 'package:hostel_admin/student/payments/payments_repository.dart';
@@ -15,6 +17,15 @@ import 'package:http/testing.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 void main() {
+  setUp(() {
+    FlutterSecureStorage.setMockInitialValues({});
+    AccountWriteGuard.instance.verified = false;
+    TimeService.resetForTesting();
+    addTearDown(() {
+      AccountWriteGuard.instance.verified = false;
+      TimeService.resetForTesting();
+    });
+  });
   testWidgets('hidden realtime bursts refresh once when the tab is shown', (
     tester,
   ) async {
@@ -73,6 +84,11 @@ void main() {
   testWidgets('bound coordinators follow scope and foreground state', (
     tester,
   ) async {
+    addTearDown(
+      () => tester.binding.handleAppLifecycleStateChanged(
+        AppLifecycleState.resumed,
+      ),
+    );
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     var reads = 0;
     final coordinator = RefreshCoordinator(() async => reads++);
@@ -102,6 +118,11 @@ void main() {
   testWidgets('automatic refresh waits offline and runs once on reconnect', (
     tester,
   ) async {
+    addTearDown(
+      () => tester.binding.handleAppLifecycleStateChanged(
+        AppLifecycleState.resumed,
+      ),
+    );
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     final changes = StreamController<List<ConnectivityResult>>(sync: true);
     final connectivity = AppConnectivity(
@@ -259,7 +280,6 @@ void main() {
 
   test('replayed auth events and token rotation preserve only the current sign-in', () async {
     TestWidgetsFlutterBinding.ensureInitialized();
-    FlutterSecureStorage.setMockInitialValues({});
     const userId = 'resident-1';
     var sessionId = 0;
     var tokenVersion = 0;

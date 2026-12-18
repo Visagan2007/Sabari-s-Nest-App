@@ -1,12 +1,13 @@
 {
+    "id": ".",
     "name": "Sabari's Nest",
     "short_name": "Sabari's Nest",
     "start_url": ".",
+    "scope": ".",
     "display": "standalone",
-    "background_color": "#3A655B",
+    "background_color": "#F8FAF9",
     "theme_color": "#3A655B",
-    "description": "Sabari's Nest - Hostel management app for students. View room details, pay rent, submit complaints, and request outpasses.",
-    "orientation": "portrait-primary",
+    "description": "Sabari's Nest - Hostel management portal for residents and staff. View room details, manage rent, track complaints, and handle outpasses.",
     "prefer_related_applications": false,
     "icons": [
         {

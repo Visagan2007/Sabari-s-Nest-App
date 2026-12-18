@@ -1,8 +1,9 @@
+import 'dart:async';
+
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/theme/motion.dart';
-
-import 'package:flutter/services.dart';
 
 import '../../../shared/widgets/bouncing_button.dart';
 import '../payments_models.dart';
@@ -50,11 +51,29 @@ class _HistoryTabState extends State<HistoryTab> {
     HistoryFilter.pending => widget.snapshot.unpaid,
   };
 
+  List<({String key, RentInvoice invoice})> _keyedItems(
+    List<RentInvoice> items,
+  ) {
+    final counts = <String, int>{};
+    return [
+      for (final inv in items)
+        () {
+          final base = inv.id.isEmpty ? '_anon' : inv.id;
+          final n = counts.update(base, (v) => v + 1, ifAbsent: () => 0);
+          return (key: n == 0 ? base : '$base#$n', invoice: inv);
+        }(),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     final items = _itemsFor(_filter);
+    final keyedItems = _keyedItems(items);
     final bottomPadding = (MediaQuery.paddingOf(context).bottom + 16)
         .clamp(100.0, double.infinity)
+        .toDouble();
+    final sliverBottomPadding = (bottomPadding - 10)
+        .clamp(0.0, double.infinity)
         .toDouble();
 
     return CustomScrollView(
@@ -77,20 +96,18 @@ class _HistoryTabState extends State<HistoryTab> {
             child: MotionEntrance(
               index: 1,
               child: Wrap(
+                spacing: 8,
                 runSpacing: 8,
                 children: [
                   for (final f in HistoryFilter.values)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 8),
-                      child: _FilterChip(
-                        label: '${f.label} (${_itemsFor(f).length})',
-                        selected: f == _filter,
-                        onTap: () {
-                          if (f == _filter) return;
-                          HapticFeedback.selectionClick();
-                          setState(() => _filter = f);
-                        },
-                      ),
+                    _FilterChip(
+                      label: '${f.label} (${_itemsFor(f).length})',
+                      selected: f == _filter,
+                      onTap: () {
+                        if (f == _filter) return;
+                        unawaited(HapticFeedback.selectionClick());
+                        setState(() => _filter = f);
+                      },
                     ),
                 ],
               ),
@@ -98,13 +115,13 @@ class _HistoryTabState extends State<HistoryTab> {
           ),
         ),
         SliverPadding(
-          padding: EdgeInsets.fromLTRB(20, 0, 20, bottomPadding),
+          padding: EdgeInsets.fromLTRB(20, 0, 20, sliverBottomPadding),
           sliver: SliverMainAxisGroup(
             slivers: [
               SliverToBoxAdapter(
                 child: MotionSwitcher(
                   animateSize: true,
-                  child: items.isEmpty
+                  child: keyedItems.isEmpty
                       ? const Padding(
                           key: ValueKey('empty-receipts'),
                           padding: EdgeInsets.only(top: 14),
@@ -113,17 +130,15 @@ class _HistoryTabState extends State<HistoryTab> {
                       : const SizedBox.shrink(key: ValueKey('has-receipts')),
                 ),
               ),
-              MotionSliverList<RentInvoice>(
-                items: items,
-                itemKey: (invoice) => invoice.id,
-                itemBuilder: (context, invoice, index) => Padding(
-                  padding: EdgeInsets.only(
-                    bottom: index < items.length - 1 ? 10 : 0,
-                  ),
+              MotionSliverList<({String key, RentInvoice invoice})>(
+                items: keyedItems,
+                itemKey: (entry) => entry.key,
+                itemBuilder: (context, entry, _) => Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
                   child: ReceiptCard(
-                    invoice: invoice,
+                    invoice: entry.invoice,
                     now: widget.now,
-                    onOpen: () => widget.onOpenReceipt(invoice),
+                    onOpen: () => widget.onOpenReceipt(entry.invoice),
                   ),
                 ),
               ),
@@ -218,7 +233,11 @@ class _StatItem extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 3),
-          Text(label, style: TextStyle(color: p.ink500, fontSize: 11)),
+          Text(
+            label,
+            textAlign: TextAlign.center,
+            style: TextStyle(color: p.ink500, fontSize: 11),
+          ),
         ],
       ),
     );
@@ -239,15 +258,15 @@ class _FilterChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = PaymentsTheme.of(context);
-    return Semantics(
-      button: true,
-      selected: selected,
-      child: BouncingButton(
-        onTap: onTap,
+    return BouncingButton(
+      onTap: onTap,
+      child: Semantics(
+        selected: selected,
         child: AnimatedContainer(
           duration: AppMotion.durationOf(context, AppMotion.micro),
           curve: AppMotion.enter,
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6.5),
+          constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
           decoration: BoxDecoration(
             color: selected
                 ? (p.isDark ? p.brand.withValues(alpha: 0.15) : p.mint100)
@@ -258,12 +277,15 @@ class _FilterChip extends StatelessWidget {
               width: 1.2,
             ),
           ),
-          child: Text(
-            label,
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-              color: selected ? p.brand : p.ink700,
+          child: Center(
+            widthFactor: 1,
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: selected ? p.brand : p.ink700,
+              ),
             ),
           ),
         ),
@@ -279,7 +301,7 @@ class _EmptyState extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = PaymentsTheme.of(context);
     return Container(
-      margin: const EdgeInsets.only(top: 16),
+      width: double.infinity,
       padding: const EdgeInsets.all(32),
       decoration: BoxDecoration(
         color: p.surface0,
@@ -288,7 +310,7 @@ class _EmptyState extends StatelessWidget {
       ),
       child: Column(
         children: [
-          Icon(Icons.receipt_outlined, size: 48, color: p.ink300),
+          Icon(Icons.receipt_outlined, size: 48, color: p.ink500),
           const SizedBox(height: 12),
           Text(
             'No receipts match filter',
@@ -297,6 +319,7 @@ class _EmptyState extends StatelessWidget {
               fontSize: 15,
               color: p.ink900,
             ),
+            textAlign: TextAlign.center,
           ),
           const SizedBox(height: 4),
           Text(

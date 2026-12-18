@@ -18,18 +18,18 @@ class AuthSessionState extends ChangeNotifier {
 
   late final StreamSubscription<AuthState> _subscription;
   Session? _session;
-  Object? _error;
+  AuthChangeEvent? _event;
   bool _expired = false;
   bool _disposed = false;
 
   Session? get session => _session;
-  Object? get error => _error;
+  AuthChangeEvent? get event => _event;
   bool get expired => _expired;
 
   void _onState(AuthState state) {
     if (_disposed) return;
     _session = state.session;
-    _error = null;
+    _event = state.event;
     _expired =
         state.event == AuthChangeEvent.signedOut &&
         (state.signOutReason == SignOutReason.sessionExpired ||
@@ -40,7 +40,7 @@ class AuthSessionState extends ChangeNotifier {
   void _onError(Object error, StackTrace stack) {
     if (_disposed) return;
     reportAppError(error, source: 'Auth session observation');
-    _error = error;
+    _event = null;
     if (AppFailure.from(error).requiresSignIn) _expired = true;
     notifyListeners();
   }

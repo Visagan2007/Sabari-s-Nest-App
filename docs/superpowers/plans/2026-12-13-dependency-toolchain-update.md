@@ -1,5 +1,8 @@
 # Dependency & Toolchain Update Implementation Plan
 
+> [!NOTE]
+> **Historical snapshot (2026-12-13):** Records the December 2026 Flutter/Dart/Android toolchain upgrade. Later codebase audit tasks expanded `lib/` and `test/`, retired `liquid_glass_ripple.frag`, and confirmed `graphify-out/` is local-only and gitignored.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Upgrade Sabari's Nest's local Flutter/Dart SDK, pub dependencies, Android build toolchain, formatting, documentation, skills/CLI tooling, and Graphify knowledge graph to December 2026 stable releases and pass full cross-platform verification.
@@ -8,7 +11,7 @@
 
 **Tech Stack:** Flutter `3.50.3`, Dart `3.14.3`, `material_ui ^1.13.0`, `cupertino_ui ^1.1.8`, `http ^1.7.0`, `onesignal_flutter ^5.9.0`, `supabase_flutter ^2.18.5`, Gradle `9.9.4`, AGP `9.5.3`, Kotlin `2.5.0`, Graphify `0.9.129`, PowerShell verification (`tooling/verify.ps1`).
 
-**Spec:** [2026-12-13-dependency-toolchain-update-design.md](../../specs/2026-12-13-dependency-toolchain-update-design.md)
+**Spec:** [2026-12-13-dependency-toolchain-update-design.md](../specs/2026-12-13-dependency-toolchain-update-design.md)
 
 ## Global Constraints
 - Stay strictly on stable channels/releases (`Flutter 3.50.3` / `Dart 3.14.3`, Gradle `9.9.4`, AGP `9.5.3`, Kotlin `2.5.0` if supported by FGP; no `3.51+` pre-release, no `supabase_flutter 3.0.0-dev`, no `AGP 9.6.0-alpha`).
@@ -29,16 +32,16 @@
 ### Task 1: Upgrade Local Flutter & Dart SDK
 
 **Files:**
-- Inspect/Verify: `C:\Users\Visagan\flutter` (external SDK installation)
+- Inspect/Verify: `<FLUTTER_SDK>` (external local Flutter SDK installation)
 - Verify constraint compatibility: `pubspec.yaml:6-7`
 
 **Interfaces:**
-- Consumes: Clean local `stable` checkout in `C:\Users\Visagan\flutter`
+- Consumes: Clean local `stable` checkout in `<FLUTTER_SDK>`
 - Produces: Active `Flutter 3.50.3` and `Dart 3.14.3` toolchain on `PATH`
 
 - [ ] **Step 1: Verify local Flutter channel and clean SDK git state**
 
-Run: `flutter channel; git -C C:\Users\Visagan\flutter status -sb`
+Run: `flutter channel; git -C <FLUTTER_SDK> status -sb`
 Expected: Active channel is `* stable` and no dirty tracked files exist in the Flutter SDK directory.
 
 - [ ] **Step 2: Upgrade Flutter SDK to `3.50.3`**
@@ -48,7 +51,7 @@ Expected: Command completes with exit code 0 on `stable`.
 
 - [ ] **Step 3: Verify upgraded SDK versions and inspect updated Android template/version checker**
 
-Run: `flutter --version; Get-Content C:\Users\Visagan\flutter\packages\flutter_tools\gradle\src\main\kotlin\DependencyVersionChecker.kt | Select-String -Pattern "warnGradleVersion|warnAGPVersion|firstUnsupportedAGPMajorVersion|warnKGPVersion"`
+Run: `flutter --version; Get-Content <FLUTTER_SDK>\packages\flutter_tools\gradle\src\main\kotlin\DependencyVersionChecker.kt | Select-String -Pattern "warnGradleVersion|warnAGPVersion|firstUnsupportedAGPMajorVersion|warnKGPVersion"`
 Expected: `Flutter 3.50.3 • channel stable`, `Dart 3.14.3`, and confirmed supported Gradle/AGP/KGP bounds.
 
 ---

@@ -9,23 +9,29 @@ class AccountWriteGuard {
   static final instance = AccountWriteGuard();
 
   bool verified = false;
+  int _wrapEpoch = 0;
 
   http.Client wrap(
     Uri projectUri, {
     http.Client? inner,
     Duration authTimeout = const Duration(seconds: 20),
-  }) => _AccountServiceClient(
-    projectUri,
-    this,
-    inner ?? http.Client(),
-    authTimeout,
-  );
+  }) {
+    verified = false;
+    return _AccountServiceClient(
+      projectUri,
+      this,
+      ++_wrapEpoch,
+      inner ?? http.Client(),
+      authTimeout,
+    );
+  }
 }
 
 class _AccountServiceClient extends http.BaseClient {
   _AccountServiceClient(
     Uri projectUri,
     this._guard,
+    this._epoch,
     this._inner,
     this._authTimeout,
   ) : _origin = projectUri.origin,
@@ -34,9 +40,11 @@ class _AccountServiceClient extends http.BaseClient {
   final String _origin;
   final String _basePath;
   final AccountWriteGuard _guard;
+  final int _epoch;
   final http.Client _inner;
   final Duration _authTimeout;
 
+  static const _signupTimeout = Duration(seconds: 15);
   static const _readMethods = {'GET', 'HEAD', 'OPTIONS'};
   static const _readRpcs = {
     '/rest/v1/rpc/get_my_payment_summary',
@@ -47,26 +55,31 @@ class _AccountServiceClient extends http.BaseClient {
   Future<http.StreamedResponse> send(http.BaseRequest request) {
     final url = request.url;
     final path = url.path;
-    if (url.origin == _origin &&
-        request.method == 'POST' &&
-        request is http.Request) {
+    final method = request.method.toUpperCase();
+    if (url.origin == _origin && method == 'POST' && request is http.Request) {
       if (path == '$_basePath/auth/v1/token' &&
           const {
             'password',
             'refresh_token',
           }.contains(url.queryParameters['grant_type'])) {
-        return _sendAuth(request, _authTimeout);
+        return _sendAuth(request, method, _authTimeout);
+      }
+      if (path == '$_basePath/auth/v1/signup') {
+        final signupTimeout = _authTimeout < _signupTimeout
+            ? _authTimeout
+            : _signupTimeout;
+        return _sendAuth(request, method, signupTimeout);
       }
       if (path == '$_basePath/auth/v1/logout') {
-        return _sendAuth(request, const Duration(seconds: 8));
+        return _sendAuth(request, method, const Duration(seconds: 8));
       }
     }
-    if (_guard.verified ||
+    if ((_guard.verified && _guard._wrapEpoch == _epoch) ||
         url.origin != _origin ||
         !path.startsWith('$_basePath/') ||
-        _readMethods.contains(request.method) ||
+        _readMethods.contains(method) ||
         path.startsWith('$_basePath/auth/v1/') ||
-        (request.method == 'POST' &&
+        (method == 'POST' &&
             _readRpcs.contains(path.substring(_basePath.length)))) {
       return _inner.send(request);
     }
@@ -75,26 +88,33 @@ class _AccountServiceClient extends http.BaseClient {
 
   Future<http.StreamedResponse> _sendAuth(
     http.Request request,
+    String method,
     Duration timeout,
   ) {
     final abort = Completer<void>();
+    if (request case http.Abortable(:final abortTrigger?)) {
+      unawaited(
+        abortTrigger
+            .whenComplete(() {
+              if (!abort.isCompleted) abort.complete();
+            })
+            .catchError((Object _, StackTrace _) {}),
+      );
+    }
     final attempt =
-        http.AbortableRequest(
-            request.method,
-            request.url,
-            abortTrigger: abort.future,
-          )
+        http.AbortableRequest(method, request.url, abortTrigger: abort.future)
           ..headers.addAll(request.headers)
           ..bodyBytes = request.bodyBytes
           ..followRedirects = request.followRedirects
           ..maxRedirects = request.maxRedirects
           ..persistentConnection = request.persistentConnection;
-    // GoTrue saves a successful password response as soon as it reads the
-    // body. Bound the full exchange before handing any response to the SDK.
+    // GoTrue saves a successful password or autoconfirm signup response as
+    // soon as it reads the body. Bound the full exchange before handing any
+    // response to the SDK.
     return _bufferResponse(attempt).timeout(
       timeout,
       onTimeout: () {
-        abort.complete();
+        if (!abort.isCompleted) abort.complete();
         throw const AccountRequestTimeoutException();
       },
     );
@@ -116,5 +136,8 @@ class _AccountServiceClient extends http.BaseClient {
   }
 
   @override
-  void close() => _inner.close();
+  void close() {
+    if (_guard._wrapEpoch == _epoch) _guard.verified = false;
+    _inner.close();
+  }
 }

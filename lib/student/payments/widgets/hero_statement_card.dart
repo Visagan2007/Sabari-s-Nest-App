@@ -92,7 +92,7 @@ class HeroStatementCard extends StatelessWidget {
                   MotionSwitcher(
                     retainOutgoing: false,
                     child: KeyedSubtree(
-                      key: ValueKey(status.label),
+                      key: ValueKey((status.tone, status.label)),
                       child: _StatusBadge(
                         label: status.label,
                         color: statusColor,
@@ -282,7 +282,7 @@ class _BillRow extends StatelessWidget {
           child: Text(
             label,
             style: TextStyle(
-              color: muted ? Colors.white54 : Colors.white70,
+              color: Colors.white70,
               fontSize: muted ? 11.5 : 12.5,
             ),
           ),
@@ -477,7 +477,8 @@ class _GhostAction extends StatelessWidget {
       child: Opacity(
         opacity: enabled ? 1 : 0.45,
         child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 10),
+          constraints: const BoxConstraints(minHeight: 48),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
           decoration: BoxDecoration(
             color: Colors.white.withValues(alpha: 0.1),
             borderRadius: BorderRadius.circular(10),

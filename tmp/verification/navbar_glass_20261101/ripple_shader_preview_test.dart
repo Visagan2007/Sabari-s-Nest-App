@@ -1,15 +1,32 @@
 import 'dart:io';
 import 'dart:ui' as ui;
 
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hostel_admin/shared/glass/liquid_glass_navigation_bar.dart';
+import 'package:material_ui/material_ui.dart';
+
+const _configuredOutputDir = String.fromEnvironment('OUTPUT_DIR');
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   testWidgets('capture native water displacement with a real image sampler', (
     tester,
   ) async {
+    final configured = _configuredOutputDir.trim();
+    final useTempDir = configured.isEmpty;
+    final outDir = useTempDir
+        ? Directory.systemTemp.createTempSync('sabari_preview_')
+        : Directory(configured);
+    if (!outDir.existsSync()) {
+      outDir.createSync(recursive: true);
+    }
+    if (useTempDir) {
+      addTearDown(() {
+        if (outDir.existsSync()) {
+          outDir.deleteSync(recursive: true);
+        }
+      });
+    }
     await tester.runAsync(() async {
       const width = 400.0;
       const height = 160.0;
@@ -69,11 +86,15 @@ void main() {
         );
       }
       final inputPicture = inputRecorder.endRecording();
-      final input = await inputPicture.toImage(
-        (width * ratio).round(),
-        (height * ratio).round(),
-      );
-      inputPicture.dispose();
+      final ui.Image input;
+      try {
+        input = await inputPicture.toImage(
+          (width * ratio).round(),
+          (height * ratio).round(),
+        );
+      } finally {
+        inputPicture.dispose();
+      }
       final program = await ui.FragmentProgram.fromAsset(
         'shaders/liquid_glass.frag',
       );
@@ -81,65 +102,69 @@ void main() {
         for (var frame = 0; frame <= 45; frame++) {
           final progress = frame / 45;
           final shader = program.fragmentShader();
-          final values = <double>[
-            width * ratio,
-            height * ratio,
-            bounds.left * ratio,
-            bounds.top * ratio,
-            bounds.width * ratio,
-            bounds.height * ratio,
-            ratio,
-            1000,
-            1000,
-            40,
-            60,
-            0,
-            0,
-            0,
-            settings.edgeIntensity,
-            settings.rimIntensity,
-            settings.baseIntensity,
-            settings.cornerBoost,
-            settings.edgeDistance,
-            settings.rimDistance,
-            settings.baseDistance,
-            settings.rippleEffect,
-            0,
-            origin.dx * ratio,
-            origin.dy * ratio,
-            progress,
-            1,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-          ];
-          for (var index = 0; index < values.length; index++) {
-            shader.setFloat(index, values[index]);
-          }
-          shader.setImageSampler(0, input);
-          final recorder = ui.PictureRecorder();
-          Canvas(recorder).drawRect(
-            const Rect.fromLTWH(0, 0, width * ratio, height * ratio),
-            Paint()..shader = shader,
-          );
-          final picture = recorder.endRecording();
-          final image = await picture.toImage(
-            (width * ratio).round(),
-            (height * ratio).round(),
-          );
+          ui.Picture? picture;
+          ui.Image? image;
           try {
+            final values = <double>[
+              width * ratio,
+              height * ratio,
+              bounds.left * ratio,
+              bounds.top * ratio,
+              bounds.width * ratio,
+              bounds.height * ratio,
+              ratio,
+              1000,
+              1000,
+              40,
+              60,
+              0,
+              0,
+              0,
+              settings.edgeIntensity,
+              settings.rimIntensity,
+              settings.baseIntensity,
+              settings.cornerBoost,
+              settings.edgeDistance,
+              settings.rimDistance,
+              settings.baseDistance,
+              settings.rippleEffect,
+              0,
+              origin.dx * ratio,
+              origin.dy * ratio,
+              progress,
+              1,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+            ];
+            for (var index = 0; index < values.length; index++) {
+              shader.setFloat(index, values[index]);
+            }
+            shader.setImageSampler(0, input);
+            final recorder = ui.PictureRecorder();
+            Canvas(recorder).drawRect(
+              const Rect.fromLTWH(0, 0, width * ratio, height * ratio),
+              Paint()..shader = shader,
+            );
+            picture = recorder.endRecording();
+            image = await picture.toImage(
+              (width * ratio).round(),
+              (height * ratio).round(),
+            );
             final data = await image.toByteData(format: ui.ImageByteFormat.png);
+            expect(data, isNotNull);
+            expect(data!.lengthInBytes, greaterThan(0));
             await File(
-              'tmp/verification/navbar_glass_20261101/native_wave_${frame.toString().padLeft(3, '0')}.png',
-            ).writeAsBytes(data!.buffer.asUint8List());
+              '${outDir.path}/native_wave_${frame.toString().padLeft(3, '0')}.png',
+            ).writeAsBytes(data.buffer.asUint8List());
           } finally {
-            image.dispose();
-            picture.dispose();
+            image?.dispose();
+            picture?.dispose();
             shader.dispose();
           }
         }
@@ -147,5 +172,6 @@ void main() {
         input.dispose();
       }
     });
+    expect(tester.takeException(), isNull);
   });
 }

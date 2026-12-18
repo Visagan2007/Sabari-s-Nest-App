@@ -1,5 +1,8 @@
 # Root `.gitignore` Update Design (2026-12-13)
 
+> [!NOTE]
+> **Historical snapshot (2026-12-13):** Records the root `.gitignore` update prior to later audit refinements.
+
 ## Intent & Why
 Bring root `.gitignore` up to date with Sabari's Nest's current Flutter `3.50.3` / Dart `3.14.3` toolchain, Android Gradle (`HeapDumpOnOutOfMemoryError`, APK v4 signatures), Apple/OneSignal SPM push keys, Windows Visual Studio files, Python/Graphify tooling, Playwright/verification renders, and Superpowers agent workspaces — while removing contradictory template boilerplate.
 

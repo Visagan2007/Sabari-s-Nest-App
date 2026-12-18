@@ -1,11 +1,8 @@
-import 'dart:ui' as ui;
-
 import 'package:material_ui/material_ui.dart';
 
-import '../../core/theme/motion.dart';
-import '../glass/liquid_glass_capture.dart';
-import '../glass/liquid_glass_navigation_bar.dart';
 import '../../core/state/tab_activity_scope.dart';
+import '../../core/theme/motion.dart';
+import '../glass/liquid_glass_navigation_bar.dart';
 
 /// Keeps the content in the same element position when navigation changes size.
 /// Resizing a desktop window must not recreate tabs or their entered values.
@@ -37,56 +34,6 @@ class AdaptiveNavigationScaffold extends StatefulWidget {
 class _AdaptiveNavigationScaffoldState
     extends State<AdaptiveNavigationScaffold> {
   final _bodyKey = GlobalKey();
-  final _captureKey = GlobalKey();
-
-  Future<LiquidGlassSnapshot?> _captureBackdrop(Rect globalBounds) async {
-    if (!mounted || globalBounds.isEmpty || !globalBounds.isFinite) return null;
-    var boundary = _captureKey.currentContext?.findRenderObject();
-    if (boundary is! RenderLiquidGlassCaptureBoundary) return null;
-    if (boundary.debugNeedsPaint) {
-      await WidgetsBinding.instance.endOfFrame;
-      if (!mounted) return null;
-      boundary = _captureKey.currentContext?.findRenderObject();
-      if (boundary is! RenderLiquidGlassCaptureBoundary ||
-          boundary.debugNeedsPaint) {
-        return null;
-      }
-    }
-    final localBounds = Rect.fromPoints(
-      boundary.globalToLocal(globalBounds.topLeft),
-      boundary.globalToLocal(globalBounds.bottomRight),
-    );
-    final pixelRatio = MediaQuery.devicePixelRatioOf(context).clamp(1.0, 2.0);
-    final background =
-        widget.backgroundColor ?? Theme.of(context).colorScheme.surface;
-    final captured = await boundary.capture(
-      localBounds,
-      pixelRatio: pixelRatio,
-    );
-    ui.Picture? picture;
-    ui.Image? composite;
-    try {
-      if (!mounted) return null;
-      final recorder = ui.PictureRecorder();
-      final canvas = Canvas(recorder);
-      canvas.drawColor(background, BlendMode.src);
-      canvas.drawImage(captured, Offset.zero, Paint());
-      picture = recorder.endRecording();
-      composite = await picture.toImage(captured.width, captured.height);
-      if (!mounted) return null;
-      final snapshot = LiquidGlassSnapshot(
-        image: composite,
-        bounds: globalBounds,
-        pixelRatio: pixelRatio,
-      );
-      composite = null;
-      return snapshot;
-    } finally {
-      captured.dispose();
-      picture?.dispose();
-      composite?.dispose();
-    }
-  }
 
   void _scrollToTop() {
     final positions = <ScrollPosition>{};
@@ -115,6 +62,7 @@ class _AdaptiveNavigationScaffoldState
         MediaQuery.accessibleNavigationOf(context);
     for (final position in positions) {
       if (!position.hasPixels || !position.hasContentDimensions) continue;
+      if (position.pixels == position.minScrollExtent) continue;
       if (reduced) {
         position.jumpTo(position.minScrollExtent);
       } else {
@@ -140,58 +88,56 @@ class _AdaptiveNavigationScaffoldState
     builder: (context, constraints) {
       final wide = constraints.maxWidth >= 1000;
       final extended = constraints.maxWidth >= 1280;
+      final isRtl = Directionality.of(context) == TextDirection.rtl;
+      final textScaler = MediaQuery.textScalerOf(context);
       final scheme = Theme.of(context).colorScheme;
       return Scaffold(
         appBar: widget.appBar,
         backgroundColor: widget.backgroundColor,
         extendBody: widget.extendBody && !wide,
-        body: LiquidGlassCaptureBoundary(
-          key: _captureKey,
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (wide)
-                DecoratedBox(
-                  decoration: BoxDecoration(
-                    border: Border(
-                      right: BorderSide(color: scheme.outlineVariant),
-                    ),
+        body: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (wide)
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  border: BorderDirectional(
+                    end: BorderSide(color: scheme.outlineVariant),
                   ),
-                  child: SafeArea(
-                    right: false,
-                    child: NavigationRail(
-                      key: const ValueKey('app-navigation-rail'),
-                      selectedIndex: widget.currentIndex,
-                      onDestinationSelected: _selectDestination,
-                      backgroundColor: widget.backgroundColor,
-                      extended: extended,
-                      scrollable: true,
-                      minWidth: MediaQuery.textScalerOf(context)
-                          .scale(96)
-                          .clamp(96, 160),
-                      minExtendedWidth: 224,
-                      groupAlignment: -1,
-                      labelType: extended
-                          ? NavigationRailLabelType.none
-                          : NavigationRailLabelType.all,
-                      destinations: [
-                        for (final destination in widget.destinations)
-                          NavigationRailDestination(
-                            icon: Icon(destination.icon),
-                            selectedIcon: Icon(destination.selectedIcon),
-                            label: Text(destination.label),
-                          ),
-                      ],
-                    ),
+                ),
+                child: SafeArea(
+                  left: !isRtl,
+                  right: isRtl,
+                  child: NavigationRail(
+                    key: const ValueKey('app-navigation-rail'),
+                    selectedIndex: widget.currentIndex,
+                    onDestinationSelected: _selectDestination,
+                    backgroundColor: widget.backgroundColor,
+                    extended: extended,
+                    scrollable: true,
+                    minWidth: textScaler.scale(96).clamp(96, 160),
+                    minExtendedWidth: textScaler.scale(224).clamp(224, 360),
+                    groupAlignment: -1,
+                    labelType: extended
+                        ? NavigationRailLabelType.none
+                        : NavigationRailLabelType.all,
+                    destinations: [
+                      for (final destination in widget.destinations)
+                        NavigationRailDestination(
+                          icon: Icon(destination.icon),
+                          selectedIcon: Icon(destination.selectedIcon),
+                          label: Text(destination.label),
+                        ),
+                    ],
                   ),
-                )
-              else
-                const SizedBox.shrink(),
-              Expanded(
-                child: KeyedSubtree(key: _bodyKey, child: widget.body),
-              ),
-            ],
-          ),
+                ),
+              )
+            else
+              const SizedBox.shrink(),
+            Expanded(
+              child: KeyedSubtree(key: _bodyKey, child: widget.body),
+            ),
+          ],
         ),
         bottomNavigationBar: wide
             ? null
@@ -200,7 +146,6 @@ class _AdaptiveNavigationScaffoldState
                 onTap: widget.onDestinationSelected,
                 onReselect: _scrollToTop,
                 destinations: widget.destinations,
-                captureBackdrop: _captureBackdrop,
               ),
       );
     },

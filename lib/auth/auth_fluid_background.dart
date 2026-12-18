@@ -1,11 +1,11 @@
 import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
 
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 
-import '../core/theme/motion.dart';
 import '../core/theme/app_theme.dart';
+import '../core/theme/motion.dart';
 
 /// An organic fluid background with smooth ambient floating gradient orbs
 /// that creates a living, liquid visual aesthetic.
@@ -13,17 +13,19 @@ class FluidBackground extends StatefulWidget {
   const FluidBackground({
     super.key,
     required this.child,
-    this.primaryColor = AppColors.brand700,
-    this.secondaryColor = AppColors.mint500,
-    this.accentColor = AppColors.accentYellow,
-    this.blushColor = AppColors.statusDanger,
+    this.primaryColor,
+    this.secondaryColor,
+    this.accentColor,
+    this.blushColor,
+    this.animateInTests = false,
   });
 
   final Widget child;
-  final Color primaryColor;
-  final Color secondaryColor;
-  final Color accentColor;
-  final Color blushColor;
+  final Color? primaryColor;
+  final Color? secondaryColor;
+  final Color? accentColor;
+  final Color? blushColor;
+  final bool animateInTests;
 
   @override
   State<FluidBackground> createState() => _FluidBackgroundState();
@@ -52,7 +54,8 @@ class _FluidBackgroundState extends State<FluidBackground>
     );
     _canAnimate =
         !AppMotion.reducedOf(context) &&
-        !inTest &&
+        !MediaQuery.accessibleNavigationOf(context) &&
+        (!inTest || widget.animateInTests) &&
         TickerMode.valuesOf(context).enabled;
     _updateAnimation();
   }
@@ -81,25 +84,27 @@ class _FluidBackgroundState extends State<FluidBackground>
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final baseBg = isDark ? const Color(0xFF141716) : AppColors.surface50;
+    final palette = AppPalette.of(context);
+    final isDark = palette.isDark;
+    final baseBg = isDark ? palette.surface : palette.surface50;
 
     return Stack(
       children: [
         // Solid background base
-        Positioned.fill(child: Container(color: baseBg)),
+        Positioned.fill(child: ColoredBox(color: baseBg)),
 
-        // Filter only the mesh rather than sampling the entire backdrop.
+        // Isolate the radial gradient mesh so orb ticks do not repaint foreground content.
         Positioned.fill(
-          child: ImageFiltered(
-            imageFilter: ImageFilter.blur(sigmaX: 55, sigmaY: 55),
+          child: RepaintBoundary(
             child: CustomPaint(
+              isComplex: true,
+              willChange: _canAnimate,
               painter: _FluidMeshPainter(
                 animation: _controller,
-                primaryColor: widget.primaryColor,
-                secondaryColor: widget.secondaryColor,
-                accentColor: widget.accentColor,
-                blushColor: widget.blushColor,
+                primaryColor: widget.primaryColor ?? palette.brand700,
+                secondaryColor: widget.secondaryColor ?? palette.mint500,
+                accentColor: widget.accentColor ?? palette.accentYellow,
+                blushColor: widget.blushColor ?? palette.statusDanger,
                 isDark: isDark,
               ),
             ),
@@ -158,6 +163,7 @@ class _FluidMeshPainter extends CustomPainter {
   final Color accentColor;
   final Color blushColor;
   final bool isDark;
+  final Paint _paint = Paint();
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -172,14 +178,13 @@ class _FluidMeshPainter extends CustomPainter {
       h * (0.18 + 0.08 * math.cos(t * 0.8)),
     );
     final r1 = (w * 0.55) * (0.95 + 0.1 * math.sin(t * 0.7));
-    final p1 = Paint()
-      ..shader = RadialGradient(
-        colors: [
-          primaryColor.withValues(alpha: isDark ? 0.35 : 0.22),
-          primaryColor.withValues(alpha: 0.0),
-        ],
-      ).createShader(Rect.fromCircle(center: c1, radius: r1));
-    canvas.drawCircle(c1, r1, p1);
+    _paint.shader = RadialGradient(
+      colors: [
+        primaryColor.withValues(alpha: isDark ? 0.35 : 0.22),
+        primaryColor.withValues(alpha: 0.0),
+      ],
+    ).createShader(Rect.fromCircle(center: c1, radius: r1));
+    canvas.drawCircle(c1, r1, _paint);
 
     // Orb 2: Warm blush / rose - top right
     final c2 = Offset(
@@ -187,14 +192,13 @@ class _FluidMeshPainter extends CustomPainter {
       h * (0.28 + 0.10 * math.sin(t * 1.1)),
     );
     final r2 = (w * 0.50) * (0.92 + 0.12 * math.cos(t * 0.6));
-    final p2 = Paint()
-      ..shader = RadialGradient(
-        colors: [
-          blushColor.withValues(alpha: isDark ? 0.28 : 0.16),
-          blushColor.withValues(alpha: 0.0),
-        ],
-      ).createShader(Rect.fromCircle(center: c2, radius: r2));
-    canvas.drawCircle(c2, r2, p2);
+    _paint.shader = RadialGradient(
+      colors: [
+        blushColor.withValues(alpha: isDark ? 0.28 : 0.16),
+        blushColor.withValues(alpha: 0.0),
+      ],
+    ).createShader(Rect.fromCircle(center: c2, radius: r2));
+    canvas.drawCircle(c2, r2, _paint);
 
     // Orb 3: Accent amber - mid bottom
     final c3 = Offset(
@@ -202,14 +206,13 @@ class _FluidMeshPainter extends CustomPainter {
       h * (0.75 - 0.12 * math.cos(t * 0.85)),
     );
     final r3 = (w * 0.60) * (0.90 + 0.14 * math.sin(t));
-    final p3 = Paint()
-      ..shader = RadialGradient(
-        colors: [
-          accentColor.withValues(alpha: isDark ? 0.22 : 0.14),
-          accentColor.withValues(alpha: 0.0),
-        ],
-      ).createShader(Rect.fromCircle(center: c3, radius: r3));
-    canvas.drawCircle(c3, r3, p3);
+    _paint.shader = RadialGradient(
+      colors: [
+        accentColor.withValues(alpha: isDark ? 0.22 : 0.14),
+        accentColor.withValues(alpha: 0.0),
+      ],
+    ).createShader(Rect.fromCircle(center: c3, radius: r3));
+    canvas.drawCircle(c3, r3, _paint);
 
     // Orb 4: Fresh mint glow - bottom right
     final c4 = Offset(
@@ -217,14 +220,13 @@ class _FluidMeshPainter extends CustomPainter {
       h * (0.85 + 0.07 * math.sin(t * 0.9)),
     );
     final r4 = (w * 0.45) * (0.95 + 0.08 * math.cos(t * 1.3));
-    final p4 = Paint()
-      ..shader = RadialGradient(
-        colors: [
-          secondaryColor.withValues(alpha: isDark ? 0.30 : 0.18),
-          secondaryColor.withValues(alpha: 0.0),
-        ],
-      ).createShader(Rect.fromCircle(center: c4, radius: r4));
-    canvas.drawCircle(c4, r4, p4);
+    _paint.shader = RadialGradient(
+      colors: [
+        secondaryColor.withValues(alpha: isDark ? 0.30 : 0.18),
+        secondaryColor.withValues(alpha: 0.0),
+      ],
+    ).createShader(Rect.fromCircle(center: c4, radius: r4));
+    canvas.drawCircle(c4, r4, _paint);
   }
 
   @override
@@ -255,7 +257,8 @@ class FluidGlassCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final palette = AppPalette.of(context);
+    final isDark = palette.isDark;
     final r = BorderRadius.circular(borderRadius);
 
     return ClipRRect(
@@ -265,14 +268,12 @@ class FluidGlassCard extends StatelessWidget {
         child: Container(
           padding: padding,
           decoration: BoxDecoration(
-            color: (isDark ? const Color(0xFF1C2220) : Colors.white).withValues(
-              alpha: isDark ? 0.85 : 0.88,
+            color: (isDark ? palette.cardColor : palette.surface0).withValues(
+              alpha: isDark ? 0.88 : 0.90,
             ),
             borderRadius: r,
             border: Border.all(
-              color: (isDark ? Colors.white : Colors.white).withValues(
-                alpha: isDark ? 0.12 : 0.85,
-              ),
+              color: Colors.white.withValues(alpha: isDark ? 0.12 : 0.85),
               width: 1.2,
             ),
             boxShadow: [
@@ -283,9 +284,7 @@ class FluidGlassCard extends StatelessWidget {
                 spreadRadius: 0,
               ),
               BoxShadow(
-                color: AppColors.brand700.withValues(
-                  alpha: isDark ? 0.10 : 0.03,
-                ),
+                color: palette.brand700.withValues(alpha: isDark ? 0.10 : 0.03),
                 blurRadius: elevation * 2,
                 offset: const Offset(0, 12),
                 spreadRadius: -4,
@@ -355,10 +354,7 @@ class _FluidTextFieldState extends State<FluidTextField>
       vsync: this,
       duration: const Duration(milliseconds: 240),
     );
-    _focusCurve = CurvedAnimation(
-      parent: _animController,
-      curve: Curves.easeOutCubic,
-    );
+    _focusCurve = _animController.drive(CurveTween(curve: Curves.easeOutCubic));
     _focusNode.addListener(_onFocusChange);
   }
 
@@ -377,7 +373,9 @@ class _FluidTextFieldState extends State<FluidTextField>
       context,
       const Duration(milliseconds: 240),
     );
-    if (AppMotion.reducedOf(context)) {
+    if (AppMotion.reducedOf(context) ||
+        !TickerMode.valuesOf(context).enabled ||
+        !widget.enabled) {
       _animController.value = _focusNode.hasFocus ? 1 : 0;
     }
   }
@@ -392,29 +390,33 @@ class _FluidTextFieldState extends State<FluidTextField>
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final palette = AppPalette.of(context);
+    final isDark = palette.isDark;
+    final hintColor = isDark ? palette.ink500 : const Color(0xFF59615D);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        AnimatedBuilder(
-          animation: _focusCurve,
-          builder: (context, child) {
-            final activeColor = Color.lerp(
-              isDark ? const Color(0xFFCAD4D0) : AppColors.ink700,
-              AppColors.brand700,
-              _focusCurve.value,
-            )!;
-            return Text(
-              widget.label,
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
-                color: activeColor,
-                letterSpacing: 0.1,
-              ),
-            );
-          },
+        ExcludeSemantics(
+          child: AnimatedBuilder(
+            animation: _focusCurve,
+            builder: (context, child) {
+              final activeColor = Color.lerp(
+                palette.ink700,
+                palette.brand700,
+                _focusCurve.value,
+              )!;
+              return Text(
+                widget.label,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: activeColor,
+                  letterSpacing: 0.1,
+                ),
+              );
+            },
+          ),
         ),
         const SizedBox(height: 7),
         AnimatedBuilder(
@@ -422,13 +424,13 @@ class _FluidTextFieldState extends State<FluidTextField>
           builder: (context, _) {
             final focusVal = _focusCurve.value;
             final borderColor = Color.lerp(
-              isDark ? const Color(0xFF2E3834) : AppColors.surfaceContainer,
-              AppColors.brand700,
+              palette.surfaceContainer,
+              palette.brand700,
               focusVal,
             )!;
             final bgColor = Color.lerp(
-              isDark ? const Color(0xFF222927) : AppColors.surface50,
-              isDark ? const Color(0xFF28312F) : Colors.white,
+              palette.surface50,
+              isDark ? palette.surface100 : palette.surface0,
               focusVal,
             )!;
 
@@ -445,7 +447,7 @@ class _FluidTextFieldState extends State<FluidTextField>
                   boxShadow: [
                     if (focusVal > 0.01)
                       BoxShadow(
-                        color: AppColors.brand700.withValues(
+                        color: palette.brand700.withValues(
                           alpha: 0.16 * focusVal,
                         ),
                         blurRadius: 10 * focusVal,
@@ -468,8 +470,8 @@ class _FluidTextFieldState extends State<FluidTextField>
                         widget.icon,
                         size: 20,
                         color: Color.lerp(
-                          AppColors.ink500,
-                          AppColors.brand700,
+                          isDark ? palette.ink500 : palette.ink700,
+                          palette.brand700,
                           focusVal,
                         ),
                       ),
@@ -493,13 +495,13 @@ class _FluidTextFieldState extends State<FluidTextField>
                           style: TextStyle(
                             fontSize: 15,
                             fontWeight: FontWeight.w600,
-                            color: isDark ? Colors.white : AppColors.ink900,
+                            color: palette.ink900,
                           ),
                           decoration: InputDecoration(
                             border: InputBorder.none,
                             hintText: widget.hint,
-                            hintStyle: const TextStyle(
-                              color: AppColors.ink300,
+                            hintStyle: TextStyle(
+                              color: hintColor,
                               fontWeight: FontWeight.normal,
                               fontSize: 14,
                             ),
@@ -513,9 +515,18 @@ class _FluidTextFieldState extends State<FluidTextField>
                     ),
                     if (widget.isPassword) ...[
                       MotionPress(
+                        enabled: widget.enabled,
                         child: IconButton(
                           iconSize: 20,
                           splashRadius: 20,
+                          constraints: const BoxConstraints(
+                            minWidth: 48,
+                            minHeight: 48,
+                          ),
+                          style: IconButton.styleFrom(
+                            minimumSize: const Size(48, 48),
+                            tapTargetSize: MaterialTapTargetSize.padded,
+                          ),
                           tooltip: _isPasswordVisible
                               ? 'Hide password'
                               : 'Show password',
@@ -532,15 +543,17 @@ class _FluidTextFieldState extends State<FluidTextField>
                                   : Icons.visibility_off_rounded,
                               key: ValueKey(_isPasswordVisible),
                               color: _isPasswordVisible
-                                  ? AppColors.brand700
-                                  : AppColors.ink500,
+                                  ? palette.brand700
+                                  : (isDark ? palette.ink500 : palette.ink700),
                             ),
                           ),
-                          onPressed: () {
-                            setState(() {
-                              _isPasswordVisible = !_isPasswordVisible;
-                            });
-                          },
+                          onPressed: widget.enabled
+                              ? () {
+                                  setState(() {
+                                    _isPasswordVisible = !_isPasswordVisible;
+                                  });
+                                }
+                              : null,
                         ),
                       ),
                     ] else if (widget.suffixWidget != null) ...[
@@ -570,7 +583,7 @@ class FluidRoleToggle extends StatelessWidget {
     this.firstBadge,
     this.secondBadge,
     this.enabled = true,
-    this.height = 46.0,
+    this.height = 48.0,
   });
 
   final bool isFirstSelected;
@@ -586,7 +599,8 @@ class FluidRoleToggle extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final palette = AppPalette.of(context);
+    final isDark = palette.isDark;
     final textScaler = MediaQuery.textScalerOf(context);
     final finalHeight = (textScaler.scale(14) * 2.4 + 10).clamp(
       height,
@@ -599,7 +613,7 @@ class FluidRoleToggle extends StatelessWidget {
       height: finalHeight,
       padding: const EdgeInsets.all(3),
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF141C18) : AppColors.surfaceContainer,
+        color: isDark ? palette.surface0 : palette.surfaceContainer,
         borderRadius: BorderRadius.circular(14),
         border: Border.all(
           color: isDark
@@ -611,33 +625,34 @@ class FluidRoleToggle extends StatelessWidget {
       child: LayoutBuilder(
         builder: (context, constraints) {
           final tabWidth = constraints.maxWidth / 2;
+          final pillWidth = (tabWidth - 2).clamp(0.0, double.infinity);
           return Stack(
             children: [
-              // Sliding highlighted indicator pill with rich green glowing border & dark gradient
-              AnimatedPositioned(
+              // Sliding highlighted indicator pill
+              AnimatedPositionedDirectional(
                 duration: AppMotion.durationOf(context, AppMotion.emphasized),
                 curve: AppMotion.move,
-                left: (isFirstSelected ? 0 : tabWidth) + 1,
+                start: (isFirstSelected ? 0 : tabWidth) + 1,
                 top: 1,
                 bottom: 1,
-                width: tabWidth - 2,
+                width: pillWidth,
                 child: AnimatedContainer(
                   duration: AppMotion.durationOf(context, AppMotion.standard),
                   curve: AppMotion.enter,
                   decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(11),
                     gradient: isDark
-                        ? const LinearGradient(
+                        ? LinearGradient(
                             begin: Alignment.topLeft,
                             end: Alignment.bottomRight,
-                            colors: [Color(0xFF26332C), Color(0xFF1A2420)],
+                            colors: [palette.surface100, palette.cardColor],
                           )
                         : null,
-                    color: isDark ? null : Colors.white,
+                    color: isDark ? null : palette.surface0,
                     border: Border.all(
-                      color: isDark
-                          ? const Color(0xFF81C784).withValues(alpha: 0.45)
-                          : AppColors.brand700.withValues(alpha: 0.28),
+                      color: palette.brand700.withValues(
+                        alpha: isDark ? 0.45 : 0.28,
+                      ),
                       width: 1.2,
                     ),
                     boxShadow: [
@@ -653,12 +668,13 @@ class FluidRoleToggle extends StatelessWidget {
                 ),
               ),
 
-              // Interactive tab options with coordinated icon turns, scale & opacity
+              // Interactive tab options with coordinated icon turns & scale
               Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   _buildTab(
                     context: context,
+                    palette: palette,
                     isSelected: isFirstSelected,
                     label: firstLabel,
                     icon: firstIcon,
@@ -672,10 +688,10 @@ class FluidRoleToggle extends StatelessWidget {
                             }
                           }
                         : null,
-                    isDark: isDark,
                   ),
                   _buildTab(
                     context: context,
+                    palette: palette,
                     isSelected: !isFirstSelected,
                     label: secondLabel,
                     icon: secondIcon,
@@ -689,7 +705,6 @@ class FluidRoleToggle extends StatelessWidget {
                             }
                           }
                         : null,
-                    isDark: isDark,
                   ),
                 ],
               ),
@@ -702,28 +717,32 @@ class FluidRoleToggle extends StatelessWidget {
 
   Widget _buildTab({
     required BuildContext context,
+    required AppPalette palette,
     required bool isSelected,
     required String label,
     required IconData icon,
     required double iconTurns,
     required String? badgeText,
     required VoidCallback? onTap,
-    required bool isDark,
   }) {
+    final isDark = palette.isDark;
     return Expanded(
-      child: Material(
-        color: Colors.transparent,
-        child: MotionPress(
-          child: InkWell(
-            borderRadius: BorderRadius.circular(11),
-            splashColor: Colors.transparent,
-            highlightColor: Colors.transparent,
-            hoverColor: Colors.transparent,
-            onTap: onTap,
-            child: AnimatedOpacity(
-              duration: AppMotion.durationOf(context, AppMotion.standard),
-              curve: AppMotion.enter,
-              opacity: isSelected ? 1.0 : 0.55,
+      child: Semantics(
+        container: true,
+        button: true,
+        selected: isSelected,
+        inMutuallyExclusiveGroup: true,
+        enabled: enabled,
+        child: Material(
+          color: Colors.transparent,
+          child: MotionPress(
+            enabled: enabled,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(11),
+              splashColor: Colors.transparent,
+              highlightColor: Colors.transparent,
+              hoverColor: Colors.transparent,
+              onTap: onTap,
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 6),
                 child: Center(
@@ -751,12 +770,8 @@ class FluidRoleToggle extends StatelessWidget {
                               icon,
                               size: 16,
                               color: isSelected
-                                  ? (isDark
-                                        ? const Color(0xFF81C784)
-                                        : AppColors.brand700)
-                                  : (isDark
-                                        ? Colors.white60
-                                        : AppColors.ink500),
+                                  ? palette.brand700
+                                  : (isDark ? palette.ink500 : palette.ink700),
                             ),
                           ),
                         ),
@@ -768,15 +783,13 @@ class FluidRoleToggle extends StatelessWidget {
                           ),
                           curve: AppMotion.enter,
                           style: TextStyle(
-                            fontFamily: 'Inter',
+                            fontFamily: 'Roboto',
                             fontSize: 13,
                             fontWeight: isSelected
                                 ? FontWeight.bold
                                 : FontWeight.w500,
                             letterSpacing: -0.15,
-                            color: isSelected
-                                ? (isDark ? Colors.white : AppColors.ink900)
-                                : (isDark ? Colors.white60 : AppColors.ink700),
+                            color: isSelected ? palette.ink900 : palette.ink700,
                           ),
                           child: Text(
                             label,
@@ -798,12 +811,8 @@ class FluidRoleToggle extends StatelessWidget {
                             ),
                             decoration: BoxDecoration(
                               color: isSelected
-                                  ? (isDark
-                                        ? const Color(0xFF81C784)
-                                        : AppColors.brand700)
-                                  : (isDark
-                                        ? const Color(0xFF1E2D25)
-                                        : AppColors.mint100),
+                                  ? palette.brand700
+                                  : palette.mint100,
                               borderRadius: BorderRadius.circular(10),
                               border: Border.all(
                                 color: isSelected
@@ -818,12 +827,8 @@ class FluidRoleToggle extends StatelessWidget {
                                 fontSize: 10,
                                 fontWeight: FontWeight.bold,
                                 color: isSelected
-                                    ? (isDark
-                                          ? const Color(0xFF141C18)
-                                          : Colors.white)
-                                    : (isDark
-                                          ? const Color(0xFF81C784)
-                                          : AppColors.brand700),
+                                    ? palette.onBrand
+                                    : palette.brand700,
                               ),
                             ),
                           ),
@@ -862,6 +867,8 @@ class FluidSubmitButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    final isDark = palette.isDark;
     final textScaler = MediaQuery.textScalerOf(context);
     final finalHeight = (textScaler.scale(16) * 2.4 + 8).clamp(
       height,
@@ -871,35 +878,45 @@ class FluidSubmitButton extends StatelessWidget {
 
     final colors =
         gradientColors ??
-        const [Color(0xFF2E534A), AppColors.brand700, Color(0xFF4C786D)];
+        (isDark
+            ? [palette.brand600, palette.brand700]
+            : const [Color(0xFF2E534A), AppColors.brand700, Color(0xFF4C786D)]);
+    final activeForeground = gradientColors == null
+        ? palette.onBrand
+        : (ThemeData.estimateBrightnessForColor(colors.first) == Brightness.dark
+              ? Colors.white
+              : palette.ink900);
+    final showDisabledSurface = onPressed == null && !isLoading;
+    final foregroundColor = showDisabledSurface
+        ? palette.ink700
+        : activeForeground;
 
-    return SizedBox(
-      width: double.infinity,
-      height: finalHeight,
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        minWidth: double.infinity,
+        minHeight: finalHeight,
+      ),
       child: MotionPress(
+        enabled: canPress,
         child: AnimatedContainer(
           duration: AppMotion.durationOf(
             context,
             const Duration(milliseconds: 240),
           ),
           decoration: BoxDecoration(
-            gradient: canPress
+            gradient: !showDisabledSurface
                 ? LinearGradient(
                     colors: colors,
                     begin: Alignment.topLeft,
                     end: Alignment.bottomRight,
                   )
-                : LinearGradient(
-                    colors: [
-                      AppColors.brand700.withValues(alpha: 0.5),
-                      AppColors.brand600.withValues(alpha: 0.4),
-                    ],
-                  ),
+                : null,
+            color: showDisabledSurface ? palette.surfaceContainer : null,
             borderRadius: BorderRadius.circular(16),
             boxShadow: canPress
                 ? [
                     BoxShadow(
-                      color: AppColors.brand700.withValues(alpha: 0.32),
+                      color: palette.brand700.withValues(alpha: 0.32),
                       blurRadius: 14,
                       offset: const Offset(0, 6),
                     ),
@@ -910,10 +927,12 @@ class FluidSubmitButton extends StatelessWidget {
             onPressed: canPress ? onPressed : null,
             style: ElevatedButton.styleFrom(
               backgroundColor: Colors.transparent,
+              disabledBackgroundColor: Colors.transparent,
               shadowColor: Colors.transparent,
               surfaceTintColor: Colors.transparent,
               elevation: 0,
-              padding: const EdgeInsets.symmetric(horizontal: 16),
+              minimumSize: Size(double.infinity, finalHeight),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(16),
               ),
@@ -921,14 +940,15 @@ class FluidSubmitButton extends StatelessWidget {
             child: MotionSwitcher(
               retainOutgoing: false,
               child: isLoading
-                  ? const SizedBox(
+                  ? SizedBox(
                       width: 24,
                       height: 24,
                       child: MotionProgress(
                         child: CircularProgressIndicator(
                           strokeWidth: 2.5,
+                          semanticsLabel: '$label in progress',
                           valueColor: AlwaysStoppedAnimation<Color>(
-                            Colors.white,
+                            foregroundColor,
                           ),
                         ),
                       ),
@@ -941,16 +961,16 @@ class FluidSubmitButton extends StatelessWidget {
                           child: Text(
                             label,
                             textAlign: TextAlign.center,
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 16,
                               fontWeight: FontWeight.bold,
-                              color: Colors.white,
+                              color: foregroundColor,
                               letterSpacing: 0.3,
                             ),
                           ),
                         ),
                         const SizedBox(width: 10),
-                        Icon(icon, color: Colors.white, size: 20),
+                        Icon(icon, color: foregroundColor, size: 20),
                       ],
                     ),
             ),

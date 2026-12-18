@@ -55,7 +55,8 @@ class RefreshCoordinator with WidgetsBindingObserver {
     _active = active;
     if (!_canSchedule) {
       _timer?.cancel();
-    } else if (_dirty) {
+      _timer = null;
+    } else if (_dirty && !(_timer?.isActive ?? false)) {
       schedule();
     }
   }
@@ -63,9 +64,14 @@ class RefreshCoordinator with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _foreground = state == AppLifecycleState.resumed;
-    // Events can be lost while suspended. Reconcile once on the next visible
-    // foreground frame, even if no realtime invalidation was delivered.
-    _dirty = true;
+    // Events can be lost while suspended. Mark dirty on background/suspension
+    // transitions so the next resumed frame reconciles without triggering
+    // redundant full refetches on brief inactive interruptions.
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      _dirty = true;
+    }
     setActive(_active);
   }
 
@@ -74,8 +80,10 @@ class RefreshCoordinator with WidgetsBindingObserver {
     _dirty = true;
     _automaticReady = false;
     _timer?.cancel();
+    _timer = null;
     if (!_canSchedule) return;
     _timer = Timer(delay, () {
+      _timer = null;
       if (_disposed || !_canSchedule || !_dirty) return;
       _automaticReady = true;
       if (_inFlight != null) return; // The current drain consumes dirty work.
@@ -88,6 +96,7 @@ class RefreshCoordinator with WidgetsBindingObserver {
   Future<void> refresh() {
     if (_disposed) return Future.value();
     _timer?.cancel();
+    _timer = null;
     if (_inFlight != null) {
       _queued = true;
       return _inFlight!;
@@ -125,6 +134,7 @@ class RefreshCoordinator with WidgetsBindingObserver {
   void dispose() {
     _disposed = true;
     _timer?.cancel();
+    _timer = null;
     if (_observing) WidgetsBinding.instance.removeObserver(this);
   }
 }

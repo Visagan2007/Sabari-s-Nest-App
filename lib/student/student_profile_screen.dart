@@ -1,56 +1,82 @@
 import 'dart:async';
 
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:image_picker/image_picker.dart';
-
-import 'dart:ui' as ui;
-
-import 'package:crop_image/crop_image.dart';
 import 'package:intl/intl.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
-import '../core/theme/motion.dart';
-import '../core/theme/app_theme.dart';
-import '../shared/utils/bed_number.dart';
-import '../core/services/account_role.dart';
-import '../shared/widgets/bouncing_button.dart';
-import '../shared/glass/frosted_glass_card.dart';
-import '../shared/widgets/theme_mode_slider.dart';
-import '../core/network/external_uri.dart';
-import '../core/services/time_service.dart';
+import '../core/network/app_error_handler.dart';
 import '../core/network/app_failure.dart';
-import '../shared/widgets/app_state_widgets.dart';
+import '../core/network/external_uri.dart';
+import '../core/services/account_role.dart';
+import '../core/services/time_service.dart';
 import '../core/state/load_state.dart';
 import '../core/state/refresh_coordinator.dart';
+import '../core/theme/app_theme.dart';
+import '../core/theme/motion.dart';
+import '../shared/glass/frosted_glass_card.dart';
+import '../shared/utils/bed_number.dart';
+import '../shared/widgets/app_state_widgets.dart';
+import '../shared/widgets/theme_mode_slider.dart';
 import 'payments/payments_models.dart';
 import 'payments/widgets/payments_theme.dart';
+import 'profile/avatar_crop_dialog.dart';
+import 'profile/profile_cards.dart';
+import 'profile/profile_digital_id_card.dart';
+import 'profile/profile_fullscreen_photo_dialog.dart';
 
 const _hostelWifiPassword = String.fromEnvironment('HOSTEL_WIFI_PASSWORD');
 
 class StudentProfileScreen extends StatefulWidget {
-  const StudentProfileScreen({super.key});
+  const StudentProfileScreen({
+    super.key,
+    @visibleForTesting this.pickAvatarBytes,
+    @visibleForTesting this.client,
+  });
+
+  final Future<Uint8List?> Function()? pickAvatarBytes;
+  final SupabaseClient? client;
 
   @override
   State<StudentProfileScreen> createState() => _StudentProfileScreenState();
 }
 
 class _StudentProfileScreenState extends State<StudentProfileScreen> {
-  final _supabase = Supabase.instance.client;
+  static final _moveInDateFormat = DateFormat('dd MMM yyyy');
+
+  SupabaseClient get _supabase => widget.client ?? Supabase.instance.client;
   bool _showDigitalId = false;
   final _load = LoadStateController();
   late final _refresh = RefreshCoordinator(_loadProfile);
   bool _isUploadingAvatar = false;
   bool _avatarWriteUncertain = false;
+  bool _confirmingSignOut = false;
   bool _isSigningOut = false;
   Map<String, dynamic>? _profile;
 
   num? _monthlyTariff;
+  int? _dbFloorNumber;
 
   @override
   void initState() {
     super.initState();
-    _fetchProfile();
+    unawaited(_fetchProfile());
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _refresh.bindTo(context);
+  }
+
+  @override
+  void didUpdateWidget(StudentProfileScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.client != widget.client) {
+      _load.reset();
+      unawaited(_fetchProfile());
+    }
   }
 
   @override
@@ -58,6 +84,32 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
     _refresh.dispose();
     _load.dispose();
     super.dispose();
+  }
+
+  static String? _nonEmptyOrNull(Object? value) {
+    final text = value?.toString().trim() ?? '';
+    return text.isEmpty ? null : text;
+  }
+
+  static num? _parseTariffAmount(Object? rawAmount) {
+    final parsed = rawAmount is num
+        ? rawAmount
+        : (rawAmount is String ? num.tryParse(rawAmount.trim()) : null);
+    if (parsed == null || !parsed.isFinite || parsed < 0) return null;
+    return Money.fromPaise(Money.toPaise(parsed));
+  }
+
+  static String _formatFloorLabel(String roomNo, int? floorNumber) {
+    if (floorNumber != null) {
+      return switch (floorNumber) {
+        0 => 'Ground Floor',
+        1 => '1st Floor',
+        2 => '2nd Floor',
+        3 => '3rd Floor',
+        _ => '${floorNumber}th Floor',
+      };
+    }
+    return roomNo.toUpperCase().startsWith('S') ? '2nd Floor' : '1st Floor';
   }
 
   Future<void> _fetchProfile() => _refresh.refresh();
@@ -89,14 +141,40 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
       ]).timeout(const Duration(seconds: 15));
       final res = results[0] as Map<String, dynamic>?;
       final rentRes = results[1] as Map<String, dynamic>?;
+      final roomNo = _nonEmptyOrNull(res?['room_no']);
+      int? floorNumber;
+      if (roomNo != null) {
+        try {
+          final roomRow = await _supabase
+              .from('rooms')
+              .select('floor_number')
+              .ilike('room_number', roomNo)
+              .maybeSingle()
+              .retry(enabled: false)
+              .timeout(const Duration(seconds: 5));
+          final rawFloor = roomRow?['floor_number'];
+          if (rawFloor is int) {
+            floorNumber = rawFloor;
+          } else if (rawFloor is num) {
+            floorNumber = rawFloor.toInt();
+          }
+        } catch (_) {
+          // Fallback floor inference handles missing/denied rooms cleanly.
+        }
+      }
+
       if (mounted) {
-        if (_supabase.auth.currentUser?.id != user.id) {
+        final current = _supabase.auth.currentUser;
+        if (current == null) {
           _load.fail(const AppSessionExpiredException());
           return;
         }
-        final tariff = rentRes == null
-            ? null
-            : RentInvoice.fromJson(rentRes).amountDue;
+        if (current.id != user.id) {
+          _load.reset();
+          unawaited(_fetchProfile());
+          return;
+        }
+        final tariff = _parseTariffAmount(rentRes?['amount_due']);
         setState(() {
           _profile = res == null
               ? null
@@ -105,17 +183,25 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                   'avatar_url': parseHttpsUri(res['avatar_url'])?.toString(),
                 };
           _monthlyTariff = tariff;
+          _dbFloorNumber = floorNumber;
           _avatarWriteUncertain = false;
         });
         _load.succeed(empty: res == null);
       }
-    } catch (e) {
-      if (mounted) _load.fail(e);
+    } catch (e, st) {
+      reportAppError(e, source: 'student.profile_load', stackTrace: st);
+      if (!mounted) return;
+      final current = _supabase.auth.currentUser;
+      if (current == null) {
+        _load.fail(const AppSessionExpiredException());
+      } else if (current.id != user.id) {
+        _load.reset();
+        unawaited(_fetchProfile());
+      } else {
+        _load.fail(e);
+      }
     }
   }
-
-  String _formatBedNo(Object? bedNo) =>
-      bedNo == null ? '—' : normalizedBedNumber(bedNo.toString().trim());
 
   Future<void> _pickAndUploadAvatar() async {
     if (_isUploadingAvatar || _avatarWriteUncertain) return;
@@ -135,10 +221,10 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
     }
   }
 
-  Future<void> _chooseAndUploadAvatar() async {
-    final user = _supabase.auth.currentUser;
-    if (user == null) throw const AppSessionExpiredException();
-
+  Future<Uint8List?> _readPickedAvatarBytes() async {
+    if (widget.pickAvatarBytes != null) {
+      return widget.pickAvatarBytes!();
+    }
     final picker = ImagePicker();
     // Downscale at pick time: an avatar never needs a 12MP image, and decoding
     // the full-resolution photo for the cropper can exhaust memory.
@@ -148,95 +234,18 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
       maxHeight: 1080,
       imageQuality: 90,
     );
-    if (image == null) return;
+    if (image == null) return null;
+    return image.readAsBytes();
+  }
 
-    final bytes = await image.readAsBytes();
+  Future<void> _chooseAndUploadAvatar() async {
+    final user = _supabase.auth.currentUser;
+    if (user == null) throw const AppSessionExpiredException();
 
-    // Show cropper dialog
-    if (!mounted) return;
-    final controller = CropController(aspectRatio: 1.0);
-    Uint8List? croppedBytes;
-    var cropping = false;
-    try {
-      croppedBytes = await showMotionDialog<Uint8List>(
-        context: context,
-        barrierDismissible: false,
-        builder: (ctx) => StatefulBuilder(
-          builder: (ctx, setDialogState) => PopScope(
-            canPop: !cropping,
-            child: AlertDialog(
-              backgroundColor: ThemeColors.surface,
-              title: const Text('Crop Profile Picture'),
-              content: SizedBox(
-                width: 400,
-                height: 400,
-                child: CropImage(
-                  controller: controller,
-                  image: Image.memory(
-                    bytes,
-                    frameBuilder: MotionImage.frameBuilder,
-                  ),
-                  paddingSize: 25.0,
-                  alwaysMove: true,
-                ),
-              ),
-              actions: [
-                MotionPress(
-                  enabled: !cropping,
-                  child: TextButton(
-                    onPressed: cropping ? null : () => Navigator.pop(ctx, null),
-                    child: const Text('Cancel'),
-                  ),
-                ),
-                MotionPress(
-                  enabled: !cropping,
-                  child: ElevatedButton(
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: ThemeColors.brand700,
-                      foregroundColor: Theme.of(context).colorScheme.onPrimary,
-                    ),
-                    onPressed: cropping
-                        ? null
-                        : () async {
-                            setDialogState(() => cropping = true);
-                            try {
-                              final bitmap = await controller.croppedBitmap();
-                              try {
-                                final data = await bitmap.toByteData(
-                                  format: ui.ImageByteFormat.png,
-                                );
-                                if (!ctx.mounted || data == null) return;
-                                Navigator.pop(ctx, data.buffer.asUint8List());
-                              } finally {
-                                bitmap.dispose();
-                              }
-                            } catch (error) {
-                              if (ctx.mounted) {
-                                ScaffoldMessenger.of(ctx).showSnackBar(
-                                  const SnackBar(
-                                    content: Text(
-                                      'Could not crop this image. Please choose another photo.',
-                                    ),
-                                  ),
-                                );
-                              }
-                            } finally {
-                              if (ctx.mounted) {
-                                setDialogState(() => cropping = false);
-                              }
-                            }
-                          },
-                    child: const Text('Crop & Upload'),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      );
-    } finally {
-      controller.dispose();
-    }
+    final bytes = await _readPickedAvatarBytes();
+    if (bytes == null || !mounted) return;
+
+    final croppedBytes = await showAvatarCropDialog(context, bytes);
 
     if (!mounted ||
         croppedBytes == null ||
@@ -244,12 +253,9 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
       return;
     }
 
-    setState(() => _isUploadingAvatar = true);
     try {
-      final fileName = '${user.id}_avatar.png';
-      final filePath = fileName;
+      final filePath = '${user.id}_avatar.png';
 
-      // Upload to storage
       await _supabase.storage
           .from('avatars')
           .uploadBinary(
@@ -262,11 +268,18 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
           )
           .timeout(const Duration(seconds: 15));
 
-      // Get public URL (add timestamp to bust cache)
-      final avatarUrl =
-          '${_supabase.storage.from('avatars').getPublicUrl(filePath)}?t=${DateTime.now().millisecondsSinceEpoch}';
+      final baseUri = Uri.parse(
+        _supabase.storage.from('avatars').getPublicUrl(filePath),
+      );
+      final avatarUrl = baseUri
+          .replace(
+            queryParameters: <String, String>{
+              ...baseUri.queryParameters,
+              't': '${DateTime.now().millisecondsSinceEpoch}',
+            },
+          )
+          .toString();
 
-      // Update profile
       if (_supabase.auth.currentUser?.id != user.id) return;
       await _supabase
           .from('profiles')
@@ -276,7 +289,16 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
           .single()
           .timeout(const Duration(seconds: 15));
 
-      // Reload profile
+      if (mounted && _supabase.auth.currentUser?.id == user.id) {
+        final sanitized = parseHttpsUri(avatarUrl)?.toString();
+        setState(() {
+          if (_profile != null) {
+            _profile = {..._profile!, 'avatar_url': sanitized};
+          }
+          _avatarWriteUncertain = false;
+        });
+      }
+
       await _fetchProfile();
       if (mounted) {
         unawaited(HapticFeedback.lightImpact());
@@ -293,97 +315,60 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
           fallback: 'Could not upload your photo. Refresh before trying again.',
         );
       }
-    } finally {
-      if (mounted) {
-        setState(() => _isUploadingAvatar = false);
-      }
     }
   }
 
   void _showProfilePicOptions() {
-    showMotionBottomSheet(
+    final avatarUrl = parseHttpsUri(_profile?['avatar_url'])?.toString();
+    showMotionBottomSheet<void>(
       context: context,
-      backgroundColor: ThemeColors.surface,
+      backgroundColor: AppPalette.of(context).surface,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
-      builder: (context) => Padding(
-        padding: const EdgeInsets.symmetric(vertical: 20),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (_profile?['avatar_url'] != null)
-              ListTile(
-                leading: Icon(Icons.fullscreen, color: ThemeColors.brand700),
-                title: const Text('View Photo'),
-                onTap: () {
-                  Navigator.pop(context);
-                  _viewPhotoFullscreen();
-                },
-              ),
-            ListTile(
-              leading: Icon(Icons.photo_camera, color: ThemeColors.brand700),
-              title: const Text('Change Photo'),
-              onTap: () {
-                Navigator.pop(context);
-                _pickAndUploadAvatar();
-              },
-            ),
-            if (_profile?['avatar_url'] != null)
-              ListTile(
-                leading: Icon(Icons.delete, color: ThemeColors.statusDanger),
-                title: Text(
-                  'Remove Photo',
-                  style: TextStyle(color: ThemeColors.statusDanger),
+      builder: (sheetContext) {
+        final palette = AppPalette.of(sheetContext);
+        return SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (avatarUrl != null)
+                  ListTile(
+                    leading: Icon(Icons.fullscreen, color: palette.brand700),
+                    title: const Text('View Photo'),
+                    onTap: () {
+                      Navigator.pop(sheetContext);
+                      unawaited(showFullscreenAvatarDialog(context, avatarUrl));
+                    },
+                  ),
+                ListTile(
+                  leading: Icon(Icons.photo_camera, color: palette.brand700),
+                  title: const Text('Change Photo'),
+                  onTap: () {
+                    Navigator.pop(sheetContext);
+                    unawaited(_pickAndUploadAvatar());
+                  },
                 ),
-                onTap: () {
-                  Navigator.pop(context);
-                  _removeAvatar();
-                },
-              ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  void _viewPhotoFullscreen() {
-    if (_profile?['avatar_url'] == null) return;
-    showMotionDialog(
-      context: context,
-      builder: (_) => Dialog(
-        backgroundColor: Colors.transparent,
-        insetPadding: EdgeInsets.zero,
-        child: Stack(
-          alignment: Alignment.center,
-          children: [
-            InteractiveViewer(
-              child: Image.network(
-                frameBuilder: MotionImage.frameBuilder,
-                _profile!['avatar_url'],
-                semanticLabel: 'Profile photo',
-                errorBuilder: (_, _, _) =>
-                    const Icon(Icons.person, size: 80, color: Colors.white),
-                fit: BoxFit.contain,
-                width: double.infinity,
-                height: double.infinity,
-              ),
+                if (avatarUrl != null)
+                  ListTile(
+                    leading: Icon(Icons.delete, color: palette.statusDanger),
+                    title: Text(
+                      'Remove Photo',
+                      style: TextStyle(color: palette.statusDanger),
+                    ),
+                    onTap: () {
+                      Navigator.pop(sheetContext);
+                      unawaited(_removeAvatar());
+                    },
+                  ),
+              ],
             ),
-            Positioned(
-              top: 40,
-              right: 20,
-              child: MotionPress(
-                enabled: true,
-                child: IconButton(
-                  tooltip: 'Close photo',
-                  icon: const Icon(Icons.close, color: Colors.white, size: 30),
-                  onPressed: () => Navigator.pop(context),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
+          ),
+        );
+      },
     );
   }
 
@@ -404,13 +389,35 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
           .select('id')
           .single()
           .timeout(const Duration(seconds: 15));
-      await _fetchProfile();
+
+      if (_supabase.auth.currentUser?.id != user.id) return;
+
       if (mounted) {
+        setState(() {
+          if (_profile != null) {
+            _profile = {..._profile!, 'avatar_url': null};
+          }
+          _avatarWriteUncertain = false;
+        });
+      }
+
+      try {
+        await _supabase.storage
+            .from('avatars')
+            .remove(['${user.id}_avatar.png'])
+            .timeout(const Duration(seconds: 15));
+      } catch (storageError) {
+        reportAppError(storageError, source: 'student.avatar_storage_remove');
+      }
+
+      if (!mounted || _supabase.auth.currentUser?.id != user.id) return;
+      await _fetchProfile();
+      if (mounted && _supabase.auth.currentUser?.id == user.id) {
         unawaited(HapticFeedback.lightImpact());
         showPaymentSnack(context, 'Profile photo removed.');
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && _supabase.auth.currentUser?.id == user.id) {
         if (AppFailure.from(e).isConnectionFailure) {
           setState(() => _avatarWriteUncertain = true);
         }
@@ -425,18 +432,89 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
     }
   }
 
+  Future<void> _confirmAndSignOut() async {
+    if (_confirmingSignOut || _isSigningOut || !mounted) return;
+    _confirmingSignOut = true;
+    Session? signingOutSession;
+    try {
+      final confirm = await showMotionDialog<bool>(
+        context: context,
+        builder: (dialogContext) {
+          final palette = AppPalette.of(dialogContext);
+          return AlertDialog(
+            title: const Text('Confirm Logout'),
+            content: const Text(
+              'Are you sure you want to log out from this device?',
+            ),
+            actions: [
+              MotionPress(
+                enabled: true,
+                child: TextButton(
+                  onPressed: () => Navigator.pop(dialogContext, false),
+                  child: const Text('Cancel'),
+                ),
+              ),
+              MotionPress(
+                enabled: true,
+                child: ElevatedButton(
+                  onPressed: () => Navigator.pop(dialogContext, true),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: palette.statusDanger,
+                    foregroundColor: palette.isDark
+                        ? const Color(0xFF2A0C0B)
+                        : Colors.white,
+                  ),
+                  child: const Text('Log Out'),
+                ),
+              ),
+            ],
+          );
+        },
+      );
+      if (confirm == true && mounted) {
+        setState(() => _isSigningOut = true);
+        signingOutSession = _supabase.auth.currentSession;
+        await _supabase.auth
+            .signOut(scope: SignOutScope.local)
+            .timeout(const Duration(seconds: 10));
+      }
+    } catch (error) {
+      if (mounted &&
+          (signingOutSession == null ||
+              identical(_supabase.auth.currentSession, signingOutSession))) {
+        showActionFailure(
+          context,
+          error,
+          fallback: 'Could not log out. Please try again.',
+        );
+      }
+    } finally {
+      _confirmingSignOut = false;
+      if (mounted && _isSigningOut) {
+        setState(() => _isSigningOut = false);
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: Listenable.merge([isBlackAndWhiteTheme, _load]),
+      listenable: _load,
       builder: (context, _) {
-        final isDark = isBlackAndWhiteTheme.value;
-        final toolbarHeight = (MediaQuery.textScalerOf(context).scale(30) * 1.2)
-            .clamp(kToolbarHeight, double.infinity);
+        final palette = AppPalette.of(context);
+        final isDark = palette.isDark;
+        final toolbarHeight =
+            (MediaQuery.textScalerOf(context).scale(30) * 1.45 + 12).clamp(
+              kToolbarHeight,
+              double.infinity,
+            );
         if (!_load.hasLoaded || _profile == null) {
           return Scaffold(
-            backgroundColor: ThemeColors.surface,
-            appBar: AppBar(title: const Text('Profile')),
+            backgroundColor: palette.surface,
+            appBar: AppBar(
+              toolbarHeight: toolbarHeight,
+              title: const Text('Profile'),
+            ),
             body: LoadStateView(
               state: _load,
               onRetry: _fetchProfile,
@@ -452,11 +530,16 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
         }
 
         final user = _supabase.auth.currentUser;
-        final name = _profile?['name']?.toString() ?? 'Student Name';
-        final phone = _profile?['phone']?.toString() ?? '+91 XXXXXXXXXX';
+        final name = _nonEmptyOrNull(_profile?['name']) ?? 'Resident';
+        final rawPhone = _nonEmptyOrNull(_profile?['phone']);
+        final phoneDigits = rawPhone?.replaceAll(RegExp(r'\D'), '') ?? '';
+        final hasValidPhone = phoneDigits.length >= 10;
+        final phone = rawPhone ?? 'Not provided';
         final institution =
-            _profile?['institution']?.toString() ?? 'Not Provided';
-        final email = user?.email ?? '';
+            _nonEmptyOrNull(_profile?['institution']) ?? 'Not Provided';
+        final email = _nonEmptyOrNull(user?.email) ?? 'Not provided';
+        final roomNo = _nonEmptyOrNull(_profile?['room_no']);
+        final bedNo = _nonEmptyOrNull(_profile?['bed_no']);
         final role =
             _profile?['role']?.toString().trim().toLowerCase() ?? 'student';
         final isAdmin = isStaffRole(role);
@@ -478,11 +561,17 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                 parsedDeposit >= 0
             ? parsedDeposit
             : null;
+        final avatarUrl = _profile?['avatar_url']?.toString();
+        final roomAssignmentLabel = switch ((roomNo, bedNo)) {
+          (final r?, final b?) => 'Room $r • Bed ${normalizedBedNumber(b)}',
+          (final r?, null) => 'Room $r',
+          _ => 'Room not assigned',
+        };
 
         return AnimatedContainer(
           duration: AppMotion.durationOf(context, AppMotion.standard),
           curve: AppMotion.move,
-          color: ThemeColors.surface,
+          color: palette.surface,
           child: Scaffold(
             backgroundColor: Colors.transparent,
             appBar: PreferredSize(
@@ -491,7 +580,7 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                 duration: AppMotion.durationOf(context, AppMotion.standard),
                 curve: AppMotion.move,
                 decoration: BoxDecoration(
-                  color: ThemeColors.surface0,
+                  color: palette.surface0,
                   boxShadow: [
                     BoxShadow(
                       color: Colors.black.withValues(
@@ -508,10 +597,11 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                   elevation: 0,
                   title: Row(
                     children: [
-                      Icon(Icons.person_outline, color: ThemeColors.brand700),
+                      Icon(Icons.person_outline, color: palette.brand700),
                       const SizedBox(width: 8),
                       Expanded(
                         child: Column(
+                          mainAxisSize: MainAxisSize.min,
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
@@ -521,17 +611,17 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                               style: TextStyle(
                                 fontWeight: FontWeight.bold,
                                 fontSize: 14,
-                                color: ThemeColors.brand700,
+                                color: palette.brand700,
                               ),
                             ),
                             Text(
-                              "Profile & Settings",
+                              'Profile & Settings',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
                                 fontSize: 16,
                                 fontWeight: FontWeight.w600,
-                                color: ThemeColors.ink900,
+                                color: palette.ink900,
                               ),
                             ),
                           ],
@@ -551,12 +641,22 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                   onRetry: _fetchProfile,
                   loadingLabel: 'Loading profile…',
                   child: RefreshIndicator(
-                    onRefresh: _fetchProfile,
+                    notificationPredicate: _isUploadingAvatar
+                        ? (_) => false
+                        : defaultScrollNotificationPredicate,
+                    onRefresh: _isUploadingAvatar
+                        ? () => Future<void>.value()
+                        : _fetchProfile,
                     child: SingleChildScrollView(
                       physics: const AlwaysScrollableScrollPhysics(
                         parent: BouncingScrollPhysics(),
                       ),
-                      padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+                      padding: const EdgeInsetsDirectional.fromSTEB(
+                        20,
+                        16,
+                        20,
+                        20,
+                      ),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
@@ -565,14 +665,15 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                               'Could not confirm the photo change. Refresh your profile before trying again.',
                             ),
                             MotionPress(
-                              enabled: true,
+                              enabled: !_isUploadingAvatar,
                               child: TextButton(
-                                onPressed: _fetchProfile,
+                                onPressed: _isUploadingAvatar
+                                    ? null
+                                    : _fetchProfile,
                                 child: const Text('Refresh profile'),
                               ),
                             ),
                           ],
-                          // Top Resident Hero Card
                           MotionEntrance(
                             index: 0,
                             child: FrostedGlassCard(
@@ -584,104 +685,15 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                                     crossAxisAlignment:
                                         CrossAxisAlignment.start,
                                     children: [
-                                      BouncingButton(
+                                      ProfileAvatarButton(
+                                        avatarUrl: avatarUrl,
+                                        name: name,
+                                        isUploading: _isUploadingAvatar,
                                         onTap:
                                             _isUploadingAvatar ||
                                                 _avatarWriteUncertain
                                             ? null
                                             : _showProfilePicOptions,
-                                        child: Stack(
-                                          alignment: Alignment.center,
-                                          children: [
-                                            CircleAvatar(
-                                              radius: 32,
-                                              backgroundColor:
-                                                  ThemeColors.mint100,
-                                              backgroundImage:
-                                                  _profile?['avatar_url'] !=
-                                                      null
-                                                  ? ResizeImage(
-                                                      NetworkImage(
-                                                        _profile!['avatar_url'],
-                                                      ),
-                                                      width: 256,
-                                                    )
-                                                  : null,
-                                              onBackgroundImageError:
-                                                  _profile?['avatar_url'] ==
-                                                      null
-                                                  ? null
-                                                  : (_, _) {},
-                                              child:
-                                                  _profile?['avatar_url'] ==
-                                                      null
-                                                  ? Text(
-                                                      name.isNotEmpty
-                                                          ? name[0]
-                                                                .toUpperCase()
-                                                          : 'S',
-                                                      style: TextStyle(
-                                                        fontSize: 24,
-                                                        fontWeight:
-                                                            FontWeight.bold,
-                                                        color: ThemeColors
-                                                            .brand700,
-                                                      ),
-                                                    )
-                                                  : null,
-                                            ),
-                                            if (_isUploadingAvatar)
-                                              MotionProgress(
-                                                child:
-                                                    CircularProgressIndicator(
-                                                      color:
-                                                          ThemeColors.brand700,
-                                                      strokeWidth: 3,
-                                                    ),
-                                              )
-                                            else
-                                              Positioned(
-                                                bottom: 0,
-                                                right: 0,
-                                                child: Container(
-                                                  padding: const EdgeInsets.all(
-                                                    4,
-                                                  ),
-                                                  decoration: BoxDecoration(
-                                                    color:
-                                                        _profile?['avatar_url'] ==
-                                                            null
-                                                        ? ThemeColors.brand700
-                                                        : ThemeColors.surface0,
-                                                    shape: BoxShape.circle,
-                                                    border:
-                                                        _profile?['avatar_url'] ==
-                                                            null
-                                                        ? null
-                                                        : Border.all(
-                                                            color: ThemeColors
-                                                                .surfaceContainer,
-                                                            width: 1.5,
-                                                          ),
-                                                  ),
-                                                  child: Icon(
-                                                    _profile?['avatar_url'] ==
-                                                            null
-                                                        ? Icons.camera_alt
-                                                        : Icons.edit,
-                                                    size: 14,
-                                                    color:
-                                                        _profile?['avatar_url'] ==
-                                                            null
-                                                        ? Theme.of(context)
-                                                              .colorScheme
-                                                              .onPrimary
-                                                        : ThemeColors.ink500,
-                                                  ),
-                                                ),
-                                              ),
-                                          ],
-                                        ),
                                       ),
                                       const SizedBox(width: 16),
                                       Expanded(
@@ -689,70 +701,78 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                                           crossAxisAlignment:
                                               CrossAxisAlignment.start,
                                           children: [
-                                            Row(
-                                              children: [
-                                                Expanded(
-                                                  child: Text(
+                                            SizedBox(
+                                              width: double.infinity,
+                                              child: Wrap(
+                                                alignment:
+                                                    WrapAlignment.spaceBetween,
+                                                crossAxisAlignment:
+                                                    WrapCrossAlignment.center,
+                                                spacing: 8,
+                                                runSpacing: 6,
+                                                children: [
+                                                  Text(
                                                     name,
                                                     style: TextStyle(
                                                       fontSize: 20,
                                                       fontWeight:
                                                           FontWeight.bold,
-                                                      color: ThemeColors.ink900,
+                                                      color: palette.ink900,
                                                     ),
-                                                    maxLines: 1,
-                                                    overflow:
-                                                        TextOverflow.ellipsis,
                                                   ),
-                                                ),
-                                                Container(
-                                                  padding:
-                                                      const EdgeInsets.symmetric(
-                                                        horizontal: 8,
-                                                        vertical: 2,
-                                                      ),
-                                                  decoration: BoxDecoration(
-                                                    color: ThemeColors.mint100,
-                                                    borderRadius:
-                                                        BorderRadius.circular(
-                                                          12,
+                                                  Container(
+                                                    padding:
+                                                        const EdgeInsets.symmetric(
+                                                          horizontal: 8,
+                                                          vertical: 2,
                                                         ),
-                                                  ),
-                                                  child: Row(
-                                                    children: [
-                                                      Container(
-                                                        width: 6,
-                                                        height: 6,
-                                                        decoration:
-                                                            BoxDecoration(
-                                                              color: ThemeColors
-                                                                  .brand700,
-                                                              shape: BoxShape
-                                                                  .circle,
-                                                            ),
-                                                      ),
-                                                      const SizedBox(width: 4),
-                                                      Text(
-                                                        'Active',
-                                                        style: TextStyle(
-                                                          color: ThemeColors
-                                                              .brand700,
-                                                          fontSize: 11,
-                                                          fontWeight:
-                                                              FontWeight.bold,
+                                                    decoration: BoxDecoration(
+                                                      color: palette.mint100,
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                            12,
+                                                          ),
+                                                    ),
+                                                    child: Row(
+                                                      mainAxisSize:
+                                                          MainAxisSize.min,
+                                                      children: [
+                                                        Container(
+                                                          width: 6,
+                                                          height: 6,
+                                                          decoration:
+                                                              BoxDecoration(
+                                                                color: palette
+                                                                    .brand700,
+                                                                shape: BoxShape
+                                                                    .circle,
+                                                              ),
                                                         ),
-                                                      ),
-                                                    ],
+                                                        const SizedBox(
+                                                          width: 4,
+                                                        ),
+                                                        Text(
+                                                          'Active',
+                                                          style: TextStyle(
+                                                            color: palette
+                                                                .brand700,
+                                                            fontSize: 11,
+                                                            fontWeight:
+                                                                FontWeight.bold,
+                                                          ),
+                                                        ),
+                                                      ],
+                                                    ),
                                                   ),
-                                                ),
-                                              ],
+                                                ],
+                                              ),
                                             ),
                                             const SizedBox(height: 4),
                                             Text(
                                               accountLabel,
                                               style: TextStyle(
                                                 fontSize: 13,
-                                                color: ThemeColors.ink500,
+                                                color: palette.ink500,
                                               ),
                                             ),
                                           ],
@@ -761,13 +781,12 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                                     ],
                                   ),
                                   const SizedBox(height: 16),
-
                                   if (!isAdmin) ...[
-                                    // Room Pill Banner
                                     Container(
+                                      width: double.infinity,
                                       padding: const EdgeInsets.all(12),
                                       decoration: BoxDecoration(
-                                        color: ThemeColors.mint100.withValues(
+                                        color: palette.mint100.withValues(
                                           alpha: 0.5,
                                         ),
                                         borderRadius: BorderRadius.circular(10),
@@ -784,28 +803,23 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                                             children: [
                                               Icon(
                                                 Icons.bed,
-                                                color: ThemeColors.brand700,
+                                                color: palette.brand700,
                                                 size: 20,
                                               ),
                                               const SizedBox(width: 8),
                                               Flexible(
                                                 child: Text(
-                                                  _profile?['room_no'] !=
-                                                              null &&
-                                                          _profile?['bed_no'] !=
-                                                              null
-                                                      ? 'Room ${_profile!['room_no']} • Bed ${_formatBedNo(_profile!['bed_no'])}'
-                                                      : 'Room not assigned',
+                                                  roomAssignmentLabel,
                                                   style: TextStyle(
                                                     fontWeight: FontWeight.bold,
-                                                    color: ThemeColors.brand700,
+                                                    color: palette.brand700,
                                                     fontSize: 14,
                                                   ),
                                                 ),
                                               ),
                                             ],
                                           ),
-                                          if (_profile?['room_no'] != null)
+                                          if (roomNo != null)
                                             Container(
                                               padding:
                                                   const EdgeInsets.symmetric(
@@ -813,49 +827,46 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                                                     vertical: 2,
                                                   ),
                                               decoration: BoxDecoration(
-                                                color: ThemeColors.surface0,
+                                                color: palette.surface0,
                                                 borderRadius:
                                                     BorderRadius.circular(6),
                                               ),
                                               child: Text(
-                                                _profile!['room_no']
-                                                        .toString()
-                                                        .startsWith('S')
-                                                    ? '2nd Floor'
-                                                    : '1st Floor',
+                                                _formatFloorLabel(
+                                                  roomNo,
+                                                  _dbFloorNumber,
+                                                ),
                                                 style: TextStyle(
                                                   fontSize: 11,
-                                                  color: ThemeColors.ink700,
+                                                  color: palette.ink700,
                                                 ),
                                               ),
                                             ),
                                         ],
                                       ),
                                     ),
-
                                     const SizedBox(height: 16),
-
-                                    // Digital ID Trigger
-                                    BouncingButton(
-                                      onTap: () {
-                                        setState(
-                                          () =>
-                                              _showDigitalId = !_showDigitalId,
-                                        );
-                                      },
-                                      child: SizedBox(
-                                        width: double.infinity,
+                                    SizedBox(
+                                      width: double.infinity,
+                                      child: MotionPress(
+                                        enabled: true,
                                         child: ElevatedButton(
-                                          onPressed: null,
+                                          onPressed: () {
+                                            setState(
+                                              () => _showDigitalId =
+                                                  !_showDigitalId,
+                                            );
+                                          },
                                           style: ElevatedButton.styleFrom(
-                                            disabledBackgroundColor:
-                                                ThemeColors.brand700,
-                                            disabledForegroundColor:
-                                                ThemeColors.isDark
-                                                ? const Color(0xFF121A18)
-                                                : Colors.white,
+                                            backgroundColor: palette.brand700,
+                                            foregroundColor: palette.onBrand,
+                                            minimumSize: const Size(
+                                              double.infinity,
+                                              48,
+                                            ),
                                             padding: const EdgeInsets.symmetric(
                                               vertical: 12,
+                                              horizontal: 16,
                                             ),
                                             shape: RoundedRectangleBorder(
                                               borderRadius:
@@ -863,13 +874,8 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                                             ),
                                             elevation: 0,
                                           ),
-                                          child: AnimatedSwitcher(
-                                            duration: AppMotion.durationOf(
-                                              context,
-                                              AppMotion.standard,
-                                            ),
-                                            switchInCurve: AppMotion.enter,
-                                            switchOutCurve: AppMotion.exit,
+                                          child: MotionSwitcher(
+                                            retainOutgoing: false,
                                             child: Row(
                                               key: ValueKey<bool>(
                                                 _showDigitalId,
@@ -900,7 +906,6 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                                         ),
                                       ),
                                     ),
-
                                     MotionSize(
                                       duration: AppMotion.durationOf(
                                         context,
@@ -912,17 +917,8 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                                       ),
                                       curve: AppMotion.enter,
                                       alignment: Alignment.topCenter,
-                                      child: AnimatedSwitcher(
-                                        duration: AppMotion.durationOf(
-                                          context,
-                                          AppMotion.standard,
-                                        ),
-                                        reverseDuration: AppMotion.durationOf(
-                                          context,
-                                          AppMotion.micro,
-                                        ),
-                                        switchInCurve: AppMotion.enter,
-                                        switchOutCurve: AppMotion.exit,
+                                      child: MotionSwitcher(
+                                        retainOutgoing: false,
                                         child: _showDigitalId
                                             ? Column(
                                                 key: const ValueKey(
@@ -930,11 +926,18 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                                                 ),
                                                 children: [
                                                   const SizedBox(height: 16),
-                                                  _buildDigitalIdCard(name),
+                                                  ProfileDigitalIdCard(
+                                                    name: name,
+                                                    userId: user?.id ?? '',
+                                                    roomNo: roomNo,
+                                                    bedNo: bedNo,
+                                                  ),
                                                 ],
                                               )
                                             : const SizedBox(
-                                                key: ValueKey('empty'),
+                                                key: ValueKey(
+                                                  'digital_id_empty',
+                                                ),
                                                 width: double.infinity,
                                                 height: 0,
                                               ),
@@ -945,13 +948,10 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                               ),
                             ),
                           ),
-
                           const SizedBox(height: 16),
-
-                          // Personal & Academic Credentials Card
                           MotionEntrance(
                             index: 1,
-                            child: _buildSectionCard(
+                            child: ProfileSectionCard(
                               title: isStudent
                                   ? 'Personal & Academic'
                                   : 'Personal details',
@@ -959,34 +959,31 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                               badge: isAdmin ? 'Staff account' : 'KYC Verified',
                               child: Column(
                                 children: [
-                                  _buildDetailRow(
-                                    'Registered Mobile',
-                                    phone,
-                                    icon: Icons.chat,
-                                    iconText: 'WhatsApp',
+                                  ProfileDetailRow(
+                                    label: 'Registered Mobile',
+                                    value: phone,
+                                    icon: hasValidPhone ? Icons.chat : null,
+                                    iconText: hasValidPhone ? 'WhatsApp' : null,
                                   ),
                                   const SizedBox(height: 8),
-                                  _buildDetailRow(
-                                    isAdmin
+                                  ProfileDetailRow(
+                                    label: isAdmin
                                         ? 'Email'
                                         : isStudent
                                         ? 'Email & Campus'
                                         : 'Email & Workplace',
-                                    email,
+                                    value: email,
                                     subtext: isAdmin ? null : institution,
                                   ),
                                 ],
                               ),
                             ),
                           ),
-
                           if (!isAdmin) ...[
                             const SizedBox(height: 16),
-
-                            // Room & Stay Contract Details
                             MotionEntrance(
                               index: 2,
-                              child: _buildSectionCard(
+                              child: ProfileSectionCard(
                                 title: 'Room & Agreement',
                                 icon: Icons.apartment,
                                 badge: 'Active Lease',
@@ -998,7 +995,7 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                                           child: Container(
                                             padding: const EdgeInsets.all(12),
                                             decoration: BoxDecoration(
-                                              color: ThemeColors.surface50,
+                                              color: palette.surface50,
                                               borderRadius:
                                                   BorderRadius.circular(8),
                                             ),
@@ -1010,20 +1007,19 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                                                   'Move-in Date',
                                                   style: TextStyle(
                                                     fontSize: 11,
-                                                    color: ThemeColors.ink500,
+                                                    color: palette.ink500,
                                                   ),
                                                 ),
                                                 const SizedBox(height: 4),
                                                 Text(
                                                   moveInDate == null
                                                       ? 'Not recorded'
-                                                      : DateFormat(
-                                                          'dd MMM yyyy',
-                                                        ).format(moveInDate),
+                                                      : _moveInDateFormat
+                                                            .format(moveInDate),
                                                   style: TextStyle(
                                                     fontSize: 14,
                                                     fontWeight: FontWeight.bold,
-                                                    color: ThemeColors.ink900,
+                                                    color: palette.ink900,
                                                   ),
                                                 ),
                                               ],
@@ -1035,7 +1031,7 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                                           child: Container(
                                             padding: const EdgeInsets.all(12),
                                             decoration: BoxDecoration(
-                                              color: ThemeColors.surface50,
+                                              color: palette.surface50,
                                               borderRadius:
                                                   BorderRadius.circular(8),
                                             ),
@@ -1047,7 +1043,7 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                                                   'Monthly Tariff',
                                                   style: TextStyle(
                                                     fontSize: 11,
-                                                    color: ThemeColors.ink500,
+                                                    color: palette.ink500,
                                                   ),
                                                 ),
                                                 const SizedBox(height: 4),
@@ -1058,7 +1054,7 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                                                   style: TextStyle(
                                                     fontSize: 14,
                                                     fontWeight: FontWeight.bold,
-                                                    color: ThemeColors.brand700,
+                                                    color: palette.brand700,
                                                   ),
                                                 ),
                                               ],
@@ -1069,9 +1065,10 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                                     ),
                                     const SizedBox(height: 12),
                                     Container(
+                                      width: double.infinity,
                                       padding: const EdgeInsets.all(12),
                                       decoration: BoxDecoration(
-                                        color: ThemeColors.surface100,
+                                        color: palette.surface100,
                                         borderRadius: BorderRadius.circular(8),
                                       ),
                                       child: Wrap(
@@ -1091,8 +1088,8 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                                               color:
                                                   (_profile?['deposit_paid'] ==
                                                       true)
-                                                  ? ThemeColors.ink700
-                                                  : ThemeColors.statusDanger,
+                                                  ? palette.ink700
+                                                  : palette.statusDanger,
                                             ),
                                           ),
                                           Text(
@@ -1105,8 +1102,8 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                                               color:
                                                   (_profile?['deposit_paid'] ==
                                                       true)
-                                                  ? ThemeColors.brand700
-                                                  : ThemeColors.statusDanger,
+                                                  ? palette.brand700
+                                                  : palette.statusDanger,
                                             ),
                                           ),
                                         ],
@@ -1116,103 +1113,105 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                                 ),
                               ),
                             ),
-                          ],
-
-                          if (!isAdmin) ...[
                             const SizedBox(height: 16),
-
-                            // Wi-Fi Access Card
                             MotionEntrance(
                               index: 3,
-                              child: _buildSectionCard(
+                              child: ProfileSectionCard(
                                 title: 'Hostel Resident Wi-Fi',
                                 icon: Icons.wifi_tethering,
                                 badge: '300 Mbps',
                                 child: Container(
+                                  width: double.infinity,
                                   padding: const EdgeInsets.all(12),
                                   decoration: BoxDecoration(
-                                    color: ThemeColors.surface50,
+                                    color: palette.surface50,
                                     borderRadius: BorderRadius.circular(8),
                                   ),
-                                  child: Row(
-                                    mainAxisAlignment:
-                                        MainAxisAlignment.spaceBetween,
+                                  child: Wrap(
+                                    alignment: WrapAlignment.spaceBetween,
+                                    crossAxisAlignment:
+                                        WrapCrossAlignment.center,
+                                    spacing: 12,
+                                    runSpacing: 8,
                                     children: [
-                                      Expanded(
-                                        child: Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.start,
-                                          children: [
-                                            Text(
-                                              'Network SSID',
-                                              style: TextStyle(
-                                                fontSize: 11,
-                                                color: ThemeColors.ink500,
-                                              ),
+                                      Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            'Network SSID',
+                                            style: TextStyle(
+                                              fontSize: 11,
+                                              color: palette.ink500,
                                             ),
+                                          ),
+                                          const SizedBox(height: 4),
+                                          Text(
+                                            'SabariNest_Girls_5G',
+                                            style: TextStyle(
+                                              fontSize: 14,
+                                              fontWeight: FontWeight.bold,
+                                              color: palette.ink900,
+                                            ),
+                                          ),
+                                          if (_hostelWifiPassword.isEmpty) ...[
                                             const SizedBox(height: 4),
                                             Text(
-                                              'SabariNest_Girls_5G',
+                                              'Password available at warden desk',
                                               style: TextStyle(
-                                                fontSize: 14,
-                                                fontWeight: FontWeight.bold,
-                                                color: ThemeColors.ink900,
+                                                fontSize: 11.5,
+                                                color: palette.ink500,
                                               ),
                                             ),
                                           ],
-                                        ),
+                                        ],
                                       ),
-                                      const SizedBox(width: 8),
-                                      BouncingButton(
-                                        onTap: _hostelWifiPassword.isEmpty
-                                            ? null
-                                            : () {
-                                                copyWithFeedback(
-                                                  context,
-                                                  _hostelWifiPassword,
-                                                  'Wi-Fi password',
-                                                );
-                                              },
-                                        child: ElevatedButton.icon(
-                                          onPressed: null,
-                                          icon: const Icon(
-                                            Icons.content_copy,
-                                            size: 14,
-                                          ),
-                                          label: const Text(
-                                            'Copy',
-                                            style: TextStyle(fontSize: 12),
-                                          ),
-                                          style: ElevatedButton.styleFrom(
-                                            disabledBackgroundColor:
-                                                ThemeColors.surface0,
-                                            disabledForegroundColor:
-                                                ThemeColors.brand700,
-                                            elevation: 1,
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 12,
+                                      if (_hostelWifiPassword.isNotEmpty)
+                                        MotionPress(
+                                          enabled: true,
+                                          child: ElevatedButton.icon(
+                                            onPressed: () => unawaited(
+                                              copyWithFeedback(
+                                                context,
+                                                _hostelWifiPassword,
+                                                'Wi-Fi password',
+                                              ),
                                             ),
-                                            shape: RoundedRectangleBorder(
-                                              borderRadius:
-                                                  BorderRadius.circular(8),
+                                            icon: const Icon(
+                                              Icons.content_copy,
+                                              size: 14,
+                                            ),
+                                            label: const Text(
+                                              'Copy',
+                                              style: TextStyle(fontSize: 12),
+                                            ),
+                                            style: ElevatedButton.styleFrom(
+                                              backgroundColor: palette.surface0,
+                                              foregroundColor: palette.brand700,
+                                              minimumSize: const Size(48, 48),
+                                              elevation: 1,
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                    horizontal: 14,
+                                                  ),
+                                              shape: RoundedRectangleBorder(
+                                                borderRadius:
+                                                    BorderRadius.circular(8),
+                                              ),
                                             ),
                                           ),
                                         ),
-                                      ),
                                     ],
                                   ),
                                 ),
                               ),
                             ),
                           ],
-
                           const SizedBox(height: 16),
-
-                          // App Settings
                           const NotificationPermissionNotice(),
                           MotionEntrance(
                             index: 4,
-                            child: _buildSectionCard(
+                            child: ProfileSectionCard(
                               title: 'App Settings',
                               icon: Icons.settings,
                               badge: 'Customize',
@@ -1229,99 +1228,22 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                               ),
                             ),
                           ),
-
                           const SizedBox(height: 32),
-
-                          // Logout
                           MotionEntrance(
                             index: 5,
-                            child: BouncingButton(
-                              onTap: _isSigningOut
-                                  ? null
-                                  : () async {
-                                      if (_isSigningOut || !mounted) return;
-                                      setState(() => _isSigningOut = true);
-                                      Session? signingOutSession;
-                                      try {
-                                        final confirm = await showMotionDialog<bool>(
-                                          context: context,
-                                          builder: (context) => AlertDialog(
-                                            title: const Text('Confirm Logout'),
-                                            content: const Text(
-                                              'Are you sure you want to log out from this device?',
-                                            ),
-                                            actions: [
-                                              MotionPress(
-                                                enabled: true,
-                                                child: TextButton(
-                                                  onPressed: () =>
-                                                      Navigator.pop(
-                                                        context,
-                                                        false,
-                                                      ),
-                                                  child: const Text('Cancel'),
-                                                ),
-                                              ),
-                                              MotionPress(
-                                                enabled: true,
-                                                child: ElevatedButton(
-                                                  onPressed: () =>
-                                                      Navigator.pop(
-                                                        context,
-                                                        true,
-                                                      ),
-                                                  style:
-                                                      ElevatedButton.styleFrom(
-                                                        backgroundColor:
-                                                            ThemeColors
-                                                                .statusDanger,
-                                                        foregroundColor:
-                                                            Colors.white,
-                                                      ),
-                                                  child: const Text('Log Out'),
-                                                ),
-                                              ),
-                                            ],
-                                          ),
-                                        );
-                                        if (confirm == true && mounted) {
-                                          signingOutSession =
-                                              _supabase.auth.currentSession;
-                                          await _supabase.auth
-                                              .signOut(
-                                                scope: SignOutScope.local,
-                                              )
-                                              .timeout(
-                                                const Duration(seconds: 10),
-                                              );
-                                        }
-                                      } catch (error) {
-                                        if (context.mounted &&
-                                            (signingOutSession == null ||
-                                                identical(
-                                                  _supabase.auth.currentSession,
-                                                  signingOutSession,
-                                                ))) {
-                                          showActionFailure(
-                                            context,
-                                            error,
-                                            fallback: 'Could not log out. Please try again.',
-                                          );
-                                        }
-                                      } finally {
-                                        if (mounted) {
-                                          setState(() => _isSigningOut = false);
-                                        }
-                                      }
-                                    },
-                              child: SizedBox(
-                                width: double.infinity,
-                                height: 48,
+                            child: SizedBox(
+                              width: double.infinity,
+                              child: MotionPress(
+                                enabled: !_isSigningOut,
                                 child: ElevatedButton.icon(
-                                  onPressed: null,
+                                  onPressed: _isSigningOut
+                                      ? null
+                                      : _confirmAndSignOut,
                                   icon: MotionSwitcher(
+                                    retainOutgoing: false,
                                     child: _isSigningOut
                                         ? const SizedBox(
+                                            key: ValueKey('logout-spinner'),
                                             width: 18,
                                             height: 18,
                                             child: MotionProgress(
@@ -1330,7 +1252,10 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                                               ),
                                             ),
                                           )
-                                        : const Icon(Icons.logout),
+                                        : const Icon(
+                                            Icons.logout,
+                                            key: ValueKey('logout-icon'),
+                                          ),
                                   ),
                                   label: Text(
                                     _isSigningOut
@@ -1341,10 +1266,20 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                                     ),
                                   ),
                                   style: ElevatedButton.styleFrom(
-                                    disabledBackgroundColor:
-                                        ThemeColors.pink100,
+                                    backgroundColor: palette.pink100,
+                                    foregroundColor: palette.statusDanger,
+                                    disabledBackgroundColor: palette.pink100
+                                        .withValues(alpha: 0.7),
                                     disabledForegroundColor:
-                                        ThemeColors.statusDanger,
+                                        palette.statusDanger,
+                                    minimumSize: const Size(
+                                      double.infinity,
+                                      48,
+                                    ),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 16,
+                                      vertical: 12,
+                                    ),
                                     elevation: 0,
                                     shape: RoundedRectangleBorder(
                                       borderRadius: BorderRadius.circular(12),
@@ -1354,7 +1289,6 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                               ),
                             ),
                           ),
-
                           const SizedBox(height: 16),
                           Text(
                             isAdmin
@@ -1363,7 +1297,7 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                             textAlign: TextAlign.center,
                             style: TextStyle(
                               fontSize: 11,
-                              color: ThemeColors.ink300,
+                              color: palette.ink500,
                               height: 1.5,
                             ),
                           ),
@@ -1378,294 +1312,6 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
           ),
         );
       },
-    );
-  }
-
-  Widget _buildDigitalIdCard(String name) {
-    final userId = _supabase.auth.currentUser?.id ?? '';
-    final residentId = userId.isEmpty
-        ? '—'
-        : userId
-              .substring(0, userId.length < 8 ? userId.length : 8)
-              .toUpperCase();
-    return FrostedGlassCard(
-      padding: const EdgeInsets.all(16),
-      borderRadius: 16,
-      gradient: LinearGradient(
-        colors: ThemeColors.isDark
-            ? [const Color(0xFF19221E), const Color(0xFF19221E)]
-            : [
-                const Color(0xFF3A655B).withValues(alpha: 0.88),
-                const Color(0xFF4C786D).withValues(alpha: 0.88),
-              ],
-        begin: Alignment.topLeft,
-        end: Alignment.bottomRight,
-      ),
-      border: Border.all(
-        color: ThemeColors.isDark
-            ? const Color(0xFF283630)
-            : Colors.white.withValues(alpha: 0.25),
-        width: 1.0,
-      ),
-      boxShadow: [
-        BoxShadow(
-          color: ThemeColors.isDark
-              ? Colors.black.withValues(alpha: 0.5)
-              : const Color(0xFF3A655B).withValues(alpha: 0.3),
-          blurRadius: 16,
-          offset: const Offset(0, 6),
-        ),
-      ],
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              const Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.verified_user, color: Colors.white, size: 16),
-                  SizedBox(width: 6),
-                  Flexible(
-                    child: Text(
-                      "SABARI'S NEST RESIDENCE",
-                      style: TextStyle(
-                        color: Colors.white70,
-                        fontSize: 10,
-                        letterSpacing: 1,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.15),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: const Text(
-                  'Resident ID',
-                  style: TextStyle(color: Colors.white, fontSize: 10),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      name,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 20,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    Text(
-                      'UID: $residentId',
-                      style: const TextStyle(
-                        color: Colors.white70,
-                        fontSize: 13,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      _profile?['room_no'] == null
-                          ? 'Room not assigned'
-                          : 'Room ${_profile!['room_no']} • Bed ${_formatBedNo(_profile?['bed_no'])}',
-                      style: const TextStyle(color: Colors.white, fontSize: 12),
-                    ),
-                  ],
-                ),
-              ),
-              Container(
-                padding: const EdgeInsets.all(4),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: const Icon(
-                  Icons.qr_code_2,
-                  size: 56,
-                  color: Colors.black87,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          Divider(color: Colors.white.withValues(alpha: 0.2), height: 1),
-          const SizedBox(height: 8),
-          Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              const Text(
-                'Curfew Window: 09:30 PM',
-                style: TextStyle(color: Colors.white70, fontSize: 11),
-              ),
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.fingerprint, color: ThemeColors.mint500, size: 12),
-                  const SizedBox(width: 4),
-                  Flexible(
-                    child: Text(
-                      'Bio-Verified',
-                      style: TextStyle(
-                        color: ThemeColors.mint500,
-                        fontSize: 11,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildSectionCard({
-    required String title,
-    required IconData icon,
-    required String badge,
-    required Widget child,
-  }) {
-    return FrostedGlassCard(
-      padding: const EdgeInsets.all(16),
-      borderRadius: 16,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(icon, color: ThemeColors.brand700, size: 20),
-                  const SizedBox(width: 8),
-                  Flexible(
-                    child: Text(
-                      title,
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.bold,
-                        color: ThemeColors.ink900,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                decoration: BoxDecoration(
-                  color: ThemeColors.mint100,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Text(
-                  badge,
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.bold,
-                    color: ThemeColors.brand700,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          child,
-        ],
-      ),
-    );
-  }
-
-  Widget _buildDetailRow(
-    String label,
-    String value, {
-    IconData? icon,
-    String? iconText,
-    String? subtext,
-  }) {
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: ThemeColors.surface50,
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  label,
-                  style: TextStyle(fontSize: 11, color: ThemeColors.ink500),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  value,
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                    color: ThemeColors.ink900,
-                  ),
-                ),
-                if (subtext != null) ...[
-                  const SizedBox(height: 2),
-                  Text(
-                    subtext,
-                    style: TextStyle(fontSize: 12, color: ThemeColors.ink700),
-                  ),
-                ],
-              ],
-            ),
-          ),
-          if (icon != null)
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              decoration: BoxDecoration(
-                color: ThemeColors.mint100,
-                borderRadius: BorderRadius.circular(6),
-              ),
-              child: Row(
-                children: [
-                  Icon(icon, size: 14, color: ThemeColors.brand700),
-                  const SizedBox(width: 4),
-                  Text(
-                    iconText ?? '',
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: ThemeColors.brand700,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-        ],
-      ),
     );
   }
 }

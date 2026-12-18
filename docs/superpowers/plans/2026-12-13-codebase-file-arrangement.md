@@ -1,5 +1,8 @@
 # Codebase File Arrangement Implementation Plan
 
+> [!NOTE]
+> **Historical snapshot (2026-12-13):** Reflects the initial 89-file `lib/` / 38-file `test/` reorganization before later audit tasks decomposed screens and retired `liquid_glass_capture.dart` / `fallback_ripple_preview_test.dart`.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Reorganize all 89 Dart files in `lib/` and all 38 Dart files in `test/` into clean, responsibility-driven, strictly acyclic directories with updated imports, `tmp/verification/` paths, `README.md` project map, and refreshed `graphify-out/`.
@@ -8,7 +11,7 @@
 
 **Tech Stack:** Dart `3.14.3`, Flutter `3.50.3`, PowerShell `5.1`, Graphify `0.9.129`, `tooling/verify.ps1`.
 
-**Spec:** [2026-12-13-codebase-file-arrangement-design.md](../../specs/2026-12-13-codebase-file-arrangement-design.md)
+**Spec:** [2026-12-13-codebase-file-arrangement-design.md](../specs/2026-12-13-codebase-file-arrangement-design.md)
 
 ## Global Constraints
 - Preserve all runtime behavior, symbol names, deferred imports (`admin_dashboard.dart`, `student_dashboard.dart`), and conditional `dart:io` imports (`transport_error.dart`).

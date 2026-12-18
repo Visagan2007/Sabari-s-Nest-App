@@ -1,18 +1,13 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../../core/theme/motion.dart';
-
-import 'package:flutter/services.dart';
-
+import '../../../core/theme/app_theme.dart';
 import '../../../shared/widgets/app_state_widgets.dart';
 
-import '../../../core/theme/app_theme.dart';
-
-/// Colours resolved once per theme change instead of on every getter call
-/// (each `ThemeColors.x` getter re-evaluates `isDark` through the platform
-/// dispatcher).
+/// Colours resolved once per theme change from [AppPalette] instead of reading
+/// global static colour getters on every widget build.
 @immutable
 class PaymentsPalette {
   const PaymentsPalette._({
@@ -24,6 +19,7 @@ class PaymentsPalette {
     required this.cardBorder,
     required this.cardShadow,
     required this.brand,
+    required this.onBrand,
     required this.mint100,
     required this.mint500,
     required this.pink100,
@@ -37,37 +33,47 @@ class PaymentsPalette {
     required this.border,
   });
 
-  factory PaymentsPalette.resolve() {
-    final dark = ThemeColors.isDark;
+  factory PaymentsPalette.fromAppPalette(AppPalette p) {
+    final dark = p.isDark;
     return PaymentsPalette._(
       isDark: dark,
-      surface: ThemeColors.surface,
-      surface0: ThemeColors.surface0,
-      surface100: ThemeColors.surface100,
+      surface: p.surface,
+      surface0: p.surface0,
+      surface100: p.surface100,
       // Opaque equivalent of the old FrostedGlassCard fill (white @ 65 % over
       // the page colour). The page behind these cards is a flat colour, so the
       // BackdropFilter blur was visually a no-op but cost a full-screen
       // backdrop read + Gaussian pass per card, per frame, while scrolling.
-      card: dark ? const Color(0xFF19221E) : const Color(0xFFFEFDFC),
+      card: dark ? p.cardColor : const Color(0xFFFEFDFC),
       cardBorder: dark
           ? Colors.white.withValues(alpha: 0.12)
           : Colors.white.withValues(alpha: 0.55),
       cardShadow: dark
           ? Colors.black.withValues(alpha: 0.35)
-          : AppColors.brand700.withValues(alpha: 0.08),
-      brand: ThemeColors.brand700,
-      mint100: ThemeColors.mint100,
-      mint500: ThemeColors.mint500,
-      pink100: ThemeColors.pink100,
-      danger: ThemeColors.statusDanger,
-      warning: ThemeColors.statusWarning,
-      info: ThemeColors.statusInfo,
-      ink900: ThemeColors.ink900,
-      ink700: ThemeColors.ink700,
-      ink500: ThemeColors.ink500,
-      ink300: ThemeColors.ink300,
-      border: ThemeColors.borderCard,
+          : p.brand700.withValues(alpha: 0.08),
+      brand: p.brand700,
+      onBrand: p.onBrand,
+      mint100: p.mint100,
+      mint500: p.mint500,
+      pink100: p.pink100,
+      danger: p.statusDanger,
+      warning: p.statusWarning,
+      info: p.statusInfo,
+      ink900: p.ink900,
+      ink700: p.ink700,
+      ink500: p.ink500,
+      ink300: p.ink300,
+      border: p.borderCard,
     );
+  }
+
+  /// Resolves the palette from [context] when provided, or falls back to the
+  /// active app brightness palette when called without a [BuildContext].
+  factory PaymentsPalette.resolve([BuildContext? context]) {
+    final palette = context != null
+        ? AppPalette.of(context)
+        : (isBlackAndWhiteTheme.value ? AppPalette.dark : AppPalette.light);
+    return PaymentsPalette.fromAppPalette(palette);
   }
 
   final bool isDark;
@@ -78,6 +84,7 @@ class PaymentsPalette {
   final Color cardBorder;
   final Color cardShadow;
   final Color brand;
+  final Color onBrand;
   final Color mint100;
   final Color mint500;
   final Color pink100;
@@ -93,6 +100,56 @@ class PaymentsPalette {
   /// Tinted icon-tile background for success / danger states.
   Color successTile() => isDark ? const Color(0xFF1E3526) : mint100;
   Color dangerTile() => isDark ? const Color(0xFF331E1E) : pink100;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PaymentsPalette &&
+          runtimeType == other.runtimeType &&
+          isDark == other.isDark &&
+          surface == other.surface &&
+          surface0 == other.surface0 &&
+          surface100 == other.surface100 &&
+          card == other.card &&
+          cardBorder == other.cardBorder &&
+          cardShadow == other.cardShadow &&
+          brand == other.brand &&
+          onBrand == other.onBrand &&
+          mint100 == other.mint100 &&
+          mint500 == other.mint500 &&
+          pink100 == other.pink100 &&
+          danger == other.danger &&
+          warning == other.warning &&
+          info == other.info &&
+          ink900 == other.ink900 &&
+          ink700 == other.ink700 &&
+          ink500 == other.ink500 &&
+          ink300 == other.ink300 &&
+          border == other.border;
+
+  @override
+  int get hashCode => Object.hash(
+    isDark,
+    surface,
+    surface0,
+    surface100,
+    card,
+    cardBorder,
+    cardShadow,
+    brand,
+    onBrand,
+    mint100,
+    mint500,
+    pink100,
+    danger,
+    warning,
+    info,
+    ink900,
+    ink700,
+    ink500,
+    ink300,
+    border,
+  );
 }
 
 /// Provides [PaymentsPalette] to the payments subtree. Using an
@@ -105,11 +162,11 @@ class PaymentsTheme extends InheritedWidget {
 
   static PaymentsPalette of(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<PaymentsTheme>()?.palette ??
-      PaymentsPalette.resolve();
+      PaymentsPalette.resolve(context);
 
   @override
   bool updateShouldNotify(PaymentsTheme oldWidget) =>
-      oldWidget.palette.isDark != palette.isDark;
+      oldWidget.palette != palette;
 }
 
 /// Lightweight replacement for `FrostedGlassCard` inside scroll views:
@@ -163,9 +220,7 @@ class StatusPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedContainer(
-      duration: AppMotion.durationOf(context, AppMotion.micro),
-      curve: AppMotion.enter,
+    return DecoratedBox(
       decoration: BoxDecoration(
         color: color.withValues(alpha: 0.13),
         borderRadius: BorderRadius.circular(4),
@@ -211,17 +266,17 @@ Future<void> copyWithFeedback(
     if (!context.mounted) return;
     unawaited(HapticFeedback.selectionClick());
     showPaymentSnack(context, '$label copied');
-  } on PlatformException catch (error) {
+  } on MissingPluginException {
+    if (context.mounted) {
+      showPaymentSnack(context, 'Clipboard is unavailable on this device.');
+    }
+  } catch (error) {
     if (context.mounted) {
       showAppFailure(
         context,
         error,
         fallback: "Couldn't copy $label. Please try again.",
       );
-    }
-  } on MissingPluginException {
-    if (context.mounted) {
-      showPaymentSnack(context, 'Clipboard is unavailable on this device.');
     }
   }
 }

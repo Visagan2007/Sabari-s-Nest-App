@@ -89,7 +89,7 @@ Sabari's Nest brings resident life and hostel administration together in a singl
   </picture>
 </p>
 
-- **GLSL liquid-glass bar:** `LiquidGlassNavigationBar` renders live refraction and a dragging selection lens on Impeller using two active runtime shaders ([liquid_glass.frag](shaders/liquid_glass.frag) and [liquid_glass_bubble.frag](shaders/liquid_glass_bubble.frag), adapted with attribution in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)), with a native `BackdropFilter` fallback on other renderers. A third ripple shader ([liquid_glass_ripple.frag](shaders/liquid_glass_ripple.frag)) is bundled for fallback preview testing.
+- **GLSL liquid-glass bar:** `LiquidGlassNavigationBar` renders live refraction and a dragging selection lens on Impeller using two runtime shaders ([liquid_glass.frag](shaders/liquid_glass.frag) and [liquid_glass_bubble.frag](shaders/liquid_glass_bubble.frag), adapted with attribution in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)), with a native `BackdropFilter` fallback on other renderers.
 - **Adaptive responsive shell:** `AdaptiveNavigationScaffold` keeps tab state pinned inside a `LazyIndexedStack` across viewport transitions — switching seamlessly between the liquid-glass bottom bar below `1000` logical px, a `NavigationRail` at `1000px+`, and an extended rail at `1280px+`. Hidden tabs pause tickers and scheduled refreshes through `TabActivityScope`.
 - **Zero-trust startup &amp; write guard:** `AnimatedStartupSplash` renders the first frame immediately while `StudentReadCache` restores encrypted, 7-day-bounded snapshots from `FlutterSecureStorage` on native targets. `AccountWriteGuard` wraps `http.Client` to block non-read mutations (permitting only `get_my_payment_summary` and `get_my_roommates` read RPCs) until a fresh server `AccountProfile` read confirms role and approval.
 - **Coordinated realtime &amp; IST time:** `AdminActionsBus` shares a single realtime broadcast channel across listeners, `RefreshCoordinator` coalesces foreground and connectivity-recovery bursts, and `TimeService` syncs IST offsets (`Asia/Kolkata`) while keeping backend rules authoritative.
@@ -98,7 +98,7 @@ Sabari's Nest brings resident life and hostel administration together in a singl
 
 ## Architecture &amp; project map
 
-The codebase organizes **89 Dart files** in `lib/` across **8 strictly acyclic layers** (verified with zero file-level or layer-level cycles) and mirrors the structure across **38 test files** in `test/`.
+The codebase organizes **122 Dart files** in `lib/` across **8 strictly acyclic layers** (verified with zero file-level or layer-level cycles) and mirrors the structure across **83 test files** in `test/`.
 
 ```mermaid
 flowchart LR
@@ -108,7 +108,6 @@ flowchart LR
     Main --> Student["student/"]
     Main --> Shared["shared/"]
     Main --> Core["core/"]
-    Admin --> Student
     Admin --> Features["features/"]
     Student --> Features
     Auth --> Shared
@@ -131,32 +130,40 @@ flowchart LR
 ```
 
 ```text
-lib/                                      89 Dart files across 8 acyclic layers
+lib/                                      122 Dart files across 8 acyclic layers
 ├── main.dart                             App setup, theme wiring, deferred role routing
 ├── app/                                  Startup gate, splash, session storage, write guard
 ├── auth/                                 Sign-in, registration, approval gate, validation
 ├── admin/                                Staff dashboard, 44-bed matrix, ledger, tickets, users
-├── student/                              Resident dashboard, home, room, profile, tickets
-│   └── payments/                         Typed models, repository, controller, PDFs, widgets
+│   ├── approvals/                        Applicant repository & approval cards
+│   ├── dashboard/                        Admin dashboard metrics, widgets & staff profile
+│   ├── rent/                             Rent ledger models, repository, dialogs & widgets
+│   ├── rooms/                            Room matrix models, repository, cards & sheets
+│   └── tickets/                          Ticket cards, filters, styles & list widgets
+├── student/                              Resident dashboard, room & ticket screens
+│   ├── home/                             Curfew policy, home cards & emergency contacts
+│   ├── payments/                         Typed models, repository, controller, PDFs & widgets/
+│   ├── profile/                          Profile cards, digital ID & avatar crop/preview
+│   └── tickets/                          Ticket cards, segmented tabs, styles & raise form
 ├── features/                             Cross-role domain workflows
-│   ├── mess/                             Meal planning cards, management, IST cutoffs
-│   ├── outpass/                          Pass request form, painters, history cards
+│   ├── mess/                             Meal planning cards, management & IST cutoffs
+│   ├── outpass/                          Pass request sections, ticket preview & history cards
 │   └── tickets/                          Shared ticket activity feed & repository
 ├── shared/                               Reusable UI primitives & formatting helpers
-│   ├── glass/                            Liquid-glass navbar, refraction lens, frosted cards
+│   ├── glass/                            Liquid-glass navbar, refraction lens & frosted cards
 │   ├── navigation/                       Adaptive scaffold & lazy indexed tab stack
-│   ├── widgets/                          State views, skeletons, bouncing buttons, avatars
+│   ├── widgets/                          State views, skeletons, bouncing buttons & avatars
 │   └── utils/                            Bed number normalization helpers
 └── core/                                 Bottom infrastructure layer (no upward imports)
     ├── theme/                            Adaptive Material 3 themes & motion primitives
     ├── network/                          Connectivity, error mapping, transport & URI safety
-    ├── services/                         Account roles, OneSignal, encrypted read cache, IST clock
-    └── state/                            Load states, refresh coordinator, realtime bus, tab scope
+    ├── services/                         Account roles, OneSignal, encrypted read cache & IST clock
+    └── state/                            Load states, refresh coordinator, realtime bus & tab scope
 
-test/                                     38 test files mirrored to lib/
-assets/images/                            Hostel crest, startup artwork, payment icons
-shaders/                                  Liquid-glass GLSL fragment shaders
-supabase/                                 Local config, schema reference & SQL test fixtures
+test/                                     83 test files mirrored to lib/
+assets/images/                            Hostel crest, startup artwork & payment icons
+shaders/                                  Liquid-glass GLSL shaders (bar & selection lens)
+supabase/                                 Migrations, local config, schema reference & SQL tests
 tooling/                                  Windows junction verifier & Android release script
 ```
 
@@ -224,7 +231,7 @@ flutter run -d chrome --dart-define-from-file=.env.client.json
 
 ## Quality &amp; maintenance
 
-Run the Windows verification runner to check dependencies, formatting, static analysis, the **272** passing tests (plus 1 Impeller-conditional shader check) across **38** mirrored test files, and Android/Web/Windows builds:
+Run the Windows verification runner to check dependencies, formatting, static analysis, the **603** passing tests (plus 1 Impeller-conditional shader check) across **83** mirrored test files, and Android/Web/Windows builds:
 
 ```powershell
 # Dependencies, formatting, analyzer, and tests
@@ -253,7 +260,7 @@ Stay on Flutter's `stable` channel, review release notes before upgrading, and a
 flutter upgrade
 flutter pub outdated
 flutter pub upgrade --major-versions
-graphify update .
+graphify update . # Refresh local-only, gitignored knowledge graph under graphify-out/
 ```
 
 <a id="release"></a>
@@ -263,14 +270,14 @@ graphify update .
 <details>
 <summary><strong>Android: split APKs &amp; Play Store App Bundle</strong></summary>
 
-[build_android_release.ps1](tooling/build_android_release.ps1) builds ARMv7, ARM64, and x86-64 outputs using your local signing config and stores Dart debug symbols separately outside `build/`:
+[build_android_release.ps1](tooling/build_android_release.ps1) builds ARMv7, ARM64, and x86-64 outputs and stores Dart debug symbols separately outside `build/`. Release signing reads the gitignored `android/key.properties` file (`keyAlias`, `keyPassword`, `storeFile`, `storePassword`) configured in [android/app/build.gradle.kts](android/app/build.gradle.kts); if `android/key.properties` is absent or incomplete, `build_android_release.ps1` emits a warning (and fails when `-RequireSigning` is passed) so release builds never silently produce unsigned artifacts:
 
 ```powershell
-# Per-ABI release APKs
-.\tooling\build_android_release.ps1 -DartDefineFromFile .env.client.json
+# Per-ABI release APKs (add -RequireSigning to enforce signed release config)
+.\tooling\build_android_release.ps1 -DartDefineFromFile .env.client.json -RequireSigning
 
 # App Bundle (.aab)
-.\tooling\build_android_release.ps1 -Format AppBundle -DartDefineFromFile .env.client.json
+.\tooling\build_android_release.ps1 -Format AppBundle -DartDefineFromFile .env.client.json -RequireSigning
 ```
 
 Outputs land under `build/app/outputs/flutter-apk/` or `build/app/outputs/bundle/release/`, with exact-build Dart symbols retained under `artifacts/android-symbols/` for `flutter symbolize`.

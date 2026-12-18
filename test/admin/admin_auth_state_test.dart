@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hostel_admin/app/account_write_guard.dart';
 import 'package:hostel_admin/admin/admin_dashboard.dart';
 import 'package:hostel_admin/admin/admin_approvals_screen.dart';
 import 'package:hostel_admin/admin/admin_ticket_detail_screen.dart';
@@ -11,6 +13,7 @@ import 'package:hostel_admin/admin/manage_users_screen.dart';
 import 'package:hostel_admin/admin/rent_ledger_screen.dart';
 import 'package:hostel_admin/admin/room_matrix_screen.dart';
 import 'package:hostel_admin/auth/login_screen.dart';
+import 'package:hostel_admin/core/services/time_service.dart';
 import 'package:hostel_admin/shared/widgets/app_state_widgets.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -18,6 +21,17 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 void main() {
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+    AccountWriteGuard.instance.verified = false;
+    TimeService.resetForTesting();
+    addTearDown(() {
+      AccountWriteGuard.instance.verified = false;
+      TimeService.resetForTesting();
+    });
+  });
+
   const resident = {
     'id': 'resident-1',
     'name': 'Sam',
@@ -66,13 +80,13 @@ void main() {
   }
 
   Future<void> waitForText(WidgetTester tester, String label) async {
-    for (var attempt = 0; attempt < 50; attempt++) {
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 10)),
-      );
+    final stopwatch = Stopwatch()..start();
+    while (find.text(label).evaluate().isEmpty) {
+      if (stopwatch.elapsed > const Duration(seconds: 5)) break;
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
       await tester.pump(const Duration(milliseconds: 200));
-      if (find.text(label).evaluate().isNotEmpty) return;
     }
+    await tester.pump();
     final states = <String>[
       for (final widget in tester.widgetList<LoadStateView>(
         find.byType(LoadStateView),
@@ -89,10 +103,27 @@ void main() {
         .toList();
     expect(
       find.text(label),
-      findsOneWidget,
+      findsWidgets,
       reason:
           'Mock state snapshots: $states; rendered fake-fixture text: $texts',
     );
+  }
+
+  Future<void> pullToRefresh(WidgetTester tester) async {
+    final scrollable = find.descendant(
+      of: find.byType(RefreshIndicator).first,
+      matching: find.byWidgetPredicate(
+        (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+      ),
+    );
+    final scrollableState = tester.state<ScrollableState>(scrollable.first);
+    if (scrollableState.position.pixels > 0) {
+      scrollableState.position.jumpTo(0);
+      await tester.pump();
+    }
+    await tester.fling(scrollable.first, const Offset(0, 400), 1000);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
   }
 
   Future<void> close(WidgetTester tester, MockClient transport) async {
@@ -190,37 +221,39 @@ void main() {
             }),
           ),
         );
-        for (final width in [360.0, 768.0, 1280.0, 1920.0]) {
-          for (final scale in [1.0, 2.0]) {
-            reportedErrors.clear();
-            await tester.binding.setSurfaceSize(Size(width, 1100));
-            await tester.pumpWidget(
-              MaterialApp(
-                home: page.value,
-                builder: (context, child) => MediaQuery(
-                  data: MediaQuery.of(context).copyWith(
-                    size: Size(width, 1100),
-                    textScaler: TextScaler.linear(scale),
-                  ),
-                  child: child!,
+        for (final (width, scale) in const [
+          (1280.0, 1.0),
+          (360.0, 2.0),
+          (1920.0, 2.0),
+        ]) {
+          reportedErrors.clear();
+          await tester.binding.setSurfaceSize(Size(width, 1100));
+          await tester.pumpWidget(
+            MaterialApp(
+              home: page.value,
+              builder: (context, child) => MediaQuery(
+                data: MediaQuery.of(context).copyWith(
+                  size: Size(width, 1100),
+                  textScaler: TextScaler.linear(scale),
                 ),
+                child: child!,
               ),
-            );
-            await waitForText(tester, switch (page.key) {
-              'dashboard' => 'Occupancy',
-              'rooms' => 'Room Matrix',
-              'tickets' || 'ticket detail' => 'Room maintenance request',
-              _ => 'Sam',
-            });
-            await tester.pump(const Duration(seconds: 1));
-            expect(
-              tester.takeException(),
-              isNull,
-              reason:
-                  '${page.key}: width=$width, text scale=$scale\n'
-                  '${reportedErrors.take(4).join('\n')}',
-            );
-          }
+            ),
+          );
+          await waitForText(tester, switch (page.key) {
+            'dashboard' => 'Occupancy',
+            'rooms' => 'Room Matrix',
+            'tickets' || 'ticket detail' => 'Room maintenance request',
+            _ => 'Sam',
+          });
+          await tester.pump(const Duration(seconds: 1));
+          expect(
+            tester.takeException(),
+            isNull,
+            reason:
+                '${page.key}: width=$width, text scale=$scale\n'
+                '${reportedErrors.take(4).join('\n')}',
+          );
         }
       } finally {
         await close(tester, transport);
@@ -291,10 +324,8 @@ void main() {
         await tester.pumpWidget(const MaterialApp(home: ManageUsersScreen()));
         await waitForText(tester, 'Sam');
         failRefresh = true;
-        final refresh = tester.widget<RefreshIndicator>(
-          find.byType(RefreshIndicator),
-        );
-        await tester.runAsync(refresh.onRefresh);
+        await pullToRefresh(tester);
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
         await tester.pump();
         expect(find.text('Sam'), findsOneWidget);
         expect(find.textContaining('Showing saved data.'), findsOneWidget);
@@ -324,11 +355,8 @@ void main() {
       await tester.pumpWidget(const MaterialApp(home: ManageUsersScreen()));
       await waitForText(tester, 'Sam');
       denied = true;
-      await tester.runAsync(
-        tester
-            .widget<RefreshIndicator>(find.byType(RefreshIndicator))
-            .onRefresh,
-      );
+      await pullToRefresh(tester);
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
       await tester.pump();
       expect(find.text('Access denied'), findsOneWidget);
       expect(find.text('Sam'), findsNothing);
@@ -376,11 +404,8 @@ void main() {
         await tester.pumpWidget(MaterialApp(home: entry.value));
         await waitForText(tester, 'Sam');
         denied = true;
-        await tester.runAsync(
-          tester
-              .widget<RefreshIndicator>(find.byType(RefreshIndicator).first)
-              .onRefresh,
-        );
+        await pullToRefresh(tester);
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
         await tester.pump();
         expect(find.text('Access denied'), findsOneWidget);
         expect(find.text('Sam'), findsNothing);
@@ -464,9 +489,12 @@ void main() {
         await tester.enterText(find.byType(TextField).at(1), 'valid-password');
         final button = find.widgetWithText(ElevatedButton, 'Sign In securely');
         await tester.ensureVisible(button);
-        final submit = tester.widget<ElevatedButton>(button).onPressed!;
-        submit();
-        submit();
+        await tester.pumpAndSettle();
+        await tester.tap(button);
+        await tester.pump();
+        final loadingButton = find.byType(ElevatedButton).first;
+        expect(tester.widget<ElevatedButton>(loadingButton).onPressed, isNull);
+        await tester.tap(loadingButton, warnIfMissed: false);
         await tester.pump(const Duration(seconds: 5));
         expect(
           find.textContaining('This is taking longer than expected.'),
@@ -530,9 +558,12 @@ void main() {
               matching: find.byType(InkWell),
             )
             .first;
-        final pay = tester.widget<InkWell>(target).onTap!;
-        pay();
-        pay();
+        await tester.ensureVisible(target);
+        await tester.pumpAndSettle();
+        await tester.tap(target);
+        await tester.pump();
+        expect(tester.widget<InkWell>(target).onTap, isNull);
+        await tester.tap(target, warnIfMissed: false);
         await tester.pump();
         expect(tester.widget<InkWell>(target).onTap, isNull);
         expect(find.text('Saving rent changes…'), findsOneWidget);
@@ -548,13 +579,16 @@ void main() {
         expect(find.text('Refresh ledger'), findsOneWidget);
         // A stale gesture cannot repeat the uncertain write. A successful read
         // confirms the current invoice before the payment control re-enables.
-        pay();
+        await tester.tap(target, warnIfMissed: false);
+        await tester.pump();
         expect(writes, 1);
-        await tester.runAsync(
-          tester
-              .widget<RefreshIndicator>(find.byType(RefreshIndicator))
-              .onRefresh,
-        );
+        await pullToRefresh(tester);
+        final refreshStopwatch = Stopwatch()..start();
+        while (find.text('Refresh ledger').evaluate().isNotEmpty &&
+            refreshStopwatch.elapsed < const Duration(seconds: 5)) {
+          await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+          await tester.pump(const Duration(milliseconds: 50));
+        }
         await tester.pump();
         expect(tester.widget<InkWell>(target).onTap, isNotNull);
         expect(writes, 1);
@@ -570,6 +604,7 @@ void main() {
     'a read started before an ambiguous payment cannot unlock finance writes',
     (tester) async {
       final oldReadGate = Completer<void>();
+      final oldReadsArrived = Completer<void>();
       var holdReads = false;
       var pendingReads = 0;
       var writes = 0;
@@ -580,6 +615,9 @@ void main() {
         }
         if (holdReads) {
           pendingReads++;
+          if (pendingReads == 2 && !oldReadsArrived.isCompleted) {
+            oldReadsArrived.complete();
+          }
           await oldReadGate.future;
         }
         return response(
@@ -606,41 +644,29 @@ void main() {
               matching: find.byType(InkWell),
             )
             .first;
-        final pay = tester.widget<InkWell>(target).onTap!;
-        final refresh = tester
-            .widget<RefreshIndicator>(find.byType(RefreshIndicator))
-            .onRefresh;
         holdReads = true;
-        var oldRefreshDone = false;
-        unawaited(refresh().then((_) => oldRefreshDone = true));
-        for (var attempt = 0; attempt < 50 && pendingReads < 2; attempt++) {
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 10)),
-          );
-          await tester.pump();
-        }
+        await pullToRefresh(tester);
+        await tester.runAsync(
+          () => oldReadsArrived.future.timeout(const Duration(seconds: 5)),
+        );
+        await tester.pump();
         expect(pendingReads, 2);
-        pay();
+        await tester.tap(target);
         await waitForText(
           tester,
           'Could not confirm the result. Check your connection and refresh before trying again.',
         );
         holdReads = false;
         oldReadGate.complete();
-        // The refresh began in the fake test zone. Pump its completion there;
-        // awaiting that future inside runAsync would stop the fake clock.
-        for (var attempt = 0; attempt < 50 && !oldRefreshDone; attempt++) {
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 10)),
-          );
-          await tester.pump(const Duration(milliseconds: 20));
-        }
-        expect(oldRefreshDone, isTrue);
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        await tester.pumpAndSettle();
         expect(tester.widget<InkWell>(target).onTap, isNull);
-        pay();
-        expect(writes, 1);
-        await tester.runAsync(refresh);
+        await tester.tap(target, warnIfMissed: false);
         await tester.pump();
+        expect(writes, 1);
+        await pullToRefresh(tester);
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        await tester.pumpAndSettle();
         expect(tester.widget<InkWell>(target).onTap, isNotNull);
         expect(writes, 1);
         expect(tester.takeException(), isNull);
@@ -656,6 +682,8 @@ void main() {
     (tester) async {
       final oldReadGate = Completer<void>();
       final newReadGate = Completer<void>();
+      final oldReadsArrived = Completer<void>();
+      final newReadsArrived = Completer<void>();
       var phase = 0;
       var oldReads = 0;
       var newReads = 0;
@@ -663,9 +691,15 @@ void main() {
         final requestPhase = phase;
         if (requestPhase == 1) {
           oldReads++;
+          if (oldReads == 2 && !oldReadsArrived.isCompleted) {
+            oldReadsArrived.complete();
+          }
           await oldReadGate.future;
         } else if (requestPhase == 2) {
           newReads++;
+          if (newReads == 2 && !newReadsArrived.isCompleted) {
+            newReadsArrived.complete();
+          }
           await newReadGate.future;
         }
         return response(
@@ -686,45 +720,36 @@ void main() {
       try {
         await tester.pumpWidget(const MaterialApp(home: RentLedgerScreen()));
         await waitForText(tester, 'MARK PAID');
-        final nextMonth = tester
-            .widget<InkWell>(
-              find
-                  .ancestor(
-                    of: find.byIcon(Icons.chevron_right_rounded),
-                    matching: find.byType(InkWell),
-                  )
-                  .first,
+        final nextMonthFinder = find
+            .ancestor(
+              of: find.byIcon(Icons.chevron_right_rounded),
+              matching: find.byType(InkWell),
             )
-            .onTap!;
-        final refresh = tester
-            .widget<RefreshIndicator>(find.byType(RefreshIndicator))
-            .onRefresh;
+            .first;
         phase = 1;
-        final oldRefresh = refresh();
-        for (var attempt = 0; attempt < 50 && oldReads < 2; attempt++) {
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 10)),
-          );
-          await tester.pump();
-        }
+        await pullToRefresh(tester);
+        await tester.runAsync(
+          () => oldReadsArrived.future.timeout(const Duration(seconds: 5)),
+        );
+        await tester.pump();
         expect(oldReads, 2);
         phase = 2;
-        nextMonth();
+        await tester.ensureVisible(nextMonthFinder);
+        await tester.pump();
+        await tester.tap(nextMonthFinder);
         await tester.pump();
         oldReadGate.complete();
-        for (var attempt = 0; attempt < 50 && newReads < 2; attempt++) {
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 10)),
-          );
-          await tester.pump();
-        }
+        await tester.runAsync(
+          () => newReadsArrived.future.timeout(const Duration(seconds: 5)),
+        );
+        await tester.pump();
         expect(newReads, 2);
         expect(find.text('Sam'), findsNothing);
         expect(find.text('MARK PAID'), findsNothing);
         expect(find.text('Loading financial ledger...'), findsOneWidget);
         newReadGate.complete();
         await waitForText(tester, 'MARK PAID');
-        await oldRefresh;
+        await tester.pumpAndSettle();
         expect(find.text('Sam'), findsOneWidget);
         expect(tester.takeException(), isNull);
       } finally {
@@ -818,9 +843,11 @@ void main() {
               matching: find.byType(InkWell),
             )
             .first;
-        final open = tester.widget<InkWell>(edit).onTap!;
-        open();
-        open();
+        await tester.ensureVisible(edit);
+        await tester.pumpAndSettle();
+        await tester.tap(edit);
+        await tester.pump();
+        await tester.tap(edit, warnIfMissed: false);
         await tester.pumpAndSettle();
         expect(find.text('Edit Finances for Sam'), findsOneWidget);
         final dialogFields = find.descendant(

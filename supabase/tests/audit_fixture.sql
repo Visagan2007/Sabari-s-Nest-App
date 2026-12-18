@@ -24,7 +24,8 @@ CREATE TABLE public.profiles (
   "guardian_phone" text,
   "avatar_url" text,
   "room_no" text,
-  "bed_no" text
+  "bed_no" text,
+  "is_approved" boolean NOT NULL DEFAULT false
 );
 ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
 GRANT SELECT,INSERT,UPDATE,DELETE ON public.profiles TO authenticated;
@@ -168,8 +169,8 @@ ALTER TABLE public.mess_opt_ins ADD CONSTRAINT "mess_opt_ins_meal_type_check" CH
 ALTER TABLE public.tickets ADD CONSTRAINT "tickets_priority_check" CHECK ((priority = ANY (ARRAY['Low'::text, 'Medium'::text, 'High'::text, 'Urgent'::text])));
 ALTER TABLE public.tickets ADD CONSTRAINT "tickets_status_check" CHECK ((status = ANY (ARRAY['Open'::text, 'Assigned'::text, 'In Progress'::text, 'Resolved'::text, 'Closed'::text, 'On Hold'::text, 'Rejected'::text])));
 ALTER TABLE public.beds ADD CONSTRAINT "beds_room_id_bed_identifier_key" UNIQUE (room_id, bed_identifier);
+ALTER TABLE public.categories ADD CONSTRAINT "categories_name_key" UNIQUE (name);
 ALTER TABLE public.mess_opt_ins ADD CONSTRAINT "mess_opt_ins_resident_date_meal_key" UNIQUE (resident_id, opt_in_date, meal_type);
-ALTER TABLE public.mess_opt_ins ADD CONSTRAINT "mess_opt_ins_resident_id_opt_in_date_meal_type_key" UNIQUE (resident_id, opt_in_date, meal_type);
 ALTER TABLE public.profiles ADD CONSTRAINT "profiles_room_bed_key" UNIQUE (room_no, bed_no);
 ALTER TABLE public.rooms ADD CONSTRAINT "rooms_room_number_key" UNIQUE (room_number);
 ALTER TABLE public.tickets ADD CONSTRAINT "tickets_display_id_key" UNIQUE (display_id);
@@ -427,6 +428,11 @@ CREATE POLICY "Students can update own tickets" ON public.tickets FOR UPDATE TO 
 CREATE POLICY "Students can view own tickets" ON public.tickets FOR SELECT TO PUBLIC USING ((auth.uid() = student_id));
 CREATE TRIGGER on_auth_user_created AFTER INSERT ON auth.users FOR EACH ROW EXECUTE FUNCTION public.handle_new_user();
 CREATE TRIGGER trg_outpass_auto_expire BEFORE INSERT OR UPDATE ON public.outpasses FOR EACH ROW EXECUTE FUNCTION public.trg_outpass_auto_expire();
+CREATE TABLE IF NOT EXISTS storage.buckets (
+  id text PRIMARY KEY,
+  name text,
+  public boolean
+);
 CREATE TABLE storage.objects(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),bucket_id text,name text, UNIQUE(bucket_id,name));
 ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;
 GRANT SELECT,INSERT,UPDATE,DELETE ON storage.objects TO authenticated;

@@ -1,5 +1,8 @@
 # README.md Complete Rewrite & Dual-Theme SVG Implementation Plan
 
+> [!NOTE]
+> **Historical snapshot (2026-12-13):** Records the pre-audit `README.md` rewrite baseline (`89` `lib/` files, `38` `test/` files, `272` tests, and `liquid_glass_ripple.frag`). Later audit tasks retired `liquid_glass_ripple.frag`, decomposed screens, and updated `README.md` + `docs/assets/` accordingly.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Completely rewrite `README.md` and create an 8-file dual-theme (`light` / `dark`) pure-SVG visual suite under `docs/assets/` grounded in Sabari's Nest's real design tokens, 8-layer codebase architecture, shader pipeline, and workflows.
@@ -8,7 +11,7 @@
 
 **Tech Stack:** GitHub Flavored Markdown (Alerts, `<picture>`, `<details>`, Mermaid), Pure SVG (XML, linear/radial gradients, geometric vector primitives), Python XML/link verifier, PowerShell (`tooling/verify.ps1`), Graphify `0.9.129`.
 
-**Spec:** [2026-12-13-readme-rewrite-design.md](../../specs/2026-12-13-readme-rewrite-design.md)
+**Spec:** [2026-12-13-readme-rewrite-design.md](../specs/2026-12-13-readme-rewrite-design.md)
 
 ## Global Constraints
 - Pure GitHub-safe SVG only: zero `<script>`, zero `<foreignObject>`, zero external `@import` fonts or `http(s)://` URLs; every SVG must declare explicit `viewBox`, `<title>`, and `<desc>`.
@@ -114,7 +117,7 @@ Expected: `WORKFLOW_ARCH_SVGS_OK: 4`.
 - [ ] **Step 1: Rewrite `README.md` matching all 8 sections from the spec**
 
 Author `README.md` cleanly with:
-1. **Centered Header Block:** [logo.png](file:///c:/Users/Visagan/Desktop/Code/Sabari's%20Nest/assets/images/logo.png) (`width="96"`), dual-theme `<picture>` hero (`readme-hero-{dark,light}.svg`), dual-theme `<picture>` stack strip (`readme-stack-{dark,light}.svg`), and 6 jump links (`#overview`, `#experience`, `#craft`, `#architecture`, `#getting-started`, `#release`).
+1. **Centered Header Block:** `assets/images/logo.png` (`width="96"`), dual-theme `<picture>` hero (`readme-hero-{dark,light}.svg`), dual-theme `<picture>` stack strip (`readme-stack-{dark,light}.svg`), and 6 jump links (`#overview`, `#experience`, `#craft`, `#architecture`, `#getting-started`, `#release`).
 2. **Overview (`<a id="overview"></a>`):** Concise product framing (`44`-bed hostel workspace) + GitHub `> [!NOTE]` highlighting the verified `Flutter 3.50.3` / `Dart 3.14.3` baseline and dual-theme design.
 3. **Experience (`<a id="experience"></a>`):** Dual-theme `<picture>` workflows visual (`readme-workflows-{dark,light}.svg`) + crisp Resident vs. Staff comparison table + collapsible workflow details (`12 AM` / `4 PM IST` cutoffs, paise-safe PDF receipts with UPI QR, 44-bed occupancy matrix, ticket triage, outpass history, avatar cropping).
 4. **Engineering Craft (`<a id="craft"></a>`):** Dual-theme `<picture>` architecture visual (`readme-architecture-{dark,light}.svg`) + concise technical highlights (GLSL liquid-glass shaders with non-Impeller blur fallback, `AdaptiveNavigationScaffold` + `TabActivityScope`, zero-trust `AccountWriteGuard` + `StudentReadCache`, `TimeService`, `AdminActionsBus` / `RefreshCoordinator`).

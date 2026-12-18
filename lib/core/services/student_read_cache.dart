@@ -10,8 +10,12 @@ import '../network/app_error_handler.dart';
 /// Small, best-effort snapshots of successful resident reads. Each feature has
 /// one encrypted slot on native platforms and one in-memory slot on the web.
 class StudentReadCache {
-  StudentReadCache({DateTime Function()? clock})
-    : _clock = clock ?? DateTime.now;
+  StudentReadCache({
+    DateTime Function()? clock,
+    FlutterSecureStorage? storage,
+    this.storageTimeout = const Duration(seconds: 2),
+  }) : _clock = clock ?? DateTime.now,
+       _storage = storage ?? defaultStorage;
 
   static final instance = StudentReadCache();
   static const requestTimeout = Duration(seconds: 8);
@@ -23,11 +27,14 @@ class StudentReadCache {
     'tickets',
     'payments',
   ];
-  static const _storage = FlutterSecureStorage(
+  static const defaultStorage = FlutterSecureStorage(
+    aOptions: AndroidOptions(storageNamespace: 'student_read_cache'),
     mOptions: MacOsOptions(usesDataProtectionKeychain: false),
   );
 
   final DateTime Function() _clock;
+  final FlutterSecureStorage _storage;
+  final Duration storageTimeout;
   final _memory = <String, String>{};
   final _writes = <String, Future<void>>{};
 
@@ -37,14 +44,19 @@ class StudentReadCache {
     if (session == null) return null;
     try {
       final claims = decodeJwt(session.accessToken).payload;
+      final iss = claims.iss;
+      final sub = claims.sub;
       final sessionId = claims.claims['session_id'];
-      if (claims.sub != session.user.id ||
-          claims.iss == null ||
+      if (iss == null ||
+          iss.trim().isEmpty ||
+          sub == null ||
+          sub.trim().isEmpty ||
+          sub != session.user.id ||
           sessionId is! String ||
-          sessionId.isEmpty) {
+          sessionId.trim().isEmpty) {
         return null;
       }
-      return jsonEncode([claims.iss, claims.sub, sessionId]);
+      return jsonEncode([iss, sub, sessionId]);
     } on AuthException {
       return null;
     }
@@ -57,12 +69,37 @@ class StudentReadCache {
     Duration maxAge = const Duration(days: 7),
   }) async {
     final slot = _slot(key);
+    final readLimit = storageTimeout < const Duration(seconds: 1)
+        ? storageTimeout
+        : const Duration(seconds: 1);
+    var timedOut = false;
     try {
-      final pending = _writes[slot];
-      final request = pending == null
-          ? _readSlot(slot)
-          : pending.then((_) => _readSlot(slot));
-      final raw = await request.timeout(const Duration(seconds: 1));
+      final previous = _writes[slot] ?? Future<void>.value();
+      late final Future<String?> queued;
+      queued = previous.then((_) async {
+        if (timedOut) return null;
+        return _readSlot(slot).timeout(readLimit);
+      });
+      final marker = queued.then<void>(
+        (_) {},
+        onError: (Object _, StackTrace _) {},
+      );
+      _writes[slot] = marker;
+      unawaited(
+        marker.whenComplete(() {
+          if (identical(_writes[slot], marker)) _writes.remove(slot);
+        }),
+      );
+      final raw = await queued.timeout(
+        readLimit,
+        onTimeout: () {
+          timedOut = true;
+          throw TimeoutException(
+            'Saved resident data read timed out',
+            readLimit,
+          );
+        },
+      );
       final entry = raw == null ? null : jsonDecode(raw);
       if (entry is! Map || entry['scope'] != scope) return null;
       final saved = entry['savedAt'];
@@ -71,6 +108,7 @@ class StudentReadCache {
       if (age < 0 || age >= maxAge.inMilliseconds) return null;
       return decode(entry['data']);
     } catch (error) {
+      timedOut = true;
       reportAppError(error, source: 'Saved resident data read');
       return null;
     }
@@ -100,8 +138,19 @@ class StudentReadCache {
     final slot = _slot(key);
     return _mutate(slot, () async {
       final raw = await _readSlot(slot);
-      final entry = raw == null ? null : jsonDecode(raw);
-      if (entry is! Map || entry['scope'] != scope) return;
+      if (raw == null) return;
+      var shouldDelete = false;
+      try {
+        final entry = jsonDecode(raw);
+        if (entry is! Map || entry['scope'] is! String) {
+          shouldDelete = true;
+        } else if (entry['scope'] == scope) {
+          shouldDelete = true;
+        }
+      } on FormatException {
+        shouldDelete = true;
+      }
+      if (!shouldDelete) return;
       if (kIsWeb) {
         _memory.remove(slot);
       } else {
@@ -126,7 +175,7 @@ class StudentReadCache {
     final previous = _writes[slot] ?? Future<void>.value();
     final next = previous.then((_) async {
       try {
-        await operation();
+        await operation().timeout(storageTimeout);
       } catch (error) {
         reportAppError(error, source: 'Saved resident data update');
       }

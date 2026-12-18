@@ -47,12 +47,12 @@
     <text x="100" y="70" fill="#183D34" font-size="14" font-weight="600">Sabari's Nest</text>
 
     <!-- Display Headline -->
-    <text x="64" y="168" fill="#183D34" font-size="54" font-weight="700" letter-spacing="-1.6">Hostel life,</text>
-    <text x="64" y="232" fill="#3A655B" font-size="54" font-weight="700" letter-spacing="-1.6">thoughtfully connected.</text>
+    <text x="64" y="164" fill="#183D34" font-size="44" font-weight="700" letter-spacing="-1.0">Hostel life,</text>
+    <text x="64" y="218" fill="#3A655B" font-size="44" font-weight="700" letter-spacing="-1.0">thoughtfully connected.</text>
 
     <!-- Subtitle -->
-    <text x="66" y="284" fill="#3F4542" font-size="19" font-weight="400">Residents manage rooms, rent, meals, tickets, and outpasses;</text>
-    <text x="66" y="312" fill="#3F4542" font-size="19" font-weight="400">staff run a 44-bed operation in real time.</text>
+    <text x="66" y="274" fill="#3F4542" font-size="16.5" font-weight="400">Residents manage rooms, rent, meals, tickets, and outpasses;</text>
+    <text x="66" y="302" fill="#3F4542" font-size="16.5" font-weight="400">staff run a 44-bed operation in real time.</text>
 
     <!-- Role Chips -->
     <g>
@@ -69,84 +69,84 @@
 
   <!-- Right Focal Centerpiece: Stylized App Preview + Liquid-Glass Navbar -->
   <g>
-    <rect x="672" y="42" width="544" height="390" rx="24" fill="url(#frame-light)" stroke="#CEE0D9" stroke-width="1.5"/>
+    <rect x="708" y="42" width="516" height="390" rx="24" fill="url(#frame-light)" stroke="#CEE0D9" stroke-width="1.5"/>
 
     <!-- Top status header inside frame -->
     <g font-family="'Segoe UI', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif">
-      <text x="702" y="84" fill="#183D34" font-size="19" font-weight="700">Good evening, Ananya</text>
-      <text x="702" y="108" fill="#6E7672" font-size="13">Room F2 · Bed 2 · 44-bed residence</text>
-      <circle cx="1172" cy="90" r="20" fill="#FCE8E9" stroke="#F5B3B5" stroke-width="1.5"/>
-      <text x="1172" y="95" text-anchor="middle" fill="#67383B" font-size="14" font-weight="700">A</text>
+      <text x="734" y="84" fill="#183D34" font-size="19" font-weight="700">Good evening, Ananya</text>
+      <text x="734" y="108" fill="#6E7672" font-size="13">Room F2 · Bed 2 · 44-bed residence</text>
+      <circle cx="1180" cy="90" r="20" fill="#FCE8E9" stroke="#F5B3B5" stroke-width="1.5"/>
+      <text x="1180" y="95" text-anchor="middle" fill="#67383B" font-size="14" font-weight="700">A</text>
     </g>
 
     <!-- Mini Card 1: Mess Cutoff -->
     <g>
-      <rect x="700" y="136" width="236" height="148" rx="16" fill="#FFFFFF" stroke="#E2ECE8"/>
-      <rect x="718" y="154" width="32" height="32" rx="10" fill="#E8F3F0"/>
-      <path d="M729 162v8m4-8v8m-7-8v5c0 2.5 6 2.5 6 0m-3 3v8m10-16v16m0-16c-5 1.5-5 9.5 0 9.5" fill="none" stroke="#3A655B" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+      <rect x="732" y="136" width="226" height="148" rx="16" fill="#FFFFFF" stroke="#E2ECE8"/>
+      <rect x="750" y="154" width="32" height="32" rx="10" fill="#E8F3F0"/>
+      <path d="M761 162v8m4-8v8m-7-8v5c0 2.5 6 2.5 6 0m-3 3v8m10-16v16m0-16c-5 1.5-5 9.5 0 9.5" fill="none" stroke="#3A655B" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
       <g font-family="'Segoe UI', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif">
-        <text x="718" y="212" fill="#202020" font-size="16" font-weight="700">Evening Mess</text>
-        <text x="718" y="234" fill="#6E7672" font-size="13">Dinner cutoff at 4:00 PM IST</text>
+        <text x="750" y="212" fill="#202020" font-size="16" font-weight="700">Evening Mess</text>
+        <text x="750" y="234" fill="#6E7672" font-size="12.5">Dinner cutoff at 4:00 PM IST</text>
       </g>
-      <rect x="718" y="248" width="84" height="24" rx="12" fill="#E8F3F0"/>
-      <text x="760" y="264" text-anchor="middle" fill="#3A655B" font-family="'Segoe UI', 'Inter', sans-serif" font-size="12" font-weight="600">Opted in</text>
+      <rect x="750" y="248" width="84" height="24" rx="12" fill="#E8F3F0"/>
+      <text x="792" y="264" text-anchor="middle" fill="#3A655B" font-family="'Segoe UI', 'Inter', sans-serif" font-size="12" font-weight="600">Opted in</text>
     </g>
 
     <!-- Mini Card 2: Rent & Outpass -->
     <g>
-      <rect x="952" y="136" width="236" height="148" rx="16" fill="#FFFFFF" stroke="#E2ECE8"/>
-      <rect x="970" y="154" width="32" height="32" rx="10" fill="#FCE8E9"/>
-      <rect x="977" y="163" width="18" height="13" rx="3" fill="none" stroke="#67383B" stroke-width="1.6"/>
-      <path d="M977 168h18" stroke="#67383B" stroke-width="1.6"/>
+      <rect x="974" y="136" width="226" height="148" rx="16" fill="#FFFFFF" stroke="#E2ECE8"/>
+      <rect x="992" y="154" width="32" height="32" rx="10" fill="#FCE8E9"/>
+      <rect x="999" y="163" width="18" height="13" rx="3" fill="none" stroke="#67383B" stroke-width="1.6"/>
+      <path d="M999 168h18" stroke="#67383B" stroke-width="1.6"/>
       <g font-family="'Segoe UI', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif">
-        <text x="970" y="212" fill="#202020" font-size="16" font-weight="700">Rent &amp; Gate Pass</text>
-        <text x="970" y="234" fill="#6E7672" font-size="13">Current invoice settled</text>
+        <text x="992" y="212" fill="#202020" font-size="16" font-weight="700">Rent &amp; Gate Pass</text>
+        <text x="992" y="234" fill="#6E7672" font-size="12.5">Current invoice settled</text>
       </g>
-      <rect x="970" y="248" width="128" height="24" rx="12" fill="#FEF7E8" stroke="#E5A92A" stroke-opacity="0.35"/>
-      <text x="1034" y="264" text-anchor="middle" fill="#8A6513" font-family="'Segoe UI', 'Inter', sans-serif" font-size="12" font-weight="600">Day Pass Approved</text>
+      <rect x="992" y="248" width="128" height="24" rx="12" fill="#FEF7E8" stroke="#E5A92A" stroke-opacity="0.35"/>
+      <text x="1056" y="264" text-anchor="middle" fill="#8A6513" font-family="'Segoe UI', 'Inter', sans-serif" font-size="12" font-weight="600">Day Pass Approved</text>
     </g>
 
     <!-- Liquid-Glass Capsule Navbar -->
-    <rect x="700" y="314" width="488" height="78" rx="39" fill="url(#glass-bar-light)" stroke="#83BBAE" stroke-opacity="0.7" stroke-width="1.5"/>
+    <rect x="732" y="314" width="468" height="78" rx="39" fill="url(#glass-bar-light)" stroke="#83BBAE" stroke-opacity="0.7" stroke-width="1.5"/>
     <!-- Specular rim -->
-    <path d="M739 316h410" stroke="#FFFFFF" stroke-width="2" stroke-opacity="0.9" stroke-linecap="round"/>
+    <path d="M771 316h390" stroke="#FFFFFF" stroke-width="2" stroke-opacity="0.9" stroke-linecap="round"/>
 
     <!-- Active Neutral Translucent LiquidGlassSelectionLens over Home -->
-    <rect x="710" y="322" width="94" height="62" rx="31" fill="url(#lens-light)" stroke="#83BBAE" stroke-opacity="0.55" stroke-width="1.2"/>
+    <rect x="741" y="322" width="90" height="62" rx="31" fill="url(#lens-light)" stroke="#83BBAE" stroke-opacity="0.55" stroke-width="1.2"/>
 
-    <!-- 5 Tabs centered at 757, 850, 944, 1038, 1131 -->
+    <!-- 5 Tabs centered at 786, 876, 966, 1056, 1146 -->
     <!-- Tab 1: Home (Active #3A655B) -->
     <g fill="none" stroke="#3A655B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M747 347v-8l10-7.5 10 7.5v8h-6.5v-5.5h-7v5.5z" fill="#3A655B" fill-opacity="0.16"/>
+      <path d="M776 347v-8l10-7.5 10 7.5v8h-6.5v-5.5h-7v5.5z" fill="#3A655B" fill-opacity="0.16"/>
     </g>
-    <text x="757" y="369" text-anchor="middle" fill="#3A655B" font-family="'Segoe UI', 'Inter', sans-serif" font-size="11.5" font-weight="700">Home</text>
+    <text x="786" y="369" text-anchor="middle" fill="#3A655B" font-family="'Segoe UI', 'Inter', sans-serif" font-size="11.5" font-weight="700">Home</text>
 
     <!-- Tab 2: My Room -->
     <g fill="none" stroke="#6E7672" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M839 349v-9m22 9v-6c0-2-1.5-3-4-3h-14v9m-4-3h22"/>
+      <path d="M865 349v-9m22 9v-6c0-2-1.5-3-4-3h-14v9m-4-3h22"/>
     </g>
-    <text x="850" y="369" text-anchor="middle" fill="#6E7672" font-family="'Segoe UI', 'Inter', sans-serif" font-size="11.5" font-weight="500">My Room</text>
+    <text x="876" y="369" text-anchor="middle" fill="#6E7672" font-family="'Segoe UI', 'Inter', sans-serif" font-size="11.5" font-weight="500">My Room</text>
 
     <!-- Tab 3: Payments -->
     <g fill="none" stroke="#6E7672" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-      <rect x="933" y="335" width="22" height="14" rx="3"/>
-      <path d="M933 340h22"/>
+      <rect x="955" y="335" width="22" height="14" rx="3"/>
+      <path d="M955 340h22"/>
     </g>
-    <text x="944" y="369" text-anchor="middle" fill="#6E7672" font-family="'Segoe UI', 'Inter', sans-serif" font-size="11.5" font-weight="500">Payments</text>
+    <text x="966" y="369" text-anchor="middle" fill="#6E7672" font-family="'Segoe UI', 'Inter', sans-serif" font-size="11.5" font-weight="500">Payments</text>
 
     <!-- Tab 4: Tickets -->
     <g fill="none" stroke="#6E7672" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M1028 336h20v4a2 2 0 0 0 0 4v4h-20v-4a2 2 0 0 0 0-4z"/>
+      <path d="M1046 336h20v4a2 2 0 0 0 0 4v4h-20v-4a2 2 0 0 0 0-4z"/>
     </g>
-    <text x="1038" y="369" text-anchor="middle" fill="#6E7672" font-family="'Segoe UI', 'Inter', sans-serif" font-size="11.5" font-weight="500">Tickets</text>
+    <text x="1056" y="369" text-anchor="middle" fill="#6E7672" font-family="'Segoe UI', 'Inter', sans-serif" font-size="11.5" font-weight="500">Tickets</text>
 
     <!-- Tab 5: Outpass -->
     <g fill="none" stroke="#6E7672" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M1122 349v-14h11v14m0-7h8m-3-3 3 3-3 3"/>
+      <path d="M1137 349v-14h11v14m0-7h8m-3-3 3 3-3 3"/>
     </g>
-    <text x="1131" y="369" text-anchor="middle" fill="#6E7672" font-family="'Segoe UI', 'Inter', sans-serif" font-size="11.5" font-weight="500">Outpass</text>
+    <text x="1146" y="369" text-anchor="middle" fill="#6E7672" font-family="'Segoe UI', 'Inter', sans-serif" font-size="11.5" font-weight="500">Outpass</text>
 
     <!-- Technical caption -->
-    <text x="944" y="456" text-anchor="middle" fill="#4C786D" font-family="'Cascadia Code', 'JetBrains Mono', ui-monospace, monospace" font-size="12">Adaptive Liquid-Glass Shell · &lt;1000px Bar / 1000px+ Rail</text>
+    <text x="966" y="456" text-anchor="middle" fill="#4C786D" font-family="'Cascadia Code', 'JetBrains Mono', ui-monospace, monospace" font-size="12">Adaptive Liquid-Glass Shell · &lt;1000px Bar / 1000px+ Rail</text>
   </g>
 </svg>

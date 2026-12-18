@@ -35,9 +35,11 @@ class LiquidGlassSelectionLens extends StatelessWidget {
           color: highContrast
               ? accent
               : Colors.white.withValues(
-                  alpha: (isDark ? 0.08 : 0.10) * (1 - lift),
+                  alpha: frosted
+                      ? (isDark ? 0.14 : 0.24) * (1 - lift * 0.5)
+                      : (isDark ? 0.08 : 0.10) * (1 - lift),
                 ),
-          width: highContrast ? 1.5 : 0.45,
+          width: highContrast ? 1.5 : (frosted ? 0.8 : 0.45),
         ),
         gradient: highContrast
             ? null
@@ -46,12 +48,16 @@ class LiquidGlassSelectionLens extends StatelessWidget {
                 end: Alignment.bottomCenter,
                 colors: [
                   Colors.white.withValues(
-                    alpha: (isDark ? 0.055 : 0.075) + lift * 0.015,
+                    alpha: frosted
+                        ? (isDark ? 0.08 : 0.12) + lift * 0.02
+                        : (isDark ? 0.055 : 0.075) + lift * 0.015,
                   ),
                   Colors.transparent,
                   Colors.black.withValues(alpha: isDark ? 0.025 : 0.012),
                   Colors.white.withValues(
-                    alpha: (isDark ? 0.025 : 0.035) + lift * 0.008,
+                    alpha: frosted
+                        ? (isDark ? 0.04 : 0.06) + lift * 0.01
+                        : (isDark ? 0.025 : 0.035) + lift * 0.008,
                   ),
                 ],
                 stops: const [0, 0.30, 0.72, 1],
@@ -220,7 +226,7 @@ class _GlassBevelPainter extends CustomPainter {
         Paint()
           ..style = PaintingStyle.stroke
           ..strokeWidth = 1.5
-          ..color = ThemeColors.ink700,
+          ..color = isDark ? AppPalette.dark.ink700 : AppPalette.light.ink700,
       );
       return;
     }

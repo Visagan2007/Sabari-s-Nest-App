@@ -156,4 +156,131 @@ void main() {
       throwsA(isA<PostgrestException>()),
     );
   });
+
+  test('partial payload without is_approved fails closed for residents but approves staff', () async {
+    final profile = AccountProfile.fromJson({
+      'id': userId,
+      'role': 'student',
+    }, userId: userId);
+    expect(profile.isApproved, isFalse);
+    expect(profile.canRestoreResidentDashboard, isFalse);
+
+    final staff = AccountProfile.fromJson({
+      'id': userId,
+      'role': 'warden',
+    }, userId: userId);
+    expect(staff.isApproved, isTrue);
+    expect(staff.canRestoreResidentDashboard, isFalse);
+
+    final client = clientFor(
+      MockClient((request) async => response(profileRow, request)),
+    );
+    final loaded = await loadAccountProfile(client, userId);
+    expect(loaded.isApproved, isFalse);
+  });
+
+  test('empty or whitespace userId is rejected before reading', () async {
+    var calls = 0;
+    final client = clientFor(
+      MockClient((request) async {
+        calls++;
+        return response(profileRow, request);
+      }),
+    );
+
+    expect(
+      () => AccountProfile.fromJson(profileRow, userId: ''),
+      throwsStateError,
+    );
+    expect(
+      () =>
+          AccountProfile.fromJson({...profileRow, 'id': '   '}, userId: '   '),
+      throwsStateError,
+    );
+    await expectLater(loadAccountProfile(client, '  '), throwsStateError);
+    expect(calls, 0);
+  });
+
+  test(
+    'legacy 42703 fallback approves resident and shares timeout budget',
+    () async {
+      var calls = 0;
+      final client = clientFor(
+        MockClient((request) async {
+          calls++;
+          if (calls == 1) {
+            return http.Response(
+              jsonEncode({'code': '42703', 'message': 'column does not exist'}),
+              400,
+              headers: {'content-type': 'application/json'},
+              request: request,
+            );
+          }
+          return response(profileRow, request);
+        }),
+      );
+
+      final loaded = await loadAccountProfile(client, userId);
+      expect(calls, 2);
+      expect(loaded.isApproved, isTrue);
+
+      // Primary query succeeds with 42703 after 110ms of a 200ms budget;
+      // fallback takes 140ms (< 200ms) so it only times out if it inherits the
+      // remaining ~90ms budget rather than getting a fresh 200ms timeout.
+      var sharedCalls = 0;
+      final sharedBudgetClient = clientFor(
+        MockClient((request) async {
+          sharedCalls++;
+          if (sharedCalls == 1) {
+            await Future<void>.delayed(const Duration(milliseconds: 110));
+            return http.Response(
+              jsonEncode({'code': '42703', 'message': 'column does not exist'}),
+              400,
+              headers: {'content-type': 'application/json'},
+              request: request,
+            );
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 140));
+          return response(profileRow, request);
+        }),
+      );
+
+      await expectLater(
+        loadAccountProfile(
+          sharedBudgetClient,
+          userId,
+          timeout: const Duration(milliseconds: 200),
+        ),
+        throwsA(isA<TimeoutException>()),
+      );
+      expect(sharedCalls, 2);
+
+      // Exhausted budget before issuing fallback throws immediately without
+      // starting the fallback request.
+      var exhaustedCalls = 0;
+      final exhaustedClient = clientFor(
+        MockClient((request) async {
+          exhaustedCalls++;
+          final spin = Stopwatch()..start();
+          while (spin.elapsedMilliseconds < 25) {}
+          return http.Response(
+            jsonEncode({'code': '42703', 'message': 'column does not exist'}),
+            400,
+            headers: {'content-type': 'application/json'},
+            request: request,
+          );
+        }),
+      );
+
+      await expectLater(
+        loadAccountProfile(
+          exhaustedClient,
+          userId,
+          timeout: const Duration(milliseconds: 10),
+        ),
+        throwsA(isA<TimeoutException>()),
+      );
+      expect(exhaustedCalls, 1);
+    },
+  );
 }

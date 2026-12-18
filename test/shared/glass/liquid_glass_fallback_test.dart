@@ -6,7 +6,6 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hostel_admin/core/theme/app_theme.dart';
 import 'package:hostel_admin/shared/navigation/adaptive_navigation_scaffold.dart';
-import 'package:hostel_admin/shared/glass/liquid_glass_capture.dart';
 import 'package:hostel_admin/shared/glass/liquid_glass_navigation_bar.dart';
 import 'package:hostel_admin/shared/glass/liquid_glass_surface.dart';
 
@@ -62,10 +61,7 @@ double _pixelChange(Uint8List first, Uint8List second, Offset point) {
   return difference / 27;
 }
 
-Widget _dragHarness({
-  required List<int> taps,
-  required LiquidGlassCapture captureBackdrop,
-}) {
+Widget _dragHarness({required List<int> taps}) {
   var selected = 0;
   return MaterialApp(
     home: StatefulBuilder(
@@ -78,7 +74,6 @@ Widget _dragHarness({
         bottomNavigationBar: LiquidGlassNavigationBar(
           currentIndex: selected,
           destinations: _destinations,
-          captureBackdrop: captureBackdrop,
           onTap: (index) {
             taps.add(index);
             setState(() => selected = index);
@@ -154,17 +149,8 @@ void main() {
   testWidgets(
     'fallback drag enlarges and settles without captures or moving neighbors',
     (tester) async {
-      var captures = 0;
       final taps = <int>[];
-      await tester.pumpWidget(
-        _dragHarness(
-          taps: taps,
-          captureBackdrop: (_) async {
-            captures++;
-            return null;
-          },
-        ),
-      );
+      await tester.pumpWidget(_dragHarness(taps: taps));
       await tester.pumpAndSettle();
       final idle = tester.getSize(_lens);
       final neighborIcon = find.descendant(
@@ -184,7 +170,6 @@ void main() {
       expect(tester.getSize(_lens).width, greaterThan(idle.width * 1.15));
       expect(tester.getSize(_lens).height, greaterThan(idle.height * 1.15));
       expect(taps, isEmpty);
-      expect(captures, 0);
       expect(tester.getCenter(neighborIcon), iconPosition);
       expect(tester.getCenter(neighborLabel), labelPosition);
 
@@ -195,7 +180,6 @@ void main() {
       expect(tester.getSize(_lens).height, closeTo(idle.height, 0.1));
       expect(tester.getCenter(neighborIcon), iconPosition);
       expect(tester.getCenter(neighborLabel), labelPosition);
-      expect(captures, 0);
       expect(tester.binding.hasScheduledFrame, isFalse);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
@@ -208,17 +192,8 @@ void main() {
   testWidgets(
     'disposing during a fallback hold leaves no capture or animation work',
     (tester) async {
-      var captures = 0;
       final taps = <int>[];
-      await tester.pumpWidget(
-        _dragHarness(
-          taps: taps,
-          captureBackdrop: (_) async {
-            captures++;
-            return null;
-          },
-        ),
-      );
+      await tester.pumpWidget(_dragHarness(taps: taps));
       await tester.pumpAndSettle();
       final gesture = await tester.startGesture(tester.getCenter(_tab(0)));
       await gesture.moveTo(tester.getCenter(_tab(1)));
@@ -227,7 +202,6 @@ void main() {
       await gesture.cancel();
       await tester.pumpAndSettle();
 
-      expect(captures, 0);
       expect(taps, isEmpty);
       expect(tester.binding.hasScheduledFrame, isFalse);
       expect(tester.takeException(), isNull);

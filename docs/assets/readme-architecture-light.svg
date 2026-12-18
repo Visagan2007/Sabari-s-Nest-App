@@ -80,5 +80,5 @@
     <rect x="956" y="278" width="256" height="32" rx="8" fill="#FFFFFF" stroke="#B7D7CC"/>
     <text x="970" y="298" fill="#183D34">liquid_glass_bubble.frag (lens)</text>
   </g>
-  <text x="696" y="336" fill="#3F4542" font-family="'Segoe UI', 'Inter', sans-serif" font-size="11.5">Impeller active shaders + native BackdropFilter fallback; liquid_glass_ripple.frag bundled</text>
+  <text x="696" y="336" fill="#3F4542" font-family="'Segoe UI', 'Inter', sans-serif" font-size="11.5">Impeller runtime refraction shaders + native BackdropFilter fallback</text>
 </svg>

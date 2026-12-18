@@ -17,10 +17,11 @@
   <base href="$FLUTTER_BASE_HREF">
 
   <meta charset="UTF-8">
-  <meta content="IE=Edge" http-equiv="X-UA-Compatible">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="Sabari's Nest - Hostel management app for students. View room details, pay rent, submit complaints, and request outpasses.">
-  <meta name="theme-color" content="#3A655B">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="Sabari's Nest - Hostel management portal for residents and staff. View room details, manage rent, track complaints, and handle outpasses.">
+  <meta name="theme-color" content="#3A655B" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#141716" media="(prefers-color-scheme: dark)">
 
   <!-- iOS meta tags & icons -->
   <meta name="mobile-web-app-capable" content="yes">
@@ -29,20 +30,18 @@
   <link rel="apple-touch-icon" href="icons/Icon-192.png">
 
   <!-- Favicon -->
-  <link rel="icon" type="image/png" href="favicon.png"/>
+  <link rel="icon" type="image/png" sizes="48x48" href="favicon.png">
 
   <title>Sabari's Nest</title>
   <link rel="manifest" href="manifest.json">
   <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
-  <link rel="preload" href="assets/assets/images/logo.png" as="image">
-  <link rel="preload" href="assets/assets/fonts/Roboto-Regular.ttf" as="font" type="font/ttf" crossorigin>
   <style>
-    * { scrollbar-width: none; }
-    *::-webkit-scrollbar { display: none; width: 0; height: 0; }
-    body { margin: 0; background: #F8FAF9; }
+    :root { color-scheme: light dark; }
+    body { margin: 0; background: #F8FAF9; font-family: system-ui, -apple-system, sans-serif; }
     #app-loader {
       position: fixed; inset: 0; display: grid; place-content: center;
-      justify-items: center; gap: 24px; background: #F8FAF9;
+      justify-items: center; gap: 20px; padding: 24px; background: #F8FAF9;
+      text-align: center;
     }
     #app-loader img { width: 58px; height: 58px; border-radius: 22px; }
     #app-loader::after {
@@ -50,23 +49,90 @@
       border: 3px solid #DDEBE7; border-top-color: #3A655B;
       animation: loading-spin 1s linear infinite;
     }
+    #app-loader.is-error::after { display: none; }
+    .loader-fallback {
+      margin: 0; max-width: 320px; font-size: 14px; line-height: 1.5; color: #3F4542;
+    }
+    .loader-retry {
+      padding: 10px 18px; border: 0; border-radius: 999px; cursor: pointer;
+      font: inherit; font-size: 14px; font-weight: 600;
+      background: #3A655B; color: #FFFFFF;
+    }
+    .loader-retry:focus-visible { outline: 2px solid #3A655B; outline-offset: 2px; }
     @keyframes loading-spin { to { transform: rotate(360deg); } }
     @media (prefers-color-scheme: dark) {
       body, #app-loader { background: #141716; }
+      #app-loader::after { border-color: #2B3A33; border-top-color: #81C784; }
+      .loader-fallback { color: #C5CCC8; }
+      .loader-retry { background: #81C784; color: #183D34; }
+      .loader-retry:focus-visible { outline-color: #81C784; }
     }
     @media (prefers-reduced-motion: reduce) {
       #app-loader::after { animation: none; }
     }
   </style>
+  <noscript><style>#app-loader::after { display: none; }</style></noscript>
 </head>
 <body>
-  <div id="app-loader" role="status" aria-label="Sabari's Nest">
-    <img src="assets/assets/images/logo.png" alt="">
+  <div id="app-loader" role="status" aria-live="polite" aria-label="Loading Sabari's Nest">
+    <img src="icons/Icon-192.png" alt="" width="58" height="58" fetchpriority="high">
+    <noscript>
+      <p class="loader-fallback">JavaScript is required to run Sabari's Nest. Enable JavaScript in your browser and reload this page.</p>
+    </noscript>
+    <p id="app-loader-status" class="loader-fallback" hidden></p>
+    <button id="app-loader-retry" class="loader-retry" type="button" hidden>Reload</button>
   </div>
   <script>
-    window.addEventListener('flutter-first-frame', function () {
-      document.getElementById('app-loader')?.remove();
-    }, { once: true });
+    (function () {
+      var booted = false;
+      var loader = document.getElementById('app-loader');
+      var status = document.getElementById('app-loader-status');
+      var retry = document.getElementById('app-loader-retry');
+
+      function showBootState(message, isError) {
+        if (booted || !loader || !status) return;
+        status.textContent = message;
+        status.hidden = false;
+        if (isError) {
+          window.clearTimeout(slowTimer);
+          loader.classList.add('is-error');
+          if (retry) retry.hidden = false;
+        }
+      }
+
+      var slowTimer = window.setTimeout(function () {
+        showBootState('Taking longer than expected. Check your connection while loading continues.', false);
+      }, 18000);
+
+      if (retry) {
+        retry.addEventListener('click', function () {
+          window.location.reload();
+        });
+      }
+
+      window.addEventListener('error', function (event) {
+        if (booted) return;
+        var target = event && event.target;
+        var src = target && target.tagName === 'SCRIPT' ? (target.src || '') : '';
+        if (src && (src.indexOf('flutter_bootstrap.js') !== -1 || src.indexOf('main.dart') !== -1)) {
+          showBootState('Could not start Sabari\u2019s Nest. Check your connection and reload.', true);
+        }
+      }, true);
+
+      window.addEventListener('unhandledrejection', function (event) {
+        if (booted) return;
+        var msg = event && event.reason ? String(event.reason) : '';
+        if (/flutter|main\.dart|canvaskit|skwasm|wasm/i.test(msg)) {
+          showBootState('Could not start Sabari\u2019s Nest. Check your connection and reload.', true);
+        }
+      });
+
+      window.addEventListener('flutter-first-frame', function () {
+        booted = true;
+        window.clearTimeout(slowTimer);
+        if (loader) loader.remove();
+      }, { once: true });
+    })();
   </script>
   <!--
     You can customize the "flutter_bootstrap.js" script.

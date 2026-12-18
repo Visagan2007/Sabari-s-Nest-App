@@ -48,10 +48,12 @@ class LoadStateController extends ChangeNotifier {
   void begin() {
     if (_disposed) return;
     _slowTimer?.cancel();
+    _slowTimer = null;
     _phase = LoadPhase.loading;
     _slow = false;
     _error = null;
     _slowTimer = Timer(slowAfter, () {
+      _slowTimer = null;
       if (_disposed || !isLoading) return;
       _slow = true;
       notifyListeners();
@@ -62,7 +64,9 @@ class LoadStateController extends ChangeNotifier {
   void succeed({bool empty = false}) {
     if (_disposed) return;
     _slowTimer?.cancel();
+    _slowTimer = null;
     _staleTimer?.cancel();
+    _staleTimer = null;
     _phase = empty ? LoadPhase.empty : LoadPhase.ready;
     _hasLoaded = true;
     _hasCachedSnapshot = false;
@@ -72,6 +76,7 @@ class LoadStateController extends ChangeNotifier {
     _error = null;
     _lastUpdated = _clock();
     _staleTimer = Timer(staleAfter, () {
+      _staleTimer = null;
       if (_disposed || !_hasLoaded) return;
       _stale = true;
       notifyListeners();
@@ -102,6 +107,9 @@ class LoadStateController extends ChangeNotifier {
   void fail(Object error) {
     if (_disposed) return;
     _slowTimer?.cancel();
+    _slowTimer = null;
+    _staleTimer?.cancel();
+    _staleTimer = null;
     _phase = LoadPhase.failed;
     _slow = false;
     _error = error;
@@ -109,8 +117,8 @@ class LoadStateController extends ChangeNotifier {
     if (kind == FailureKind.sessionExpired || kind == FailureKind.permission) {
       _hasLoaded = false;
       _hasCachedSnapshot = false;
+      _wasEmpty = false;
       _lastUpdated = null;
-      _staleTimer?.cancel();
     }
     _stale = _hasLoaded;
     notifyListeners();
@@ -121,7 +129,9 @@ class LoadStateController extends ChangeNotifier {
   void reset() {
     if (_disposed) return;
     _slowTimer?.cancel();
+    _slowTimer = null;
     _staleTimer?.cancel();
+    _staleTimer = null;
     _hasLoaded = false;
     _hasCachedSnapshot = false;
     _wasEmpty = false;
@@ -135,7 +145,9 @@ class LoadStateController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _slowTimer?.cancel();
+    _slowTimer = null;
     _staleTimer?.cancel();
+    _staleTimer = null;
     super.dispose();
   }
 }

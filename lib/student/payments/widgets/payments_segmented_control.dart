@@ -1,10 +1,10 @@
+import 'dart:async';
+
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/theme/motion.dart';
 import '../../../shared/widgets/bouncing_button.dart';
-
-import 'package:flutter/services.dart';
-
 import '../payments_models.dart';
 import 'payments_theme.dart';
 
@@ -33,7 +33,6 @@ class PaymentsSegmentedControl extends StatelessWidget {
       child: Padding(
         padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
         child: Container(
-          height: 44,
           decoration: BoxDecoration(
             color: p.isDark ? const Color(0xFF141C18) : p.surface100,
             borderRadius: BorderRadius.circular(12),
@@ -46,76 +45,86 @@ class PaymentsSegmentedControl extends StatelessWidget {
           child: Stack(
             children: [
               // Sliding selection follows the shared emphasized curve.
-              AnimatedAlign(
-                duration: AppMotion.durationOf(context, AppMotion.emphasized),
-                curve: AppMotion.move,
-                alignment: selectedIndex == 0
-                    ? Alignment.centerLeft
-                    : Alignment.centerRight,
-                child: FractionallySizedBox(
-                  widthFactor: 0.5,
-                  heightFactor: 1,
-                  child: Padding(
-                    padding: const EdgeInsets.all(3),
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(10),
-                        gradient: p.isDark
-                            ? const LinearGradient(
-                                begin: Alignment.topLeft,
-                                end: Alignment.bottomRight,
-                                colors: [Color(0xFF26332C), Color(0xFF1A2420)],
-                              )
-                            : null,
-                        color: p.isDark ? null : Colors.white,
-                        border: Border.all(
-                          color: accent.withValues(
-                            alpha: p.isDark ? 0.4 : 0.25,
-                          ),
-                          width: 1.2,
-                        ),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.withValues(
-                              alpha: p.isDark ? 0.45 : 0.08,
+              Positioned.fill(
+                child: AnimatedAlign(
+                  duration: AppMotion.durationOf(context, AppMotion.emphasized),
+                  curve: AppMotion.move,
+                  alignment: selectedIndex == 0
+                      ? AlignmentDirectional.centerStart
+                      : AlignmentDirectional.centerEnd,
+                  child: FractionallySizedBox(
+                    widthFactor: 0.5,
+                    heightFactor: 1,
+                    child: Padding(
+                      padding: const EdgeInsets.all(3),
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(10),
+                          gradient: p.isDark
+                              ? const LinearGradient(
+                                  begin: Alignment.topLeft,
+                                  end: Alignment.bottomRight,
+                                  colors: [
+                                    Color(0xFF26332C),
+                                    Color(0xFF1A2420),
+                                  ],
+                                )
+                              : null,
+                          color: p.isDark ? null : Colors.white,
+                          border: Border.all(
+                            color: accent.withValues(
+                              alpha: p.isDark ? 0.4 : 0.25,
                             ),
-                            blurRadius: 8,
-                            offset: const Offset(0, 2),
+                            width: 1.2,
                           ),
-                        ],
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withValues(
+                                alpha: p.isDark ? 0.45 : 0.08,
+                              ),
+                              blurRadius: 8,
+                              offset: const Offset(0, 2),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
                 ),
               ),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  _SegmentTab(
-                    title: 'Dues & Pay',
-                    icon: Icons.payments_rounded,
-                    iconTurns: 0.05,
-                    isActive: selectedIndex == 0,
-                    onTap: () => _select(0),
-                    badge: data == null
-                        ? null
-                        : (data.hasDues
-                              ? Money.format(data.totalDue)
-                              : 'Cleared'),
-                    isDanger: data?.hasDues ?? false,
-                    isSuccess: data != null && !data.hasDues,
+              IntrinsicHeight(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 48),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _SegmentTab(
+                        title: 'Dues & Pay',
+                        icon: Icons.payments_rounded,
+                        iconTurns: 0.05,
+                        isActive: selectedIndex == 0,
+                        onTap: () => _select(0),
+                        badge: data == null
+                            ? null
+                            : (data.hasDues
+                                  ? Money.format(data.totalDue)
+                                  : 'Cleared'),
+                        isDanger: data?.hasDues ?? false,
+                        isSuccess: data != null && !data.hasDues,
+                      ),
+                      _SegmentTab(
+                        title: 'History & Receipts',
+                        icon: Icons.receipt_long_rounded,
+                        iconTurns: -0.25,
+                        isActive: selectedIndex == 1,
+                        onTap: () => _select(1),
+                        badge: (data == null || data.invoices.isEmpty)
+                            ? null
+                            : '${data.invoices.length}',
+                      ),
+                    ],
                   ),
-                  _SegmentTab(
-                    title: 'History & Receipts',
-                    icon: Icons.receipt_long_rounded,
-                    iconTurns: -0.25,
-                    isActive: selectedIndex == 1,
-                    onTap: () => _select(1),
-                    badge: (data == null || data.invoices.isEmpty)
-                        ? null
-                        : '${data.invoices.length}',
-                  ),
-                ],
+                ),
               ),
             ],
           ),
@@ -126,7 +135,7 @@ class PaymentsSegmentedControl extends StatelessWidget {
 
   void _select(int index) {
     if (index == selectedIndex) return;
-    HapticFeedback.selectionClick();
+    unawaited(HapticFeedback.selectionClick());
     onChanged(index);
   }
 }
@@ -156,73 +165,78 @@ class _SegmentTab extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = PaymentsTheme.of(context);
     final badgeText = badge;
+    final semanticLabel = badgeText == null ? title : '$title, $badgeText';
 
     return Expanded(
-      child: Semantics(
-        button: true,
-        selected: isActive,
-        label: title,
-        child: BouncingButton(
-          onTap: onTap,
-          child: AnimatedOpacity(
-            duration: AppMotion.durationOf(context, AppMotion.standard),
-            curve: AppMotion.enter,
-            opacity: 1,
+      child: BouncingButton(
+        onTap: onTap,
+        child: Semantics(
+          selected: isActive,
+          inMutuallyExclusiveGroup: true,
+          label: semanticLabel,
+          child: ExcludeSemantics(
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 5),
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
               child: Center(
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      AnimatedRotation(
-                        turns: isActive ? iconTurns : 0.0,
-                        duration: AppMotion.durationOf(
-                          context,
-                          AppMotion.emphasized,
-                        ),
-                        curve: AppMotion.move,
-                        child: AnimatedScale(
-                          scale: isActive ? 1.08 : 0.95,
+                child: Wrap(
+                  alignment: WrapAlignment.center,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 4,
+                  runSpacing: 2,
+                  children: [
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        AnimatedRotation(
+                          turns: isActive ? iconTurns : 0.0,
                           duration: AppMotion.durationOf(
                             context,
-                            AppMotion.standard,
+                            AppMotion.emphasized,
                           ),
                           curve: AppMotion.move,
-                          child: Icon(
-                            icon,
-                            size: 14,
-                            color: isActive ? p.brand : p.ink700,
+                          child: AnimatedScale(
+                            scale: isActive ? 1.08 : 0.95,
+                            duration: AppMotion.durationOf(
+                              context,
+                              AppMotion.standard,
+                            ),
+                            curve: AppMotion.move,
+                            child: Icon(
+                              icon,
+                              size: 14,
+                              color: isActive ? p.brand : p.ink700,
+                            ),
                           ),
                         ),
-                      ),
-                      const SizedBox(width: 4),
-                      Text(
-                        title,
-                        maxLines: 1,
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: isActive
-                              ? FontWeight.bold
-                              : FontWeight.w500,
-                          letterSpacing: -0.15,
-                          color: isActive
-                              ? (p.isDark ? Colors.white : p.ink900)
-                              : p.ink700,
-                        ),
-                      ),
-                      if (badgeText != null) ...[
                         const SizedBox(width: 4),
-                        _Badge(
-                          text: badgeText,
-                          isActive: isActive,
-                          isDanger: isDanger,
-                          isSuccess: isSuccess,
+                        Flexible(
+                          child: Text(
+                            title,
+                            textAlign: TextAlign.center,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: isActive
+                                  ? FontWeight.bold
+                                  : FontWeight.w500,
+                              letterSpacing: -0.15,
+                              color: isActive
+                                  ? (p.isDark ? Colors.white : p.ink900)
+                                  : p.ink700,
+                            ),
+                          ),
                         ),
                       ],
-                    ],
-                  ),
+                    ),
+                    if (badgeText != null)
+                      _Badge(
+                        text: badgeText,
+                        isActive: isActive,
+                        isDanger: isDanger,
+                        isSuccess: isSuccess,
+                      ),
+                  ],
                 ),
               ),
             ),
@@ -251,16 +265,14 @@ class _Badge extends StatelessWidget {
     final p = PaymentsTheme.of(context);
     final tone = isDanger ? p.danger : p.brand;
     final onActive = isDanger
-        ? Colors.white
+        ? (p.isDark ? const Color(0xFF2A0C0B) : Colors.white)
         : (p.isDark ? const Color(0xFF0F1A13) : Colors.white);
 
     final Color background;
     if (isActive) {
       background = tone;
     } else if (isDanger) {
-      background = p.isDark
-          ? p.danger.withValues(alpha: 0.2)
-          : const Color(0xFFFEE2E2);
+      background = p.isDark ? p.pink100 : const Color(0xFFFEE2E2);
     } else {
       background = p.isDark ? const Color(0xFF1E2D25) : p.mint100;
     }
@@ -274,7 +286,7 @@ class _Badge extends StatelessWidget {
         color: background,
         borderRadius: BorderRadius.circular(10),
         border: Border.all(
-          color: (isActive ? Colors.white : tone).withValues(alpha: 0.3),
+          color: (isActive ? onActive : tone).withValues(alpha: 0.3),
           width: 0.8,
         ),
       ),

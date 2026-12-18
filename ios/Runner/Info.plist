@@ -70,11 +70,16 @@
 	<string>Sabari's Nest needs access to your photos to upload your profile avatar.</string>
 	<key>LSApplicationQueriesSchemes</key>
 	<array>
+		<string>tel</string>
 		<string>upi</string>
 		<string>tez</string>
 		<string>gpay</string>
 		<string>phonepe</string>
 		<string>paytmmp</string>
+	</array>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>remote-notification</string>
 	</array>
 </dict>
 </plist>

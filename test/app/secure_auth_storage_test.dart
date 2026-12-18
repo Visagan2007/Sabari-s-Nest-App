@@ -67,7 +67,8 @@ void main() {
       secure.writeGate!.complete();
       await Future.wait([persist, logout]);
       expect(await storage.hasAccessToken(), isFalse);
-      expect(secure.value, isNot('fixture-session'));
+      expect(secure.value, 'hostel_admin:signed_out');
+      expect(await storage.accessToken(), isNull);
     },
   );
   test(
@@ -94,6 +95,68 @@ void main() {
       expect(legacy.value, isNull);
     },
   );
+
+  test(
+    'accessToken serializes with concurrent persistSession writes',
+    () async {
+      final secure = _MemoryStorage()
+        ..value = 'initial-session'
+        ..readGate = Completer<void>();
+      final storage = SecureAuthStorage(
+        sessionKey: 'fixture',
+        secureStorage: secure,
+        legacyStorage: _MemoryStorage(),
+      );
+
+      final events = <String>[];
+      final readFuture = storage.accessToken().then((value) {
+        events.add('read:$value');
+        return value;
+      });
+      final writeFuture = storage.persistSession('updated-session').then((_) {
+        events.add('write:${secure.value}');
+      });
+
+      await Future<void>.delayed(Duration.zero);
+      // Write must wait until the queued accessToken read finishes.
+      expect(secure.value, 'initial-session');
+      expect(events, isEmpty);
+
+      secure.readGate!.complete();
+      final readValue = await readFuture;
+      await writeFuture;
+      expect(readValue, 'initial-session');
+      expect(events, ['read:initial-session', 'write:updated-session']);
+    },
+  );
+
+  test('empty strings in secure or legacy storage normalize to null', () async {
+    final secure = _MemoryStorage()..value = '';
+    final legacy = _MemoryStorage()..value = 'migrated-session';
+    final storage = SecureAuthStorage(
+      sessionKey: 'fixture',
+      secureStorage: secure,
+      legacyStorage: legacy,
+    );
+
+    await storage.initialize();
+    expect(await storage.accessToken(), 'migrated-session');
+    expect(await storage.hasAccessToken(), isTrue);
+    expect(legacy.value, isNull);
+
+    final emptySecure = _MemoryStorage()..value = '';
+    final emptyLegacy = _MemoryStorage()..value = '';
+    final emptyStorage = SecureAuthStorage(
+      sessionKey: 'fixture',
+      secureStorage: emptySecure,
+      legacyStorage: emptyLegacy,
+    );
+    await emptyStorage.initialize();
+    expect(await emptyStorage.accessToken(), isNull);
+    expect(await emptyStorage.hasAccessToken(), isFalse);
+    expect(emptySecure.value, '');
+    expect(emptyLegacy.value, isNull);
+  });
 }
 
 class _MemoryStorage extends LocalStorage {
@@ -101,13 +164,18 @@ class _MemoryStorage extends LocalStorage {
   bool failWrites = false;
   bool failDeletes = false;
   Completer<void>? writeGate;
+  Completer<void>? readGate;
 
   @override
   Future<void> initialize() async {}
   @override
-  Future<String?> accessToken() async => value;
+  Future<String?> accessToken() async {
+    await readGate?.future;
+    return value;
+  }
+
   @override
-  Future<bool> hasAccessToken() async => value != null;
+  Future<bool> hasAccessToken() async => await accessToken() != null;
   @override
   Future<void> persistSession(String persistSessionString) async {
     if (failWrites) throw StateError('Secure storage fixture failure');

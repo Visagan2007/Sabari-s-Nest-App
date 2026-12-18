@@ -1,11 +1,10 @@
-import '../core/theme/motion.dart';
-
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
 import '../core/network/app_connectivity.dart';
 import '../core/network/app_failure.dart';
+import '../core/theme/motion.dart';
 import 'animated_startup_splash.dart';
 
 /// Draws the first frame before account services finish initializing.
@@ -78,55 +77,63 @@ class _StartupGateState extends State<StartupGate> {
             !snapshot.hasError) {
           return widget.builder(context);
         }
-        if (!snapshot.hasError) {
+        final error = snapshot.error;
+        if (error == null) {
           return AnimatedStartupSplash(
             key: const ValueKey('startup-loading'),
             slow: _slow,
           );
         }
-        final failure = snapshot.error == null
-            ? null
-            : AppFailure.from(
-                snapshot.error!,
-                offline:
-                    AppConnectivityScope.maybeOf(context)?.isOffline ?? false,
-                fallback: 'Unable to start the app. Please try again.',
-              );
+        final failure = AppFailure.from(
+          error,
+          offline: AppConnectivityScope.maybeOf(context)?.isOffline ?? false,
+          fallback: 'Unable to start the app. Please try again.',
+        );
         return Scaffold(
-          body: MotionSwitcher(
-            retainOutgoing: false,
-            child: Center(
-              key: ValueKey(
-                snapshot.hasError ? 'startup-error' : 'startup-loading',
-              ),
-              child: SingleChildScrollView(
-                child: Padding(
-                  padding: const EdgeInsets.all(24),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      MotionEntrance(
-                        child: Image.asset(
-                          'assets/images/logo.png',
-                          frameBuilder: MotionImage.frameBuilder,
-                          height: 72,
-                          width: 72,
-                          excludeFromSemantics: true,
-                          cacheWidth:
-                              (72 * MediaQuery.devicePixelRatioOf(context))
-                                  .round(),
+          body: SafeArea(
+            child: MotionSwitcher(
+              retainOutgoing: false,
+              child: Center(
+                key: const ValueKey('startup-error'),
+                child: SingleChildScrollView(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        MotionEntrance(
+                          child: Image.asset(
+                            'assets/images/logo.png',
+                            frameBuilder: MotionImage.frameBuilder,
+                            height: 72,
+                            width: 72,
+                            excludeFromSemantics: true,
+                            cacheWidth:
+                                (72 * MediaQuery.devicePixelRatioOf(context))
+                                    .round(),
+                            errorBuilder: (context, error, stackTrace) =>
+                                const SizedBox(
+                                  width: 72,
+                                  height: 72,
+                                  child: Icon(
+                                    Icons.home_work_rounded,
+                                    size: 48,
+                                  ),
+                                ),
+                          ),
                         ),
-                      ),
-                      const SizedBox(height: 16),
-                      Text(
-                        "Sabari's Nest",
-                        style: Theme.of(context).textTheme.titleLarge,
-                      ),
-                      const SizedBox(height: 24),
-                      if (snapshot.hasError) ...[
+                        const SizedBox(height: 16),
                         Text(
-                          failure!.title,
-                          style: Theme.of(context).textTheme.titleMedium,
+                          "Sabari's Nest",
+                          style: Theme.of(context).textTheme.titleLarge,
+                        ),
+                        const SizedBox(height: 24),
+                        Semantics(
+                          liveRegion: true,
+                          child: Text(
+                            failure.title,
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
                         ),
                         const SizedBox(height: 12),
                         const Text(
@@ -150,7 +157,7 @@ class _StartupGateState extends State<StartupGate> {
                           ),
                         ),
                       ],
-                    ],
+                    ),
                   ),
                 ),
               ),

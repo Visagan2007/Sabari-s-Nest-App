@@ -104,6 +104,7 @@ void main() {
     tester,
   ) async {
     final state = LoadStateController();
+    addTearDown(state.dispose);
     state.begin();
     expect(state.isSlow, isFalse);
     await tester.pump(const Duration(seconds: 4));
@@ -114,124 +115,139 @@ void main() {
     expect(state.isStale, isFalse);
     await tester.pump(const Duration(minutes: 5));
     expect(state.isStale, isTrue);
-    state.dispose();
   });
 
   testWidgets('refresh failure retains the successful empty snapshot', (
     tester,
   ) async {
     final state = LoadStateController()..succeed(empty: true);
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: LoadStateView(
-            state: state,
-            onRetry: () async {},
-            empty: const Text('No tickets yet'),
-            child: const Text('Ticket list'),
+    try {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: LoadStateView(
+              state: state,
+              onRetry: () async {},
+              empty: const Text('No tickets yet'),
+              child: const Text('Ticket list'),
+            ),
           ),
         ),
-      ),
-    );
-    state.begin();
-    await tester.pump();
-    expect(find.text('No tickets yet'), findsOneWidget);
-    expect(find.text('Refreshing…'), findsNothing);
-    state.fail(TimeoutException('secret'));
-    await tester.pump();
-    expect(find.text('No tickets yet'), findsOneWidget);
-    expect(find.textContaining('Showing saved data'), findsOneWidget);
-    await tester.pumpWidget(const SizedBox.shrink());
-    state.dispose();
+      );
+      state.begin();
+      await tester.pump();
+      expect(find.text('No tickets yet'), findsOneWidget);
+      expect(find.text('Refreshing…'), findsNothing);
+      state.fail(TimeoutException('secret'));
+      await tester.pump();
+      expect(find.text('No tickets yet'), findsOneWidget);
+      expect(find.textContaining('Showing saved data'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      state.dispose();
+    }
   });
 
   testWidgets('restored data is labeled while the network read is pending', (
     tester,
   ) async {
     final state = LoadStateController()..begin();
-    await tester.pumpWidget(
-      MaterialApp(
-        home: LoadStateView(
-          state: state,
-          onRetry: () async {},
-          child: const Text('Saved room'),
+    try {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: LoadStateView(
+            state: state,
+            onRetry: () async {},
+            child: const Text('Saved room'),
+          ),
         ),
-      ),
-    );
-    state.seedCached();
-    await tester.pump();
-    expect(state.isRefreshing, isTrue);
-    expect(find.text('Saved room'), findsOneWidget);
-    expect(find.text('Showing saved data.'), findsOneWidget);
+      );
+      state.seedCached();
+      await tester.pump();
+      expect(state.isRefreshing, isTrue);
+      expect(find.text('Saved room'), findsOneWidget);
+      expect(find.text('Showing saved data.'), findsOneWidget);
 
-    state.fail(const AppPermissionDeniedException());
-    state.seedCached();
-    await tester.pump();
-    expect(state.hasCachedSnapshot, isFalse);
-    expect(find.text('Saved room'), findsNothing);
-    await tester.pumpWidget(const SizedBox.shrink());
-    state.dispose();
+      state.fail(const AppPermissionDeniedException());
+      state.seedCached();
+      await tester.pump();
+      expect(state.hasCachedSnapshot, isFalse);
+      expect(find.text('Saved room'), findsNothing);
+      expect(tester.takeException(), isNull);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      state.dispose();
+    }
   });
 
   testWidgets('revoked permissions hide cached protected content', (
     tester,
   ) async {
     final state = LoadStateController()..succeed();
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: LoadStateView(
-            state: state,
-            onRetry: () async {},
-            showCachedBanner: false,
-            child: const Text('Protected data'),
+    try {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: LoadStateView(
+              state: state,
+              onRetry: () async {},
+              showCachedBanner: false,
+              child: const Text('Protected data'),
+            ),
           ),
         ),
-      ),
-    );
-    expect(find.text('Protected data'), findsOneWidget);
-    state.fail(const AppPermissionDeniedException());
-    await tester.pump();
-    expect(find.text('Protected data'), findsNothing);
-    expect(find.text('Access denied'), findsOneWidget);
-    expect(find.text('Retry'), findsNothing);
-    await tester.pumpWidget(const SizedBox.shrink());
-    state.dispose();
+      );
+      expect(find.text('Protected data'), findsOneWidget);
+      state.fail(const AppPermissionDeniedException());
+      await tester.pump();
+      expect(find.text('Protected data'), findsNothing);
+      expect(find.text('Access denied'), findsOneWidget);
+      expect(find.text('Retry'), findsNothing);
+      expect(tester.takeException(), isNull);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      state.dispose();
+    }
   });
 
   testWidgets('repeated background refreshes keep cached content in place', (
     tester,
   ) async {
     final state = LoadStateController()..succeed();
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: LoadStateView(
-            state: state,
-            onRetry: () async {},
-            child: const Center(child: Text('Saved payment balance')),
+    try {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: LoadStateView(
+              state: state,
+              onRetry: () async {},
+              child: const Center(child: Text('Saved payment balance')),
+            ),
           ),
         ),
-      ),
-    );
-    final position = tester.getTopLeft(find.text('Saved payment balance'));
-    for (var attempt = 0; attempt < 3; attempt++) {
-      state.begin();
-      await tester.pump(const Duration(seconds: 4));
-      expect(state.isSlow, isTrue);
-      expect(find.text('Saved payment balance'), findsOneWidget);
-      expect(tester.getTopLeft(find.text('Saved payment balance')), position);
-      expect(
-        find.textContaining(RegExp('refreshing', caseSensitive: false)),
-        findsNothing,
       );
-      expect(find.byType(CircularProgressIndicator), findsNothing);
-      state.succeed();
-      await tester.pump();
-      expect(tester.getTopLeft(find.text('Saved payment balance')), position);
+      final position = tester.getTopLeft(find.text('Saved payment balance'));
+      for (var attempt = 0; attempt < 3; attempt++) {
+        state.begin();
+        await tester.pump(const Duration(seconds: 4));
+        expect(state.isSlow, isTrue);
+        expect(find.text('Saved payment balance'), findsOneWidget);
+        expect(tester.getTopLeft(find.text('Saved payment balance')), position);
+        expect(
+          find.textContaining(RegExp('refreshing', caseSensitive: false)),
+          findsNothing,
+        );
+        expect(find.byType(CircularProgressIndicator), findsNothing);
+        state.succeed();
+        await tester.pump();
+        expect(tester.getTopLeft(find.text('Saved payment balance')), position);
+      }
+      expect(tester.takeException(), isNull);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      state.dispose();
     }
-    await tester.pumpWidget(const SizedBox.shrink());
-    state.dispose();
   });
 
   testWidgets('nested cached reads share one app-wide offline notice', (
@@ -246,88 +262,129 @@ void main() {
     );
     final profile = LoadStateController()..succeed();
     final payments = LoadStateController()..succeed();
-    await tester.pumpWidget(
-      MaterialApp(
-        home: ConnectivityStatusHost(
-          connectivity: connection,
-          child: Scaffold(
-            body: LoadStateView(
-              state: profile,
-              onRetry: () async {},
-              showCachedBanner: false,
-              child: LoadStateView(
-                state: payments,
+    try {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ConnectivityStatusHost(
+            connectivity: connection,
+            child: Scaffold(
+              body: LoadStateView(
+                state: profile,
                 onRetry: () async {},
-                child: const Text('Saved payment balance'),
+                showCachedBanner: false,
+                child: LoadStateView(
+                  state: payments,
+                  onRetry: () async {},
+                  child: const Text('Saved payment balance'),
+                ),
               ),
             ),
           ),
         ),
-      ),
-    );
-    await connection.recheck();
-    await tester.pump();
-    profile.fail(http.ClientException('private details'));
-    payments.fail(http.ClientException('private details'));
-    await tester.pump();
-    expect(find.textContaining('No internet. Connect to'), findsOneWidget);
-    expect(find.byIcon(Icons.wifi_off), findsOneWidget);
-    expect(find.textContaining('Showing saved data'), findsNothing);
-    expect(find.text('Saved payment balance'), findsOneWidget);
+      );
+      await connection.recheck();
+      await tester.pump();
+      profile.fail(http.ClientException('private details'));
+      payments.fail(http.ClientException('private details'));
+      await tester.pump();
+      expect(find.textContaining('No internet. Connect to'), findsOneWidget);
+      expect(find.byIcon(Icons.wifi_off), findsOneWidget);
+      expect(find.textContaining('Showing saved data'), findsNothing);
+      expect(find.text('Saved payment balance'), findsOneWidget);
 
-    offline = false;
-    await connection.recheck();
-    await tester.pump();
-    expect(find.textContaining('No internet. Connect to'), findsNothing);
-    expect(find.textContaining('Showing saved data'), findsOneWidget);
-    expect(find.text('Retry'), findsOneWidget);
-    expect(payments.error, isNotNull);
-    expect(find.text('Saved payment balance'), findsOneWidget);
-    payments.succeed();
-    await tester.pump();
-    expect(find.textContaining('Showing saved data'), findsNothing);
-    expect(tester.takeException(), isNull);
-    await tester.pumpWidget(const SizedBox.shrink());
-    profile.dispose();
-    payments.dispose();
-    connection.dispose();
+      offline = false;
+      await connection.recheck();
+      await tester.pump();
+      expect(find.textContaining('No internet. Connect to'), findsNothing);
+      expect(find.textContaining('Showing saved data'), findsOneWidget);
+      expect(find.text('Retry'), findsOneWidget);
+      expect(payments.error, isNotNull);
+      expect(find.text('Saved payment balance'), findsOneWidget);
+      payments.succeed();
+      await tester.pump();
+      expect(find.textContaining('Showing saved data'), findsNothing);
+      expect(tester.takeException(), isNull);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      profile.dispose();
+      payments.dispose();
+      connection.dispose();
+    }
   });
 
   testWidgets('hidden cached banners retain initial slow loading and retry', (
     tester,
   ) async {
     final state = LoadStateController()..begin();
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: LoadStateView(
-            state: state,
-            onRetry: () async {},
-            showCachedBanner: false,
-            child: const Text('Payment balance'),
+    try {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: LoadStateView(
+              state: state,
+              onRetry: () async {},
+              showCachedBanner: false,
+              child: const Text('Payment balance'),
+            ),
           ),
         ),
-      ),
-    );
-    await tester.pump(const Duration(seconds: 4));
-    expect(find.byType(CircularProgressIndicator), findsOneWidget);
-    expect(find.textContaining('taking longer than expected'), findsOneWidget);
-    expect(find.text('Payment balance'), findsNothing);
-    state.fail(TimeoutException('private details'));
-    await tester.pump();
-    expect(find.text('Retry'), findsOneWidget);
-    expect(find.textContaining('private details'), findsNothing);
-    await tester.pumpWidget(const SizedBox.shrink());
-    state.dispose();
+      );
+      await tester.pump(const Duration(seconds: 4));
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      expect(
+        find.textContaining('taking longer than expected'),
+        findsOneWidget,
+      );
+      expect(find.text('Payment balance'), findsNothing);
+      state.fail(TimeoutException('private details'));
+      await tester.pump();
+      expect(find.text('Retry'), findsOneWidget);
+      expect(find.textContaining('private details'), findsNothing);
+      expect(tester.takeException(), isNull);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      state.dispose();
+    }
   });
 
   testWidgets('a new account/query resets the cached snapshot', (tester) async {
     final state = LoadStateController()..succeed(empty: true);
+    addTearDown(state.dispose);
     state.reset();
     expect(state.hasLoaded, isFalse);
     expect(state.wasEmpty, isFalse);
     expect(state.lastUpdated, isNull);
-    state.dispose();
+  });
+
+  testWidgets('fail cancels stale timer and clears empty flag on auth loss', (
+    tester,
+  ) async {
+    final state = LoadStateController(staleAfter: const Duration(minutes: 5))
+      ..succeed(empty: true);
+    addTearDown(state.dispose);
+    var notifications = 0;
+    state.addListener(() => notifications++);
+
+    state.fail(TimeoutException('transient'));
+    expect(notifications, 1);
+    expect(state.isStale, isTrue);
+
+    // The stale timer must already be cancelled so it does not fire later.
+    await tester.pump(const Duration(minutes: 5));
+    expect(notifications, 1);
+
+    state.succeed(empty: true);
+    notifications = 0;
+    state.fail(const AppPermissionDeniedException());
+    expect(notifications, 1);
+    expect(state.hasLoaded, isFalse);
+    expect(state.hasCachedSnapshot, isFalse);
+    expect(state.wasEmpty, isFalse);
+    expect(state.lastUpdated, isNull);
+    expect(state.isStale, isFalse);
+
+    await tester.pump(const Duration(minutes: 5));
+    expect(notifications, 1);
   });
 
   testWidgets('retry button guards overlapping requests', (tester) async {
@@ -352,6 +409,7 @@ void main() {
     expect(attempts, 1);
     retry.complete();
     await tester.pump();
+    expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -372,6 +430,7 @@ void main() {
     await tester.tap(find.text('Sign in again'));
     await tester.pump();
     expect(recoveries, 1);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('uncertain writes advise refresh instead of blind retry', (
@@ -395,6 +454,7 @@ void main() {
     expect(find.textContaining('Could not confirm the result'), findsOneWidget);
     expect(find.textContaining('refresh before trying again'), findsOneWidget);
     expect(find.textContaining('secret'), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('failure and stale views fit narrow large-text RTL layouts', (
@@ -406,29 +466,32 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
     final state = LoadStateController()..succeed();
     state.fail(TimeoutException('secret'));
-    await tester.pumpWidget(
-      MaterialApp(
-        home: MediaQuery(
-          data: const MediaQueryData(
-            size: Size(320, 640),
-            textScaler: TextScaler.linear(2.5),
-          ),
-          child: Directionality(
-            textDirection: TextDirection.rtl,
-            child: Scaffold(
-              body: LoadStateView(
-                state: state,
-                onRetry: () async {},
-                child: const Text('Saved data'),
+    try {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MediaQuery(
+            data: const MediaQueryData(
+              size: Size(320, 640),
+              textScaler: TextScaler.linear(2.5),
+            ),
+            child: Directionality(
+              textDirection: TextDirection.rtl,
+              child: Scaffold(
+                body: LoadStateView(
+                  state: state,
+                  onRetry: () async {},
+                  child: const Text('Saved data'),
+                ),
               ),
             ),
           ),
         ),
-      ),
-    );
-    expect(tester.takeException(), isNull);
-    await tester.pumpWidget(const SizedBox.shrink());
-    state.dispose();
+      );
+      expect(tester.takeException(), isNull);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      state.dispose();
+    }
   });
 
   group('Connectivity observations', () {
@@ -509,6 +572,127 @@ void main() {
       expect(connection.isOffline, isFalse);
       connection.dispose();
     });
+
+    test('recheck clears _inFlight before notifying listeners and runs one queued follow-up', () async {
+      var calls = 0;
+      final firstCheck = Completer<List<ConnectivityResult>>();
+      final secondCheck = Completer<List<ConnectivityResult>>();
+      final thirdCheck = Completer<List<ConnectivityResult>>();
+      final connection = AppConnectivity(
+        check: () {
+          calls++;
+          if (calls == 1) return firstCheck.future;
+          if (calls == 2) return secondCheck.future;
+          return thirdCheck.future;
+        },
+        changes: const Stream.empty(),
+      );
+
+      Future<void>? listenerRecheck;
+      connection.addListener(() {
+        if (calls == 1 && listenerRecheck == null) {
+          // A listener reacting to the first result must get a fresh check,
+          // not the stale completing _inFlight future.
+          listenerRecheck = connection.recheck();
+        }
+      });
+
+      final first = connection.recheck();
+      final queuedA = connection.recheck(force: true);
+      final queuedB = connection.recheck(force: true);
+      expect(calls, 1);
+
+      firstCheck.complete([ConnectivityResult.none]);
+      secondCheck.complete([ConnectivityResult.wifi]);
+      await Future.wait([first, queuedA, queuedB]);
+      expect(calls, 2);
+      expect(connection.availability, NetworkAvailability.available);
+      expect(listenerRecheck, isNotNull);
+      expect(identical(listenerRecheck, first), isFalse);
+
+      // Verify a second queued follow-up without listener interference runs
+      // exactly one follow-up call after multiple overlapping forced rechecks.
+      final fourthCheck = Completer<List<ConnectivityResult>>();
+      final fifthCheck = Completer<List<ConnectivityResult>>();
+      var seqCalls = 0;
+      final seq = AppConnectivity(
+        check: () {
+          seqCalls++;
+          return seqCalls == 1 ? fourthCheck.future : fifthCheck.future;
+        },
+        changes: const Stream.empty(),
+      );
+      final a = seq.recheck();
+      final b = seq.recheck(force: true);
+      final c = seq.recheck(force: true);
+      expect(seqCalls, 1);
+      fourthCheck.complete([ConnectivityResult.none]);
+      fifthCheck.complete([ConnectivityResult.wifi]);
+      await Future.wait([a, b, c]);
+      expect(seqCalls, 2);
+      expect(seq.availability, NetworkAvailability.available);
+      seq.dispose();
+      connection.dispose();
+    });
+
+    testWidgets(
+      'ConnectivityStatusHost safely handles pre-disposed, swapped, and resumed connectivity',
+      (tester) async {
+        final disposed = AppConnectivity(
+          check: () async => [ConnectivityResult.wifi],
+          changes: const Stream.empty(),
+        )..dispose();
+        await tester.pumpWidget(
+          MaterialApp(
+            home: ConnectivityStatusHost(
+              connectivity: disposed,
+              child: const Text('Child'),
+            ),
+          ),
+        );
+        expect(find.text('Child'), findsOneWidget);
+
+        var resumeCalls = 0;
+        final firstGate = Completer<List<ConnectivityResult>>();
+        final active = AppConnectivity(
+          check: () {
+            resumeCalls++;
+            return resumeCalls == 1
+                ? firstGate.future
+                : Future.value([ConnectivityResult.wifi]);
+          },
+          changes: const Stream.empty(),
+        );
+        addTearDown(active.dispose);
+        addTearDown(
+          () => tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.resumed,
+          ),
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            home: ConnectivityStatusHost(
+              connectivity: active,
+              child: const Text('Child'),
+            ),
+          ),
+        );
+        expect(resumeCalls, 1);
+
+        // Resuming while initial check is in flight queues one forced follow-up.
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        firstGate.complete([ConnectivityResult.none]);
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        await tester.pump();
+        expect(resumeCalls, 2);
+        expect(active.availability, NetworkAvailability.available);
+        expect(tester.takeException(), isNull);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
   });
 
   group('Auth session events', () {
@@ -529,7 +713,9 @@ void main() {
       expect(state.session, same(original));
       expect(state.expired, isFalse);
       changes.add(AuthState(AuthChangeEvent.tokenRefreshed, original));
-      expect(state.error, isNull);
+      expect(state.session, same(original));
+      expect(state.expired, isFalse);
+      expect(state.event, AuthChangeEvent.tokenRefreshed);
       state.dispose();
       await changes.close();
     });

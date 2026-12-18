@@ -9,21 +9,41 @@ import '../network/app_error_handler.dart';
 class OneSignalManager {
   static final OneSignalManager _instance = OneSignalManager._internal();
   factory OneSignalManager() => _instance;
-  OneSignalManager._internal();
+  OneSignalManager._internal()
+    : _supportedOverride = null,
+      _currentUserIdOverride = null;
+
+  @visibleForTesting
+  OneSignalManager.forTesting({
+    bool? supported,
+    String? Function()? currentUserId,
+  }) : _supportedOverride = supported,
+       _currentUserIdOverride = currentUserId;
+
+  final bool? _supportedOverride;
+  final String? Function()? _currentUserIdOverride;
 
   bool _isInitialized = false;
   Future<void>? _initialization;
   Future<void> _identityWork = Future<void>.value();
   String? _requestedExternalId;
   bool _identityRequested = false;
+  String? _desiredExternalId;
+  bool _hasDesiredIdentity = false;
   int _identityRevision = 0;
   final ValueNotifier<bool?> permissionGranted = ValueNotifier(null);
   Future<bool?>? _permissionRequest;
+  bool _permissionRequestFallbackToSettings = false;
+  bool _permissionObserverRegistered = false;
+
+  @visibleForTesting
+  bool get isInitialized => _isInitialized;
 
   bool get _supported =>
-      !kIsWeb &&
-      (defaultTargetPlatform == TargetPlatform.android ||
-          defaultTargetPlatform == TargetPlatform.iOS);
+      _supportedOverride ??
+      (!kIsWeb &&
+          (defaultTargetPlatform == TargetPlatform.android ||
+              defaultTargetPlatform == TargetPlatform.iOS));
 
   Future<void> initialize(String appId) {
     if (!_supported || _isInitialized || appId.trim().isEmpty) {
@@ -34,42 +54,60 @@ class OneSignalManager {
     });
   }
 
+  void _onPermissionChanged(bool granted) {
+    permissionGranted.value = granted;
+  }
+
+  String? _readCurrentUserId() {
+    if (_currentUserIdOverride != null) return _currentUserIdOverride();
+    try {
+      return Supabase.instance.client.auth.currentUser?.id;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<void> _initialize(String appId) async {
     // Native messages can contain identifiers; errors are reported by type.
     try {
       await OneSignal.Debug.setLogLevel(OSLogLevel.none);
       await OneSignal.initialize(appId);
+      permissionGranted.value = OneSignal.Notifications.permission;
+      if (!_permissionObserverRegistered) {
+        OneSignal.Notifications.addPermissionObserver(_onPermissionChanged);
+        _permissionObserverRegistered = true;
+      }
+      _isInitialized = true;
+
+      // Preserve early AuthGate login/logout decisions over stale currentUser.
+      if (_hasDesiredIdentity) {
+        _setIdentity(_desiredExternalId);
+      } else {
+        final userId = _readCurrentUserId();
+        _setIdentity(userId != null && userId.isNotEmpty ? userId : null);
+      }
+
+      // Cold launch asks OS permission without hijacking to device Settings.
+      unawaited(requestPermission(fallbackToSettings: false));
     } catch (error) {
+      _isInitialized = false;
       reportAppError(error, source: 'Push initialization');
-      return;
     }
-
-    _isInitialized = true;
-    permissionGranted.value = OneSignal.Notifications.permission;
-    OneSignal.Notifications.addPermissionObserver((granted) {
-      permissionGranted.value = granted;
-    });
-
-    // Set external user id if user is already logged in
-    final user = Supabase.instance.client.auth.currentUser;
-    if (user != null) {
-      login(user.id);
-    } else {
-      // AuthGate may have signed out while initialization was still pending.
-      logout();
-    }
-
-    // Automatically ask for permission so the user becomes part of the Audience
-    unawaited(requestPermission());
   }
 
   void login(String userId) {
-    if (!_supported || !_isInitialized || userId.isEmpty) return;
+    if (!_supported || userId.isEmpty) return;
+    _hasDesiredIdentity = true;
+    _desiredExternalId = userId;
+    if (!_isInitialized) return;
     _setIdentity(userId);
   }
 
   void logout() {
-    if (!_supported || !_isInitialized) return;
+    if (!_supported) return;
+    _hasDesiredIdentity = true;
+    _desiredExternalId = null;
+    if (!_isInitialized) return;
     _setIdentity(null);
   }
 
@@ -94,16 +132,41 @@ class OneSignalManager {
     });
   }
 
-  Future<bool?> requestPermission() {
-    if (!_supported || !_isInitialized) return Future<bool?>.value();
-    return _permissionRequest ??= _requestPermission().whenComplete(() {
-      _permissionRequest = null;
-    });
+  Future<bool?> requestPermission({bool fallbackToSettings = false}) async {
+    if (!_supported) return null;
+    if (!_isInitialized) {
+      final pending = _initialization;
+      if (pending != null) await pending;
+      if (!_isInitialized) return null;
+    }
+    final awaitedRequests = <Future<bool?>>{};
+    while (_permissionRequest != null) {
+      final pending = _permissionRequest!;
+      if (!fallbackToSettings || _permissionRequestFallbackToSettings) {
+        return pending;
+      }
+      if (!awaitedRequests.add(pending)) break;
+      await pending;
+      if (permissionGranted.value == true) return true;
+    }
+    _permissionRequestFallbackToSettings = fallbackToSettings;
+    final request = _requestPermission(fallbackToSettings: fallbackToSettings);
+    _permissionRequest = request;
+    try {
+      return await request;
+    } finally {
+      if (identical(_permissionRequest, request)) {
+        _permissionRequest = null;
+        _permissionRequestFallbackToSettings = false;
+      }
+    }
   }
 
-  Future<bool?> _requestPermission() async {
+  Future<bool?> _requestPermission({required bool fallbackToSettings}) async {
     try {
-      final granted = await OneSignal.Notifications.requestPermission(true);
+      final granted = await OneSignal.Notifications.requestPermission(
+        fallbackToSettings,
+      );
       permissionGranted.value = granted;
       return granted;
     } catch (error) {
@@ -112,4 +175,7 @@ class OneSignalManager {
       return null;
     }
   }
+
+  @visibleForTesting
+  Future<void> waitForPendingIdentity() => _identityWork;
 }

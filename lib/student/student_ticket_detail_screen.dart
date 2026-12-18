@@ -1,28 +1,33 @@
 import 'dart:async';
 
+import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-import '../core/theme/motion.dart';
-import '../core/theme/app_theme.dart';
-import '../core/state/refresh_coordinator.dart';
 import '../core/network/app_error_handler.dart';
 import '../core/network/app_failure.dart';
-import '../shared/widgets/app_state_widgets.dart';
-import '../core/state/load_state.dart';
 import '../core/services/student_read_cache.dart';
+import '../core/services/time_service.dart';
+import '../core/state/load_state.dart';
+import '../core/state/refresh_coordinator.dart';
+import '../core/theme/app_theme.dart';
+import '../core/theme/motion.dart';
 import '../features/tickets/ticket_activity_panel.dart';
+import '../shared/widgets/app_state_widgets.dart';
+import 'tickets/ticket_styles.dart';
 
 class StudentTicketDetailScreen extends StatefulWidget {
   final String ticketId;
   final Map<String, dynamic>? initialTicket;
   final String? initialTicketScope;
+  final SupabaseClient? client;
 
   const StudentTicketDetailScreen({
     super.key,
     required this.ticketId,
     this.initialTicket,
     this.initialTicketScope,
+    this.client,
   });
 
   @override
@@ -31,26 +36,34 @@ class StudentTicketDetailScreen extends StatefulWidget {
 }
 
 class _StudentTicketDetailScreenState extends State<StudentTicketDetailScreen> {
-  final _supabase = Supabase.instance.client;
+  static final _submittedFormat = DateFormat('d MMM y, h:mm a');
+
+  SupabaseClient get _supabase => widget.client ?? Supabase.instance.client;
+
   final _load = LoadStateController();
   late final String? _ownerId;
-  late final String? _ownerSession;
+  late final String? _ownerScope;
   late final StreamSubscription<AuthState> _authChanges;
   bool _isUpdating = false;
+  bool _confirmingCancel = false;
   bool _writeUncertain = false;
   late final _refresh = RefreshCoordinator(_loadTicketDetails);
   Map<String, dynamic>? _ticket;
   int _activityRevision = 0;
   RealtimeChannel? _ticketChannel;
-
-  String? _sessionIdentity(Session? session) =>
-      StudentReadCache.scopeFor(session) ?? session?.accessToken;
+  bool _hasSubscribedOnce = false;
+  bool _resyncOnJoin = false;
+  bool _disposed = false;
 
   bool get _ownsCurrentSession {
     final session = _supabase.auth.currentSession;
-    return session != null &&
-        session.user.id == _ownerId &&
-        _sessionIdentity(session) == _ownerSession;
+    if (session == null || _ownerId == null || session.user.id != _ownerId) {
+      return false;
+    }
+    if (_ownerScope != null) {
+      return StudentReadCache.scopeFor(session) == _ownerScope;
+    }
+    return true;
   }
 
   Object get _ownershipFailure => _ownerId == null
@@ -62,11 +75,10 @@ class _StudentTicketDetailScreenState extends State<StudentTicketDetailScreen> {
     super.initState();
     final session = _supabase.auth.currentSession;
     _ownerId = session?.user.id;
-    _ownerSession = _sessionIdentity(session);
-    final scope = StudentReadCache.scopeFor(session);
+    _ownerScope = StudentReadCache.scopeFor(session);
     final initialTicket = widget.initialTicket;
-    if (scope != null &&
-        scope == widget.initialTicketScope &&
+    if (_ownerScope != null &&
+        _ownerScope == widget.initialTicketScope &&
         initialTicket?['id']?.toString() == widget.ticketId) {
       _ticket = initialTicket;
       _load.seedCached();
@@ -80,40 +92,92 @@ class _StudentTicketDetailScreenState extends State<StudentTicketDetailScreen> {
       onError: (Object error) =>
           reportAppError(error, source: 'Ticket detail auth events'),
     );
-    _fetchTicketDetails();
+    unawaited(_fetchTicketDetails());
     _setupRealtime();
   }
 
   void _setupRealtime() {
-    _ticketChannel = _supabase
-        .channel('student_ticket_detail_${widget.ticketId}')
-        .onPostgresChanges(
-          event: PostgresChangeEvent.all,
-          schema: 'public',
-          table: 'tickets',
-          filter: PostgresChangeFilter(
-            type: PostgresChangeFilterType.eq,
-            column: 'id',
-            value: widget.ticketId,
-          ),
-          callback: (payload) {
-            _refresh.schedule();
-          },
-        )
-        .onPostgresChanges(
-          event: PostgresChangeEvent.all,
-          schema: 'public',
-          table: 'ticket_activity',
-          filter: PostgresChangeFilter(
-            type: PostgresChangeFilterType.eq,
-            column: 'ticket_id',
-            value: widget.ticketId,
-          ),
-          callback: (_) => _refresh.schedule(),
-        )
-        .subscribe((status, _) {
-          if (status == RealtimeSubscribeStatus.subscribed) _refresh.schedule();
-        });
+    _removeRealtimeChannel();
+    final user = _supabase.auth.currentUser;
+    if (user == null || !_ownsCurrentSession || _disposed) return;
+
+    try {
+      late final RealtimeChannel channel;
+      channel = _supabase
+          .channel('student_ticket_detail_${widget.ticketId}')
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'tickets',
+            filter: PostgresChangeFilter(
+              type: PostgresChangeFilterType.eq,
+              column: 'id',
+              value: widget.ticketId,
+            ),
+            callback: (_) {
+              if (mounted) _refresh.schedule();
+            },
+          )
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'ticket_activity',
+            filter: PostgresChangeFilter(
+              type: PostgresChangeFilterType.eq,
+              column: 'ticket_id',
+              value: widget.ticketId,
+            ),
+            callback: (_) {
+              if (mounted) _refresh.schedule();
+            },
+          );
+      _ticketChannel = channel;
+      channel.subscribe((status, error) {
+        if (error != null) {
+          reportAppError(error, source: 'Ticket detail realtime');
+        }
+        if (!mounted || _disposed || !identical(_ticketChannel, channel)) {
+          return;
+        }
+        switch (status) {
+          case RealtimeSubscribeStatus.subscribed:
+            if (_hasSubscribedOnce ||
+                _resyncOnJoin ||
+                _load.phase == LoadPhase.failed) {
+              _refresh.schedule();
+            }
+            _hasSubscribedOnce = true;
+            _resyncOnJoin = false;
+          case RealtimeSubscribeStatus.channelError:
+          case RealtimeSubscribeStatus.timedOut:
+          case RealtimeSubscribeStatus.closed:
+            _resyncOnJoin = true;
+        }
+      });
+    } catch (error) {
+      reportAppError(error, source: 'Ticket detail realtime setup');
+    }
+  }
+
+  void _removeRealtimeChannel([SupabaseClient? client]) {
+    final channel = _ticketChannel;
+    _ticketChannel = null;
+    _hasSubscribedOnce = false;
+    _resyncOnJoin = false;
+    if (channel != null) {
+      try {
+        unawaited(
+          (client ?? _supabase)
+              .removeChannel(channel)
+              .then<void>((_) {})
+              .catchError((Object error) {
+                reportAppError(error, source: 'Ticket detail realtime cleanup');
+              }),
+        );
+      } catch (error) {
+        reportAppError(error, source: 'Ticket detail realtime cleanup');
+      }
+    }
   }
 
   @override
@@ -123,13 +187,30 @@ class _StudentTicketDetailScreenState extends State<StudentTicketDetailScreen> {
   }
 
   @override
+  void didUpdateWidget(StudentTicketDetailScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.ticketId != widget.ticketId ||
+        oldWidget.client != widget.client) {
+      _removeRealtimeChannel(oldWidget.client ?? Supabase.instance.client);
+      _load.reset();
+      _ticket = null;
+      _writeUncertain = false;
+      _setupRealtime();
+      unawaited(_fetchTicketDetails());
+    }
+  }
+
+  @override
   void dispose() {
+    _disposed = true;
     _refresh.dispose();
     _load.dispose();
-    unawaited(_authChanges.cancel());
-    if (_ticketChannel != null) {
-      _supabase.removeChannel(_ticketChannel!);
-    }
+    unawaited(
+      _authChanges.cancel().catchError((Object error) {
+        reportAppError(error, source: 'Ticket detail auth cancel');
+      }),
+    );
+    _removeRealtimeChannel();
     super.dispose();
   }
 
@@ -169,6 +250,97 @@ class _StudentTicketDetailScreenState extends State<StudentTicketDetailScreen> {
       }
     } catch (e) {
       if (mounted) _load.fail(_ownsCurrentSession ? e : _ownershipFailure);
+    }
+  }
+
+  Future<void> _confirmAndCloseTicket(String ticketTitle) async {
+    if (_confirmingCancel ||
+        _isUpdating ||
+        _writeUncertain ||
+        _load.hasCachedSnapshot ||
+        !mounted) {
+      return;
+    }
+    final user = _supabase.auth.currentUser;
+    if (user == null || !_ownsCurrentSession) {
+      showAppFailure(context, _ownershipFailure);
+      return;
+    }
+    final previousStatus = _ticket?['status']?.toString();
+    if (previousStatus?.trim().toLowerCase() != 'open') return;
+
+    _confirmingCancel = true;
+    bool? confirm;
+    try {
+      confirm = await showMotionDialog<bool>(
+        context: context,
+        builder: (ctx) {
+          final palette = AppPalette.of(ctx);
+          return AlertDialog(
+            backgroundColor: palette.surface0,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(20),
+            ),
+            title: Text(
+              'Cancel Ticket?',
+              style: TextStyle(
+                color: palette.ink900,
+                fontWeight: FontWeight.bold,
+                fontSize: 18,
+              ),
+            ),
+            content: SingleChildScrollView(
+              child: Text(
+                'Are you sure you want to cancel ticket "$ticketTitle"? This action will close the request.',
+                style: TextStyle(color: palette.ink700, fontSize: 14),
+              ),
+            ),
+            actions: [
+              MotionPress(
+                enabled: true,
+                child: TextButton(
+                  onPressed: () => Navigator.pop(ctx, false),
+                  style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+                  child: Text(
+                    'Keep Ticket',
+                    style: TextStyle(
+                      color: palette.ink700,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
+              MotionPress(
+                enabled: true,
+                child: ElevatedButton(
+                  onPressed: () => Navigator.pop(ctx, true),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: palette.statusDanger,
+                    foregroundColor: palette.isDark
+                        ? const Color(0xFF2B0B0A)
+                        : Colors.white,
+                    elevation: 0,
+                    minimumSize: const Size(48, 48),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                  child: const Text(
+                    'Yes, Cancel',
+                    style: TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
+      );
+    } finally {
+      _confirmingCancel = false;
+    }
+
+    if (confirm == true && mounted) {
+      await _changeStatus('Closed');
     }
   }
 
@@ -212,7 +384,11 @@ class _StudentTicketDetailScreenState extends State<StudentTicketDetailScreen> {
       if (mounted && _ownsCurrentSession) {
         ScaffoldMessenger.of(context)
             .showSnackBar(const SnackBar(content: Text('Ticket cancelled.')));
-        Navigator.pop(context);
+        if (Navigator.canPop(context)) {
+          Navigator.pop(context, true);
+        } else {
+          unawaited(_fetchTicketDetails());
+        }
       }
     } catch (e) {
       if (mounted && _ownsCurrentSession) {
@@ -231,25 +407,6 @@ class _StudentTicketDetailScreenState extends State<StudentTicketDetailScreen> {
     }
   }
 
-  Color _getStatusColor(String status) {
-    switch (status.trim().toLowerCase()) {
-      case 'open':
-        return const Color(0xFFF59E0B);
-      case 'assigned':
-      case 'in progress':
-        return const Color(0xFF0284C7);
-      case 'resolved':
-      case 'closed':
-        return const Color(0xFF10B981);
-      case 'rejected':
-        return ThemeColors.statusDanger;
-      case 'on hold':
-        return ThemeColors.statusWarning;
-      default:
-        return ThemeColors.ink500;
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -259,86 +416,117 @@ class _StudentTicketDetailScreenState extends State<StudentTicketDetailScreen> {
   }
 
   Widget _buildContent(BuildContext context) {
+    final palette = AppPalette.of(context);
+    final toolbarHeight =
+        (MediaQuery.textScalerOf(context).scale(24) * 1.45 + 16).clamp(
+          kToolbarHeight,
+          double.infinity,
+        );
+
     if (!_load.hasLoaded || _ticket == null) {
       return Scaffold(
-        backgroundColor: ThemeColors.surface,
+        backgroundColor: palette.surface,
         appBar: AppBar(
-          backgroundColor: ThemeColors.surface0,
-          title: const Text('Ticket details'),
+          toolbarHeight: toolbarHeight,
+          backgroundColor: palette.surface0,
+          foregroundColor: palette.ink900,
+          title: const Text(
+            'Ticket details',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
           elevation: 0,
         ),
-        body: LoadStateView(
-          state: _load,
-          onRetry: _fetchTicketDetails,
-          loadingLabel: 'Loading ticket…',
-          empty: AppEmptyState(
-            title: 'Ticket not found',
-            message: 'This request may have been removed or closed.',
-            onAction: _fetchTicketDetails,
-            actionLabel: 'Refresh',
-          ),
-          child: const SizedBox.shrink(),
-        ),
-      );
-    }
-
-    final status = (_ticket!['status'] ?? 'Open').toString();
-    final rawDisplayId = _ticket!['display_id']?.toString().trim();
-    final rawId = _ticket!['id']?.toString() ?? '';
-    final displayId = (rawDisplayId != null && rawDisplayId.isNotEmpty)
-        ? rawDisplayId
-        : (rawId.isNotEmpty
-              ? 'TKT-${rawId.substring(0, rawId.length < 6 ? rawId.length : 6).toUpperCase()}'
-              : 'TKT-0000');
-    final priority = (_ticket!['priority'] ?? 'Medium').toString();
-    final s = status.trim().toLowerCase();
-    final p = priority.trim().toLowerCase();
-    final category = _ticket!['categories'];
-    final catName = category is Map
-        ? (category['name'] ?? 'Other').toString()
-        : 'Other';
-    final title = _ticket!['title']?.toString() ?? 'Maintenance Request';
-    final location = _ticket!['location']?.toString() ?? 'Hostel';
-    final description =
-        _ticket!['description']?.toString() ??
-        'No additional description provided.';
-
-    return Scaffold(
-      backgroundColor: ThemeColors.surface,
-      appBar: AppBar(
-        backgroundColor: ThemeColors.surface0,
-        elevation: 1,
-        title: Text(
-          displayId,
-          style: TextStyle(
-            color: ThemeColors.ink900,
-            fontWeight: FontWeight.bold,
-            fontSize: 18,
-          ),
-        ),
-        iconTheme: IconThemeData(color: ThemeColors.ink900),
-      ),
-      body: Align(
-        alignment: Alignment.topCenter,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 960),
+        body: SafeArea(
+          top: false,
           child: LoadStateView(
             state: _load,
             onRetry: _fetchTicketDetails,
             loadingLabel: 'Loading ticket…',
-            child: Column(
-              children: [
-                Expanded(
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        // Header
-                        MotionEntrance(
-                          index: 0,
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            empty: AppEmptyState(
+              title: 'Ticket not found',
+              message: 'This request may have been removed or closed.',
+              onAction: _fetchTicketDetails,
+              actionLabel: 'Refresh',
+            ),
+            child: const SizedBox.shrink(),
+          ),
+        ),
+      );
+    }
+
+    final status = nonEmptyTicketText(_ticket!['status']) ?? 'Open';
+    final displayId = formatTicketDisplayId(_ticket!);
+    final priority = nonEmptyTicketText(_ticket!['priority']) ?? 'Medium';
+    final s = status.toLowerCase();
+    final p = priority.toLowerCase();
+    final category = _ticket!['categories'];
+    final catName = category is Map
+        ? (nonEmptyTicketText(category['name']) ?? 'Other')
+        : 'Other';
+    final title =
+        nonEmptyTicketText(_ticket!['title']) ?? 'Maintenance Request';
+    final location = nonEmptyTicketText(_ticket!['location']) ?? 'Hostel';
+    final description =
+        nonEmptyTicketText(_ticket!['description']) ??
+        'No additional description provided.';
+    final createdAtIst = TimeService.parseIst(_ticket!['created_at']);
+    final submittedLabel = createdAtIst == null
+        ? null
+        : _submittedFormat.format(createdAtIst);
+    final statusColor = ticketStatusColor(palette, status);
+    final priorityColor = ticketPriorityColor(palette, priority);
+
+    return Scaffold(
+      backgroundColor: palette.surface,
+      appBar: AppBar(
+        toolbarHeight: toolbarHeight,
+        backgroundColor: palette.surface0,
+        elevation: 1,
+        title: Text(
+          displayId,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            color: palette.ink900,
+            fontWeight: FontWeight.bold,
+            fontSize: 18,
+          ),
+        ),
+        iconTheme: IconThemeData(color: palette.ink900),
+      ),
+      body: SafeArea(
+        top: false,
+        child: Align(
+          alignment: Alignment.topCenter,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 960),
+            child: LoadStateView(
+              state: _load,
+              onRetry: _fetchTicketDetails,
+              loadingLabel: 'Loading ticket…',
+              child: RefreshIndicator(
+                onRefresh: _fetchTicketDetails,
+                color: palette.brand700,
+                backgroundColor: palette.surface0,
+                child: SingleChildScrollView(
+                  physics: const AlwaysScrollableScrollPhysics(
+                    parent: BouncingScrollPhysics(),
+                  ),
+                  padding: const EdgeInsetsDirectional.fromSTEB(20, 16, 20, 24),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      // Header
+                      MotionEntrance(
+                        index: 0,
+                        child: SizedBox(
+                          width: double.infinity,
+                          child: Wrap(
+                            alignment: WrapAlignment.spaceBetween,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            spacing: 8,
+                            runSpacing: 8,
                             children: [
                               Container(
                                 padding: const EdgeInsets.symmetric(
@@ -346,14 +534,13 @@ class _StudentTicketDetailScreenState extends State<StudentTicketDetailScreen> {
                                   vertical: 4,
                                 ),
                                 decoration: BoxDecoration(
-                                  color: _getStatusColor(status)
-                                      .withValues(alpha: 0.12),
+                                  color: statusColor.withValues(alpha: 0.12),
                                   borderRadius: BorderRadius.circular(8),
                                 ),
                                 child: Text(
                                   status,
                                   style: TextStyle(
-                                    color: _getStatusColor(status),
+                                    color: statusColor,
                                     fontWeight: FontWeight.bold,
                                   ),
                                 ),
@@ -365,7 +552,7 @@ class _StudentTicketDetailScreenState extends State<StudentTicketDetailScreen> {
                                     vertical: 4,
                                   ),
                                   decoration: BoxDecoration(
-                                    color: ThemeColors.statusDanger.withValues(
+                                    color: priorityColor.withValues(
                                       alpha: 0.12,
                                     ),
                                     borderRadius: BorderRadius.circular(8),
@@ -373,7 +560,7 @@ class _StudentTicketDetailScreenState extends State<StudentTicketDetailScreen> {
                                   child: Text(
                                     priority,
                                     style: TextStyle(
-                                      color: ThemeColors.statusDanger,
+                                      color: priorityColor,
                                       fontWeight: FontWeight.bold,
                                     ),
                                   ),
@@ -381,126 +568,191 @@ class _StudentTicketDetailScreenState extends State<StudentTicketDetailScreen> {
                             ],
                           ),
                         ),
-                        const SizedBox(height: 16),
-                        Text(
-                          title,
-                          style: TextStyle(
-                            fontSize: 22,
-                            fontWeight: FontWeight.bold,
-                            color: ThemeColors.ink900,
-                          ),
+                      ),
+                      const SizedBox(height: 16),
+                      Text(
+                        title,
+                        style: TextStyle(
+                          fontSize: 22,
+                          fontWeight: FontWeight.bold,
+                          color: palette.ink900,
                         ),
-                        const SizedBox(height: 16),
+                      ),
+                      const SizedBox(height: 16),
 
-                        // Details block
-                        MotionEntrance(
-                          index: 1,
-                          child: Container(
-                            padding: const EdgeInsets.all(16),
-                            decoration: BoxDecoration(
-                              color: ThemeColors.surface0,
-                              borderRadius: BorderRadius.circular(16),
-                              border: Border.all(color: ThemeColors.borderCard),
-                            ),
-                            child: Column(
-                              children: [
-                                _buildDetailRow(
-                                  Icons.category,
-                                  'Category',
-                                  catName,
-                                ),
+                      // Details block
+                      MotionEntrance(
+                        index: 1,
+                        child: Container(
+                          padding: const EdgeInsets.all(16),
+                          decoration: BoxDecoration(
+                            color: palette.surface0,
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(color: palette.borderCard),
+                          ),
+                          child: Column(
+                            children: [
+                              _buildDetailRow(
+                                palette,
+                                Icons.category,
+                                'Category',
+                                catName,
+                              ),
+                              const Divider(height: 24),
+                              _buildDetailRow(
+                                palette,
+                                Icons.location_on,
+                                'Location',
+                                location,
+                              ),
+                              if (submittedLabel != null) ...[
                                 const Divider(height: 24),
                                 _buildDetailRow(
-                                  Icons.location_on,
-                                  'Location',
-                                  location,
+                                  palette,
+                                  Icons.schedule_rounded,
+                                  'Submitted',
+                                  submittedLabel,
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 24),
+
+                      // Description
+                      MotionEntrance(
+                        index: 2,
+                        child: Text(
+                          'Description',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                            color: palette.ink900,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      MotionEntrance(
+                        index: 3,
+                        child: Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(16),
+                          decoration: BoxDecoration(
+                            color: palette.cardColor,
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(color: palette.borderCard),
+                          ),
+                          child: Text(
+                            description,
+                            style: TextStyle(
+                              color: palette.ink700,
+                              height: 1.5,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 28),
+
+                      // Uncertain write feedback
+                      if (_writeUncertain) ...[
+                        Semantics(
+                          liveRegion: true,
+                          container: true,
+                          child: Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.all(14),
+                            decoration: BoxDecoration(
+                              color: palette.pink100,
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: palette.statusDanger.withValues(
+                                  alpha: 0.4,
+                                ),
+                              ),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Could not confirm cancellation. Refresh to check this ticket before trying again.',
+                                  style: TextStyle(
+                                    color: palette.ink900,
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                                const SizedBox(height: 8),
+                                MotionPress(
+                                  enabled: true,
+                                  child: TextButton(
+                                    onPressed: _fetchTicketDetails,
+                                    style: TextButton.styleFrom(
+                                      minimumSize: const Size(48, 48),
+                                      foregroundColor: palette.statusDanger,
+                                    ),
+                                    child: const Text('Refresh ticket'),
+                                  ),
                                 ),
                               ],
                             ),
                           ),
                         ),
-                        const SizedBox(height: 24),
+                        const SizedBox(height: 16),
+                      ],
 
-                        // Description
-                        MotionEntrance(
-                          index: 2,
-                          child: Text(
-                            'Description',
-                            style: TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.bold,
-                              color: ThemeColors.ink900,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        MotionEntrance(
-                          index: 3,
-                          child: Container(
-                            width: double.infinity,
-                            padding: const EdgeInsets.all(16),
-                            decoration: BoxDecoration(
-                              color: ThemeColors.cardColor,
-                              borderRadius: BorderRadius.circular(16),
-                              border: Border.all(color: ThemeColors.borderCard),
-                            ),
-                            child: Text(
-                              description,
-                              style: TextStyle(
-                                color: ThemeColors.ink700,
-                                height: 1.5,
-                              ),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 32),
-
-                        // Actions
-                        if (_writeUncertain) ...[
-                          const Text(
-                            'Could not confirm cancellation. Refresh to check this ticket before trying again.',
-                          ),
-                          MotionPress(
-                            enabled: true,
+                      // Actions (Open tickets only)
+                      if (s == 'open' && !_load.hasCachedSnapshot) ...[
+                        Center(
+                          child: MotionPress(
+                            enabled: !_isUpdating && !_writeUncertain,
                             child: TextButton(
-                              onPressed: _fetchTicketDetails,
-                              child: const Text('Refresh ticket'),
-                            ),
-                          ),
-                        ],
-                        if (s == 'open' && !_load.hasCachedSnapshot) ...[
-                          Center(
-                            child: MotionPress(
-                              enabled: !_isUpdating && !_writeUncertain,
-                              child: TextButton(
-                                onPressed: _isUpdating || _writeUncertain
-                                    ? null
-                                    : () => _changeStatus('Closed'),
-                                child: Text(
-                                  _isUpdating ? 'Cancelling…' : 'Cancel Ticket',
-                                  style: TextStyle(
-                                    color: ThemeColors.statusDanger,
-                                  ),
+                              onPressed: _isUpdating || _writeUncertain
+                                  ? null
+                                  : () => _confirmAndCloseTicket(title),
+                              style: TextButton.styleFrom(
+                                minimumSize: const Size(48, 48),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 16,
+                                  vertical: 12,
+                                ),
+                              ),
+                              child: Text(
+                                _isUpdating ? 'Cancelling…' : 'Cancel Ticket',
+                                style: TextStyle(
+                                  color: (_isUpdating || _writeUncertain)
+                                      ? palette.ink500
+                                      : palette.statusDanger,
+                                  fontWeight: FontWeight.w600,
                                 ),
                               ),
                             ),
                           ),
-                          const SizedBox(height: 16),
-                        ],
-                        if (_load.hasCachedSnapshot)
-                          const Text(
-                            'Connect to see the latest ticket activity.',
-                          )
-                        else
-                          TicketActivityPanel(
-                            ticketId: widget.ticketId,
-                            revision: _activityRevision,
-                          ),
+                        ),
+                        const SizedBox(height: 16),
                       ],
-                    ),
+                      if (_load.hasCachedSnapshot)
+                        Semantics(
+                          liveRegion: true,
+                          container: true,
+                          child: Text(
+                            'Connect to see the latest ticket activity.',
+                            style: TextStyle(
+                              color: palette.ink700,
+                              fontSize: 13,
+                            ),
+                          ),
+                        )
+                      else
+                        TicketActivityPanel(
+                          ticketId: widget.ticketId,
+                          revision: _activityRevision,
+                          client: widget.client,
+                        ),
+                    ],
                   ),
                 ),
-              ],
+              ),
             ),
           ),
         ),
@@ -508,10 +760,15 @@ class _StudentTicketDetailScreenState extends State<StudentTicketDetailScreen> {
     );
   }
 
-  Widget _buildDetailRow(IconData icon, String label, String value) {
+  Widget _buildDetailRow(
+    AppPalette palette,
+    IconData icon,
+    String label,
+    String value,
+  ) {
     return Row(
       children: [
-        Icon(icon, size: 20, color: ThemeColors.ink500),
+        Icon(icon, size: 20, color: palette.ink500),
         const SizedBox(width: 12),
         Expanded(
           child: Column(
@@ -519,13 +776,13 @@ class _StudentTicketDetailScreenState extends State<StudentTicketDetailScreen> {
             children: [
               Text(
                 label,
-                style: TextStyle(color: ThemeColors.ink500, fontSize: 12),
+                style: TextStyle(color: palette.ink500, fontSize: 12),
               ),
               const SizedBox(height: 2),
               Text(
                 value,
                 style: TextStyle(
-                  color: ThemeColors.ink900,
+                  color: palette.ink900,
                   fontWeight: FontWeight.w600,
                   fontSize: 14,
                 ),

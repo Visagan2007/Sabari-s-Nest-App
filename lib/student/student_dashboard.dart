@@ -43,6 +43,8 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
   final _supabase = Supabase.instance.client;
   String? _avatarUrl;
   int _currentIndex = 0;
+  bool _openingProfile = false;
+  String? _subscribedUserId;
   StreamSubscription<AdminAction>? _adminSub;
   late final _profileRefresh = RefreshCoordinator(_loadProfile);
 
@@ -60,42 +62,83 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
     });
   }
 
+  static bool _sameInitialProfile(AccountProfile? a, AccountProfile? b) {
+    if (identical(a, b)) return true;
+    if (a == null || b == null) return false;
+    return a.userId == b.userId &&
+        a.role == b.role &&
+        a.name == b.name &&
+        a.roomNo == b.roomNo &&
+        a.bedNo == b.bedNo &&
+        a.avatarUrl == b.avatarUrl &&
+        a.isApproved == b.isApproved;
+  }
+
   @override
   void didUpdateWidget(StudentDashboardScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     final profile = widget.initialProfile;
-    if (!identical(oldWidget.initialProfile, profile) &&
-        profile != null &&
-        profile.userId == _supabase.auth.currentUser?.id) {
-      _avatarUrl = parseHttpsUri(profile.avatarUrl)?.toString();
+    final oldProfile = oldWidget.initialProfile;
+    if (!_sameInitialProfile(oldProfile, profile)) {
+      final currentUid = _supabase.auth.currentUser?.id;
+      final matchesCurrent = profile != null && profile.userId == currentUid;
+      setState(() {
+        _avatarUrl = matchesCurrent
+            ? parseHttpsUri(profile.avatarUrl)?.toString()
+            : null;
+      });
+      if (_subscribedUserId != currentUid || _adminSub == null) {
+        _setupAdminChannel();
+      }
+      if (!matchesCurrent ||
+          oldProfile?.userId != profile.userId ||
+          oldProfile?.avatarUrl != profile.avatarUrl) {
+        unawaited(_fetchProfile());
+      }
+    } else if (oldWidget.accountVerified != widget.accountVerified &&
+        widget.accountVerified) {
+      unawaited(_fetchProfile());
     }
   }
 
+  void _cancelAdminSub() {
+    unawaited(
+      (_adminSub?.cancel() ?? Future<void>.value()).catchError((Object error) {
+        reportAppError(error, source: 'student.admin_bus_cancel');
+      }),
+    );
+    _adminSub = null;
+    _subscribedUserId = null;
+  }
+
   void _setupAdminChannel() {
+    _cancelAdminSub();
     final user = _supabase.auth.currentUser;
-    if (user != null) {
-      _adminSub = AdminActionsBus.instance
-          .on('user_deleted')
-          .where((action) => action.targets(user.id))
-          .listen((_) async {
-            try {
-              // Broadcasts are refresh hints; verify deletion with the server.
-              final profile = await _supabase
-                  .from('profiles')
-                  .select('id')
-                  .eq('id', user.id)
-                  .maybeSingle()
-                  .timeout(StudentReadCache.requestTimeout);
-              if (mounted &&
-                  profile == null &&
-                  _supabase.auth.currentUser?.id == user.id) {
-                await _supabase.auth.signOut();
-              }
-            } catch (error) {
-              reportAppError(error, source: 'student.account_deletion');
+    if (user == null) return;
+    _subscribedUserId = user.id;
+    _adminSub = AdminActionsBus.instance
+        .on('user_deleted')
+        .where((action) => action.targets(user.id))
+        .listen((_) async {
+          try {
+            // Broadcasts are refresh hints; verify deletion with the server.
+            final profile = await _supabase
+                .from('profiles')
+                .select('id')
+                .eq('id', user.id)
+                .maybeSingle()
+                .timeout(StudentReadCache.requestTimeout);
+            if (mounted &&
+                profile == null &&
+                _supabase.auth.currentUser?.id == user.id) {
+              await _supabase.auth
+                  .signOut(scope: SignOutScope.local)
+                  .timeout(const Duration(seconds: 10));
             }
-          });
-    }
+          } catch (error) {
+            reportAppError(error, source: 'student.account_deletion');
+          }
+        });
   }
 
   @override
@@ -107,7 +150,13 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
   @override
   void dispose() {
     _profileRefresh.dispose();
-    _adminSub?.cancel();
+    unawaited(
+      (_adminSub?.cancel() ?? Future<void>.value()).catchError((Object error) {
+        reportAppError(error, source: 'student.admin_bus_cancel');
+      }),
+    );
+    _adminSub = null;
+    _subscribedUserId = null;
     super.dispose();
   }
 
@@ -143,11 +192,28 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
     }
   }
 
+  Future<void> _openProfile() async {
+    if (_openingProfile || !mounted) return;
+    _openingProfile = true;
+    try {
+      await Navigator.push(
+        context,
+        MotionPageRoute(builder: (context) => const StudentProfileScreen()),
+      );
+    } finally {
+      _openingProfile = false;
+    }
+    if (!mounted) return;
+    // Refresh in case they updated their avatar
+    unawaited(_fetchProfile());
+  }
+
   @override
   Widget build(BuildContext context) {
     // Bug 4 Fix: Use IndexedStack to preserve tab state instead of rebuilding
     // screens from scratch on every tab switch. This prevents state loss,
     // scroll position resets, and redundant network queries.
+    final palette = AppPalette.of(context);
 
     String pageTitle;
     IconData pageIcon;
@@ -173,152 +239,132 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
         pageTitle = 'Home';
         pageIcon = Icons.home;
     }
-    return ValueListenableBuilder<bool>(
-      valueListenable: isBlackAndWhiteTheme,
-      builder: (context, isBw, _) {
-        return PopScope(
-          canPop: _currentIndex == 0,
-          onPopInvokedWithResult: (bool didPop, dynamic result) {
-            if (!didPop) _returnHome();
-          },
-          child: AdaptiveNavigationScaffold(
-            extendBody: true,
-            backgroundColor: ThemeColors.surface,
-            appBar: AppBar(
-              toolbarHeight:
-                  (MediaQuery.textScalerOf(context).scale(30) * 1.2 + 8).clamp(
-                    kToolbarHeight,
-                    double.infinity,
-                  ),
-              backgroundColor: ThemeColors.surface0,
-              elevation: 1,
-              shadowColor: Colors.black.withValues(alpha: 0.2),
-              title: Row(
-                children: [
-                  Icon(pageIcon, color: ThemeColors.brand700),
-                  const SizedBox(width: 8),
-                  Flexible(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          "Sabari's Nest",
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontWeight: FontWeight.bold,
-                            fontSize: 14,
-                            color: ThemeColors.brand700,
-                          ),
-                        ),
-                        MotionSwitcher(
-                          retainOutgoing: false,
-                          child: Text(
-                            pageTitle,
-                            key: ValueKey(pageTitle),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.w600,
-                              color: ThemeColors.ink900,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
+    return PopScope(
+      canPop: _currentIndex == 0,
+      onPopInvokedWithResult: (bool didPop, dynamic result) {
+        if (!didPop) _returnHome();
+      },
+      child: AdaptiveNavigationScaffold(
+        extendBody: true,
+        backgroundColor: palette.surface,
+        appBar: AppBar(
+          toolbarHeight:
+              (MediaQuery.textScalerOf(context).scale(30) * 1.45 + 12).clamp(
+                kToolbarHeight,
+                double.infinity,
               ),
-              actions: [
-                Padding(
-                  padding: const EdgeInsets.only(right: 16.0, left: 4.0),
-                  child: Semantics(
-                    label: 'Open profile',
-                    child: BouncingButton(
-                      onTap: () {
-                        Navigator.push(
-                          context,
-                          MotionPageRoute(
-                            builder: (context) => const StudentProfileScreen(),
-                          ),
-                        ).then((_) {
-                          if (!mounted) return;
-                          _returnHome();
-                          // Refresh in case they updated their avatar
-                          _fetchProfile();
-                        });
-                      },
-                      child: SizedBox.square(
-                        dimension: 48,
-                        child: Center(
-                          child: AppAvatar(
-                            imageUrl: _avatarUrl,
-                            backgroundColor: ThemeColors.brand700,
-                            foregroundColor: Theme.of(context)
-                                .colorScheme
-                                .onPrimary,
-                            radius: 16,
-                            fallbackIcon: Icons.person,
-                          ),
+          backgroundColor: palette.surface0,
+          elevation: 1,
+          shadowColor: Colors.black.withValues(alpha: 0.2),
+          title: Row(
+            children: [
+              Icon(pageIcon, color: palette.brand700),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      "Sabari's Nest",
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 14,
+                        color: palette.brand700,
+                      ),
+                    ),
+                    MotionSwitcher(
+                      retainOutgoing: false,
+                      child: Text(
+                        pageTitle,
+                        key: ValueKey(pageTitle),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                          color: palette.ink900,
                         ),
                       ),
                     ),
-                  ),
+                  ],
                 ),
-              ],
-            ),
-            body: LazyIndexedStack(
-              index: _currentIndex,
-              children: [
-                StudentHomeScreen(
-                  initialProfile: widget.initialProfile,
-                  onNavigateTab: (index) {
-                    setState(() {
-                      _currentIndex = index;
-                    });
-                  },
-                  onProfileRefresh: _fetchProfile,
-                ),
-                const StudentRoomScreen(),
-                StudentPaymentsScreen(accountVerified: widget.accountVerified),
-                StudentTicketsScreen(onReturnHome: _returnHome),
-                const StudentOutpassScreen(),
-              ],
-            ),
-            currentIndex: _currentIndex,
-            onDestinationSelected: (index) =>
-                setState(() => _currentIndex = index),
-            destinations: const [
-              LiquidGlassDestination(
-                icon: CupertinoIcons.house,
-                selectedIcon: CupertinoIcons.house_fill,
-                label: 'Home',
-              ),
-              LiquidGlassDestination(
-                icon: CupertinoIcons.bed_double,
-                selectedIcon: CupertinoIcons.bed_double_fill,
-                label: 'My Room',
-              ),
-              LiquidGlassDestination(
-                icon: CupertinoIcons.creditcard,
-                selectedIcon: CupertinoIcons.creditcard_fill,
-                label: 'Payments',
-              ),
-              LiquidGlassDestination(
-                icon: CupertinoIcons.ticket,
-                selectedIcon: CupertinoIcons.ticket_fill,
-                label: 'Tickets',
-              ),
-              LiquidGlassDestination(
-                icon: CupertinoIcons.person_crop_rectangle,
-                selectedIcon: CupertinoIcons.person_crop_rectangle_fill,
-                label: 'Outpass',
               ),
             ],
           ),
-        );
-      },
+          actions: [
+            Padding(
+              padding: const EdgeInsetsDirectional.only(end: 16.0, start: 4.0),
+              child: BouncingButton(
+                semanticLabel: 'Open profile',
+                excludeChildSemantics: true,
+                onTap: _openProfile,
+                child: SizedBox.square(
+                  dimension: 48,
+                  child: Center(
+                    child: AppAvatar(
+                      imageUrl: _avatarUrl,
+                      backgroundColor: palette.brand700,
+                      foregroundColor: palette.onBrand,
+                      radius: 16,
+                      fallbackIcon: Icons.person,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+        body: LazyIndexedStack(
+          index: _currentIndex,
+          children: [
+            StudentHomeScreen(
+              initialProfile: widget.initialProfile,
+              onNavigateTab: (index) {
+                setState(() {
+                  _currentIndex = index;
+                });
+              },
+              onProfileRefresh: _fetchProfile,
+            ),
+            const StudentRoomScreen(),
+            StudentPaymentsScreen(accountVerified: widget.accountVerified),
+            const StudentTicketsScreen(),
+            const StudentOutpassScreen(),
+          ],
+        ),
+        currentIndex: _currentIndex,
+        onDestinationSelected: (index) => setState(() => _currentIndex = index),
+        destinations: const [
+          LiquidGlassDestination(
+            icon: CupertinoIcons.house,
+            selectedIcon: CupertinoIcons.house_fill,
+            label: 'Home',
+          ),
+          LiquidGlassDestination(
+            icon: CupertinoIcons.bed_double,
+            selectedIcon: CupertinoIcons.bed_double_fill,
+            label: 'My Room',
+          ),
+          LiquidGlassDestination(
+            icon: CupertinoIcons.creditcard,
+            selectedIcon: CupertinoIcons.creditcard_fill,
+            label: 'Payments',
+          ),
+          LiquidGlassDestination(
+            icon: CupertinoIcons.ticket,
+            selectedIcon: CupertinoIcons.ticket_fill,
+            label: 'Tickets',
+          ),
+          LiquidGlassDestination(
+            icon: CupertinoIcons.person_crop_rectangle,
+            selectedIcon: CupertinoIcons.person_crop_rectangle_fill,
+            label: 'Outpass',
+          ),
+        ],
+      ),
     );
   }
 }

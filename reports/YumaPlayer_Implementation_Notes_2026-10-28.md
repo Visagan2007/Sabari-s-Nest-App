@@ -1,5 +1,8 @@
 # YumaPlayer research implementation
 
+> [!NOTE]
+> **Historical snapshot (2026-10-28):** Records implementation and verification counts (`217 passed, 1 skipped`, pre-reorganization file layout) as of 28 October 2026.
+
 Updated 28 October 2026. These changes apply the hostel-relevant recommendations from the UI and optimization report using native Flutter components and the app's existing motion system.
 
 ## Implemented user experience

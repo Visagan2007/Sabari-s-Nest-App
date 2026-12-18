@@ -26,8 +26,16 @@ abstract final class Money {
     decimalDigits: 2,
   );
 
-  static String format(num value) =>
-      (value % 1 == 0 ? _whole : _paise).format(value);
+  static int toPaise(num value) => (value * 100).round();
+
+  static num fromPaise(int paise) =>
+      paise % 100 == 0 ? paise ~/ 100 : paise / 100;
+
+  static String format(num value) {
+    if (!value.isFinite) return '₹0';
+    final paise = toPaise(value);
+    return (paise % 100 == 0 ? _whole : _paise).format(paise / 100);
+  }
 }
 
 /// Cached date formatters — `DateFormat` construction is not free and the old
@@ -46,17 +54,51 @@ num? _numOrNull(Object? v) {
   if (value == null || !value.isFinite || value < 0) {
     throw const FormatException('Invalid payment amount.');
   }
-  return value;
+  return value == 0 ? 0 : value;
+}
+
+final RegExp _isoCalendarDatePattern = RegExp(r'^(\d{4})-(\d{2})-(\d{2})$');
+final RegExp _isoTimestampPrefixPattern = RegExp(
+  r'^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?',
+);
+
+bool _isValidCalendarDate(int year, int month, int day) {
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  final parsed = DateTime.utc(year, month, day);
+  return parsed.year == year && parsed.month == month && parsed.day == day;
 }
 
 /// Parses Postgres `date` / `timestamptz` strings. `timestamptz` arrives in
 /// UTC, so convert to local time — otherwise receipts issued late evening IST
 /// show the previous day.
-DateTime? _date(Object? v) => v == null
-    ? null
-    : (v.toString().length == 10
-          ? DateTime.tryParse('${v}T00:00:00Z')
-          : TimeService.parseIst(v));
+DateTime? _date(Object? v) {
+  if (v == null) return null;
+  final text = v.toString().trim();
+  if (text.isEmpty) return null;
+  final dateMatch = _isoCalendarDatePattern.firstMatch(text);
+  if (dateMatch != null) {
+    final year = int.parse(dateMatch.group(1)!);
+    final month = int.parse(dateMatch.group(2)!);
+    final day = int.parse(dateMatch.group(3)!);
+    if (!_isValidCalendarDate(year, month, day)) return null;
+    return DateTime.utc(year, month, day);
+  }
+  final tsMatch = _isoTimestampPrefixPattern.firstMatch(text);
+  if (tsMatch == null) return null;
+  final year = int.parse(tsMatch.group(1)!);
+  final month = int.parse(tsMatch.group(2)!);
+  final day = int.parse(tsMatch.group(3)!);
+  final hour = int.parse(tsMatch.group(4)!);
+  final minute = int.parse(tsMatch.group(5)!);
+  final second = tsMatch.group(6) == null ? 0 : int.parse(tsMatch.group(6)!);
+  if (!_isValidCalendarDate(year, month, day) ||
+      hour > 23 ||
+      minute > 59 ||
+      second > 59) {
+    return null;
+  }
+  return TimeService.parseIst(text);
+}
 
 DateTime _dayOnly(DateTime d) => DateTime.utc(d.year, d.month, d.day);
 
@@ -131,25 +173,42 @@ class RentInvoice {
   final num? roomRent;
   final num? messCharges;
 
-  bool get isPaid => status == InvoiceStatus.paid || amountPaid >= amountDue;
+  int get amountDuePaise => Money.toPaise(amountDue);
+  int get amountPaidPaise => Money.toPaise(amountPaid);
+  int? get roomRentPaise => roomRent == null ? null : Money.toPaise(roomRent!);
+  int? get messChargesPaise =>
+      messCharges == null ? null : Money.toPaise(messCharges!);
+
+  bool get isPaid =>
+      status == InvoiceStatus.paid || amountPaidPaise >= amountDuePaise;
+
+  int get outstandingPaise =>
+      isPaid ? 0 : math.max(amountDuePaise - amountPaidPaise, 0);
+
+  int get settledPaise => isPaid
+      ? math.max(amountPaidPaise, amountDuePaise)
+      : math.max(amountPaidPaise, 0);
+
+  int get displayAmountPaise => isPaid ? settledPaise : outstandingPaise;
 
   /// Balance still owed on this invoice.
-  num get outstanding => isPaid ? 0 : math.max<num>(amountDue - amountPaid, 0);
+  num get outstanding => Money.fromPaise(outstandingPaise);
 
   /// Money actually received against this invoice (partials included).
-  num get settled => isPaid
-      ? math.max<num>(amountPaid, amountDue)
-      : math.max<num>(amountPaid, 0);
+  num get settled => Money.fromPaise(settledPaise);
 
   /// Amount to show on a receipt row: what was paid, or what is still owed.
-  num get displayAmount => isPaid ? settled : outstanding;
+  num get displayAmount => Money.fromPaise(displayAmountPaise);
 
-  bool get hasBreakdown =>
-      roomRent != null &&
-      messCharges != null &&
-      roomRent! >= 0 &&
-      messCharges! >= 0 &&
-      (roomRent! + messCharges! - amountDue).abs() < 0.005;
+  bool get hasBreakdown {
+    final room = roomRentPaise;
+    final mess = messChargesPaise;
+    return room != null &&
+        mess != null &&
+        room >= 0 &&
+        mess >= 0 &&
+        room + mess == amountDuePaise;
+  }
 
   bool isOverdueOn(DateTime now) {
     if (isPaid) return false;
@@ -253,12 +312,12 @@ class PaymentsSnapshot {
   }) {
     final paid = <RentInvoice>[];
     final unpaid = <RentInvoice>[];
-    num due = 0;
-    num settled = 0;
+    var duePaise = 0;
+    var settledPaise = 0;
     for (final inv in invoices) {
       (inv.isPaid ? paid : unpaid).add(inv);
-      due += inv.outstanding;
-      settled += inv.settled;
+      duePaise += inv.outstandingPaise;
+      settledPaise += inv.settledPaise;
     }
 
     // The *oldest* unpaid invoice drives the overdue badge. The old screen used
@@ -271,21 +330,35 @@ class PaymentsSnapshot {
 
     final itemised =
         unpaid.isNotEmpty &&
-        unpaid.every((inv) => inv.hasBreakdown && inv.settled == 0);
+        unpaid.every((inv) => inv.hasBreakdown && inv.settledPaise == 0);
+
+    final resolvedDuePaise = totalDue == null
+        ? duePaise
+        : Money.toPaise(_num(totalDue));
+    final resolvedPaidPaise = totalPaid == null
+        ? settledPaise
+        : Money.toPaise(_num(totalPaid));
 
     return PaymentsSnapshot._(
       invoices: List.unmodifiable(invoices),
       profile: profile,
-      totalDue: _num(totalDue ?? due),
-      totalPaid: _num(totalPaid ?? settled),
+      totalDue: Money.fromPaise(resolvedDuePaise),
+      totalPaid: Money.fromPaise(resolvedPaidPaise),
       paid: List.unmodifiable(paid),
       unpaid: List.unmodifiable(unpaid),
       oldestUnpaid: oldest,
       dueRoomRent: itemised
-          ? unpaid.fold<num>(0, (sum, inv) => sum + (inv.roomRent ?? 0))
+          ? Money.fromPaise(
+              unpaid.fold<int>(0, (sum, inv) => sum + (inv.roomRentPaise ?? 0)),
+            )
           : null,
       dueMessCharges: itemised
-          ? unpaid.fold<num>(0, (sum, inv) => sum + (inv.messCharges ?? 0))
+          ? Money.fromPaise(
+              unpaid.fold<int>(
+                0,
+                (sum, inv) => sum + (inv.messChargesPaise ?? 0),
+              ),
+            )
           : null,
     );
   }
@@ -314,11 +387,25 @@ class PaymentsSnapshot {
   }
 
   static bool _isOlder(RentInvoice a, RentInvoice b) {
-    final ad = a.dueDate ?? a.createdAt;
-    final bd = b.dueDate ?? b.createdAt;
-    if (ad == null) return false;
-    if (bd == null) return true;
-    return ad.isBefore(bd);
+    final aDue = a.dueDate;
+    final bDue = b.dueDate;
+    if (aDue != null && bDue != null) {
+      if (!aDue.isAtSameMomentAs(bDue)) return aDue.isBefore(bDue);
+    } else if (aDue != null || bDue != null) {
+      return aDue != null;
+    }
+    final aOverdue = a.status == InvoiceStatus.overdue;
+    final bOverdue = b.status == InvoiceStatus.overdue;
+    if (aOverdue != bOverdue) return aOverdue;
+    final aCreated = a.createdAt;
+    final bCreated = b.createdAt;
+    if (aCreated != null && bCreated != null) {
+      if (!aCreated.isAtSameMomentAs(bCreated)) {
+        return aCreated.isBefore(bCreated);
+      }
+      return false;
+    }
+    return aCreated != null && bCreated == null;
   }
 
   /// All invoices, newest first.
@@ -334,7 +421,9 @@ class PaymentsSnapshot {
   final num? dueRoomRent;
   final num? dueMessCharges;
 
-  bool get hasDues => totalDue > 0;
+  int get totalDuePaise => Money.toPaise(totalDue);
+
+  bool get hasDues => totalDuePaise > 0;
 
   /// Invoice to open from the hero card's "View Invoice" button.
   RentInvoice? get primaryInvoice =>
@@ -349,23 +438,38 @@ class PaymentsSnapshot {
 
   DueStatus dueStatus(DateTime now) {
     if (!hasDues) return const DueStatus(DueTone.cleared, 'All Cleared ✨');
-    final invoice = oldestUnpaid;
-    final due = invoice?.dueDate;
-    if (due == null) {
-      if (invoice?.status == InvoiceStatus.overdue) {
-        return const DueStatus(DueTone.overdue, 'Overdue');
+    RentInvoice? mostOverdueDated;
+    var hasExplicitOverdue = false;
+    RentInvoice? earliestDated;
+    for (final inv in unpaid) {
+      if (inv.status == InvoiceStatus.overdue) hasExplicitOverdue = true;
+      final due = inv.dueDate;
+      if (due == null) continue;
+      if (earliestDated == null || due.isBefore(earliestDated.dueDate!)) {
+        earliestDated = inv;
       }
-      return const DueStatus(DueTone.noDueDate, 'Payment Pending');
+      if (_daysBetween(now, due) < 0 &&
+          (mostOverdueDated == null ||
+              due.isBefore(mostOverdueDated.dueDate!))) {
+        mostOverdueDated = inv;
+      }
     }
-    final diff = _daysBetween(now, due);
-    if (diff < 0) return DueStatus(DueTone.overdue, 'Overdue by ${-diff}d');
-    if (invoice?.status == InvoiceStatus.overdue) {
+    if (mostOverdueDated != null) {
+      final diff = _daysBetween(now, mostOverdueDated.dueDate!);
+      return DueStatus(DueTone.overdue, 'Overdue by ${-diff}d');
+    }
+    if (hasExplicitOverdue) {
       return const DueStatus(DueTone.overdue, 'Overdue');
     }
-    if (diff == 0) return const DueStatus(DueTone.dueToday, 'Due Today');
-    return DueStatus(
-      DueTone.upcoming,
-      'Due in ${diff}d (${PaymentDates.dayMonth.format(due)})',
-    );
+    if (earliestDated != null) {
+      final due = earliestDated.dueDate!;
+      final diff = _daysBetween(now, due);
+      if (diff == 0) return const DueStatus(DueTone.dueToday, 'Due Today');
+      return DueStatus(
+        DueTone.upcoming,
+        'Due in ${diff}d (${PaymentDates.dayMonth.format(due)})',
+      );
+    }
+    return const DueStatus(DueTone.noDueDate, 'Payment Pending');
   }
 }

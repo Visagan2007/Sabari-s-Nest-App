@@ -257,4 +257,119 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets(
+    'wide navigation uses directional border, RTL safe-area sides, and scaled minExtendedWidth',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1360, 800);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      Future<void> pumpDirection(
+        TextDirection direction,
+        double textScale,
+      ) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            builder: (context, child) => Directionality(
+              textDirection: direction,
+              child: MediaQuery(
+                data: MediaQuery.of(context).copyWith(
+                  textScaler: TextScaler.linear(textScale),
+                  padding: const EdgeInsets.only(left: 16, right: 24),
+                ),
+                child: child!,
+              ),
+            ),
+            home: AdaptiveNavigationScaffold(
+              currentIndex: 0,
+              onDestinationSelected: (_) {},
+              destinations: _destinations,
+              body: const _Body(),
+            ),
+          ),
+        );
+      }
+
+      await pumpDirection(TextDirection.ltr, 2.0);
+      final ltrRail = tester.widget<NavigationRail>(
+        find.byType(NavigationRail),
+      );
+      expect(ltrRail.minExtendedWidth, greaterThan(224));
+      final ltrSafeArea = tester.widget<SafeArea>(
+        find.ancestor(
+          of: find.byType(NavigationRail),
+          matching: find.byType(SafeArea),
+        ),
+      );
+      expect(ltrSafeArea.left, isTrue);
+      expect(ltrSafeArea.right, isFalse);
+      final ltrBorderBox = tester.widget<DecoratedBox>(
+        find
+            .ancestor(
+              of: find.byType(SafeArea),
+              matching: find.byType(DecoratedBox),
+            )
+            .first,
+      );
+      final ltrBorder = (ltrBorderBox.decoration as BoxDecoration).border;
+      expect(ltrBorder, isA<BorderDirectional>());
+      expect((ltrBorder! as BorderDirectional).end, isNot(BorderSide.none));
+
+      await pumpDirection(TextDirection.rtl, 1.0);
+      final rtlSafeArea = tester.widget<SafeArea>(
+        find.ancestor(
+          of: find.byType(NavigationRail),
+          matching: find.byType(SafeArea),
+        ),
+      );
+      expect(rtlSafeArea.left, isFalse);
+      expect(rtlSafeArea.right, isTrue);
+      final rtlRail = tester.widget<NavigationRail>(
+        find.byType(NavigationRail),
+      );
+      expect(rtlRail.minExtendedWidth, 224);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'reselecting a destination already at top stays idle at minScrollExtent',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(400, 800);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final controller = ScrollController();
+      addTearDown(controller.dispose);
+      var scrollNotifications = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AdaptiveNavigationScaffold(
+            currentIndex: 0,
+            onDestinationSelected: (_) =>
+                fail('The active tab must not switch'),
+            destinations: _destinations,
+            body: NotificationListener<ScrollNotification>(
+              onNotification: (_) {
+                scrollNotifications++;
+                return false;
+              },
+              child: SingleChildScrollView(
+                controller: controller,
+                child: const SizedBox(height: 1800),
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(controller.offset, 0);
+      await tester.tap(find.text('Home'));
+      await tester.pump();
+      expect(scrollNotifications, 0);
+      expect(controller.offset, 0);
+      expect(tester.takeException(), isNull);
+    },
+  );
 }

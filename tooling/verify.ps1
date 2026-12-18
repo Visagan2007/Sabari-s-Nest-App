@@ -213,38 +213,51 @@ void main(List<String> arguments) {
             }
         }
     } finally {
-        if ($createdDrive) {
-            $mappings = Get-SubstMappings
-            if ($mappings.ContainsKey($driveLetter) -and
-                $mappings[$driveLetter] -ieq $junctionContainer) {
-                & subst.exe ($driveLetter + ':') '/D'
-                if ($LASTEXITCODE -ne 0) {
-                    Write-Warning 'Could not remove the temporary verification drive.'
+        try {
+            if ($createdDrive) {
+                try {
+                    $mappings = Get-SubstMappings
+                    if ($mappings.ContainsKey($driveLetter) -and
+                        $mappings[$driveLetter] -ieq $junctionContainer) {
+                        & subst.exe ($driveLetter + ':') '/D'
+                        if ($LASTEXITCODE -ne 0) {
+                            Write-Warning 'Could not remove the temporary verification drive.'
+                        }
+                    } else {
+                        Write-Warning 'The temporary drive mapping changed during the run; it was left untouched.'
+                    }
+                } catch {
+                    Write-Warning ('Could not clean up the temporary verification drive: ' + $_.Exception.Message)
                 }
-            } else {
-                Write-Warning 'The temporary drive mapping changed during the run; it was left untouched.'
             }
-        }
-        if ($createdPackageScript -and (Test-Path -LiteralPath $packagePathScript)) {
-            $item = Get-Item -LiteralPath $packagePathScript -Force
-            if (-not $item.PSIsContainer -and
-                ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0) {
-                [System.IO.File]::Delete($packagePathScript)
-            }
-        }
-        if ($createdJunction -and (Test-Path -LiteralPath $junctionPath)) {
-            if (Test-ProjectJunction $junctionPath $projectRoot) {
-                # The nonrecursive overload removes the junction, not its target.
-                [System.IO.Directory]::Delete($junctionPath, $false)
-            } else {
-                Write-Warning 'The verification junction changed during the run; it was left untouched.'
-            }
-        }
-        if ($createdContainer -and (Test-Path -LiteralPath $junctionContainer)) {
-            $containerItem = Get-Item -LiteralPath $junctionContainer -Force
-            if (($containerItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0 -and
-                @(Get-ChildItem -LiteralPath $junctionContainer -Force).Count -eq 0) {
-                [System.IO.Directory]::Delete($junctionContainer, $false)
+        } finally {
+            try {
+                if ($createdPackageScript -and (Test-Path -LiteralPath $packagePathScript)) {
+                    $item = Get-Item -LiteralPath $packagePathScript -Force
+                    if (-not $item.PSIsContainer -and
+                        ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0) {
+                        [System.IO.File]::Delete($packagePathScript)
+                    }
+                }
+            } finally {
+                try {
+                    if ($createdJunction -and (Test-Path -LiteralPath $junctionPath)) {
+                        if (Test-ProjectJunction $junctionPath $projectRoot) {
+                            # The nonrecursive overload removes the junction, not its target.
+                            [System.IO.Directory]::Delete($junctionPath, $false)
+                        } else {
+                            Write-Warning 'The verification junction changed during the run; it was left untouched.'
+                        }
+                    }
+                } finally {
+                    if ($createdContainer -and (Test-Path -LiteralPath $junctionContainer)) {
+                        $containerItem = Get-Item -LiteralPath $junctionContainer -Force
+                        if (($containerItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0 -and
+                            @(Get-ChildItem -LiteralPath $junctionContainer -Force).Count -eq 0) {
+                            [System.IO.Directory]::Delete($junctionContainer, $false)
+                        }
+                    }
+                }
             }
         }
     }

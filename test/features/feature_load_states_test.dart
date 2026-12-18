@@ -1,8 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hostel_admin/app/account_write_guard.dart';
+import 'package:hostel_admin/core/services/time_service.dart';
 import 'package:hostel_admin/features/mess/mess_menu_card.dart';
 import 'package:hostel_admin/features/mess/mess_management_screen.dart';
 import 'package:hostel_admin/features/outpass/student_outpass_screen.dart';
@@ -16,6 +19,17 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 void main() {
   const userId = 'feature-resident';
+
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+    AccountWriteGuard.instance.verified = false;
+    TimeService.resetForTesting();
+    addTearDown(() {
+      AccountWriteGuard.instance.verified = false;
+      TimeService.resetForTesting();
+    });
+  });
 
   http.Response response(
     http.Request request,
@@ -65,15 +79,15 @@ void main() {
   }
 
   Future<void> waitUntil(WidgetTester tester, bool Function() condition) async {
-    for (var attempt = 0; attempt < 70; attempt++) {
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 10)),
-      );
+    final stopwatch = Stopwatch()..start();
+    while (!condition()) {
+      if (stopwatch.elapsed > const Duration(seconds: 8)) break;
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
       // SupabaseClient.from() currently keeps its builder's retry defaults,
       // even when PostgrestClientOptions disables retries on rest/rpc.
       await tester.pump(const Duration(milliseconds: 200));
-      if (condition()) return;
     }
+    await tester.pump();
     expect(
       condition(),
       isTrue,
@@ -81,6 +95,18 @@ void main() {
           'Expected feature state did not appear. '
           '${tester.widgetList<LoadStateView>(find.byType(LoadStateView)).map((view) => 'phase=${view.state.phase.name}, loaded=${view.state.hasLoaded}, error=${view.state.error?.runtimeType}').join('; ')}',
     );
+  }
+
+  Future<void> pullToRefresh(WidgetTester tester) async {
+    final target = find.descendant(
+      of: find.byType(RefreshIndicator),
+      matching: find.byWidgetPredicate(
+        (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+      ),
+    );
+    await tester.fling(target.first, const Offset(0, 400), 1000);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
   }
 
   Future<void> close(WidgetTester tester, MockClient transport) async {
@@ -152,6 +178,10 @@ void main() {
   testWidgets('failed cached meal attendance waits before another refresh', (
     tester,
   ) async {
+    tester.view.physicalSize = const Size(800, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
     var failReads = false;
     var failedReads = 0;
     final extraReadGate = Completer<void>();
@@ -181,15 +211,16 @@ void main() {
       );
       failReads = true;
       final view = tester.widget<LoadStateView>(find.byType(LoadStateView));
-      await tester.runAsync(view.onRetry);
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 30)),
+      await pullToRefresh(tester);
+      await waitUntil(
+        tester,
+        () => failedReads == 1 && view.state.error != null,
       );
-      await tester.pump(const Duration(milliseconds: 100));
       expect(failedReads, 1);
       expect(view.state.hasLoaded, isTrue);
       expect(view.state.error, isNotNull);
       expect(find.text('Unknown Resident'), findsOneWidget);
+      expect(find.textContaining('Showing saved data.'), findsOneWidget);
       expect(tester.takeException(), isNull);
     } finally {
       await tester.pumpWidget(const SizedBox.shrink());
@@ -234,11 +265,7 @@ void main() {
         );
 
         failReads = true;
-        await tester.runAsync(
-          () => tester
-              .widget<RefreshIndicator>(find.byType(RefreshIndicator))
-              .onRefresh(),
-        );
+        await pullToRefresh(tester);
         await waitUntil(tester, () => find.text('Retry').evaluate().isNotEmpty);
         expect(find.text('Broken fan'), findsOneWidget);
         expect(find.textContaining('Showing saved data.'), findsOneWidget);
@@ -354,11 +381,7 @@ void main() {
       await waitUntil(tester, () => find.byType(Switch).evaluate().length == 3);
       expect(tester.widget<Switch>(find.byType(Switch).last).value, isTrue);
       failReads = true;
-      await tester.runAsync(
-        () => tester
-            .widget<RefreshIndicator>(find.byType(RefreshIndicator))
-            .onRefresh(),
-      );
+      await pullToRefresh(tester);
       await waitUntil(tester, () => find.text('Retry').evaluate().isNotEmpty);
       expect(tester.widget<Switch>(find.byType(Switch).last).value, isTrue);
       for (final toggle in tester.widgetList<Switch>(find.byType(Switch))) {
@@ -490,11 +513,7 @@ void main() {
             find.text('All clear! No active complaints').evaluate().isNotEmpty,
       );
       failReads = true;
-      await tester.runAsync(
-        () => tester
-            .widget<RefreshIndicator>(find.byType(RefreshIndicator))
-            .onRefresh(),
-      );
+      await pullToRefresh(tester);
       await waitUntil(tester, () => find.text('Retry').evaluate().isNotEmpty);
       expect(find.text('All clear! No active complaints'), findsOneWidget);
       expect(find.textContaining('Showing saved data.'), findsOneWidget);
@@ -523,9 +542,7 @@ void main() {
       expect(find.text('No meals selected for this date.'), findsNothing);
       await tester.pumpWidget(const SizedBox.shrink());
       readGate.complete();
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 20)),
-      );
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
       await tester.pump();
       expect(tester.takeException(), isNull);
     } finally {

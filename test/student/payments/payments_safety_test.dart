@@ -1,20 +1,26 @@
+import 'dart:async';
 import 'dart:convert';
 
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hostel_admin/core/network/app_failure.dart';
+import 'package:hostel_admin/core/services/student_read_cache.dart';
+import 'package:hostel_admin/student/payments/payment_config.dart';
 import 'package:hostel_admin/student/payments/payments_models.dart';
 import 'package:hostel_admin/student/payments/payments_repository.dart';
 import 'package:hostel_admin/student/payments/upi_launcher.dart';
 import 'package:hostel_admin/student/payments/widgets/hero_statement_card.dart';
-import 'package:hostel_admin/core/network/app_failure.dart';
-import 'package:hostel_admin/core/services/student_read_cache.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 void main() {
+  setUp(() {
+    FlutterSecureStorage.setMockInitialValues({});
+  });
+
   testWidgets('payment actions expose one semantics button per action', (
     tester,
   ) async {
@@ -292,7 +298,6 @@ void main() {
 
     test('confirmed balances can be restored without a request and are removed on denial', () async {
       TestWidgetsFlutterBinding.ensureInitialized();
-      FlutterSecureStorage.setMockInitialValues({});
       String encode(Object value) =>
           base64Url.encode(utf8.encode(jsonEncode(value)));
       final token =
@@ -420,6 +425,171 @@ void main() {
         await client.dispose();
         transport.close();
       }
+    });
+
+    test('forced fetch bumps generation before joining an unforced in-flight future', () async {
+      final firstGate = Completer<void>();
+      var calls = 0;
+      final transport = MockClient((request) async {
+        final call = ++calls;
+        if (call == 1) await firstGate.future;
+        return http.Response(
+          jsonEncode({
+            'profile': {'name': 'Resident'},
+            'invoices': [
+              {'id': 'inv-$call', 'amount_due': call * 100},
+            ],
+          }),
+          200,
+          headers: {'content-type': 'application/json'},
+          request: request,
+        );
+      });
+      final client = await clientFor(transport);
+      try {
+        final repository = PaymentsRepository(client);
+        final unforced = repository.fetch(userId);
+        final forced = repository.fetch(userId, force: true);
+        expect(identical(unforced, forced), isFalse);
+        expect((await forced).totalDue, 200);
+        firstGate.complete();
+        expect((await unforced).totalDue, 100);
+        // Stale unforced completion must not overwrite the newer forced cache.
+        expect((await repository.fetch(userId)).totalDue, 200);
+        expect(calls, 2);
+      } finally {
+        if (!firstGate.isCompleted) firstGate.complete();
+        await client.dispose();
+        transport.close();
+      }
+    });
+
+    test('accessToken rotation without cache scope does not drop in-flight fetches', () async {
+      final gate = Completer<void>();
+      var calls = 0;
+      final transport = MockClient((request) async {
+        calls++;
+        await gate.future;
+        return http.Response(
+          jsonEncode({
+            'profile': {'name': 'Resident'},
+            'invoices': [
+              {'id': 'inv-1', 'amount_due': 250},
+            ],
+          }),
+          200,
+          headers: {'content-type': 'application/json'},
+          request: request,
+        );
+      });
+      final client = await clientFor(transport, token: 'opaque-token-1');
+      try {
+        final repository = PaymentsRepository(client);
+        final pending = repository.fetch(userId);
+        // Rotate access token for the same user while scope == null.
+        await client.auth.setInitialSession(
+          jsonEncode({
+            'access_token': 'opaque-token-2',
+            'token_type': 'bearer',
+            'user': {'id': userId},
+          }),
+        );
+        gate.complete();
+        final snapshot = await pending;
+        expect(snapshot.totalDue, 250);
+        expect(calls, 1);
+      } finally {
+        if (!gate.isCompleted) gate.complete();
+        await client.dispose();
+        transport.close();
+      }
+    });
+
+    test(
+      'direct fallback matches RPC 42501 permission error when profile is null',
+      () async {
+        final transport = MockClient((request) async {
+          final rpc = request.url.path.contains('/rpc/');
+          final Object body = rpc
+              ? {'code': 'PGRST202', 'message': 'Function missing'}
+              : request.url.path.endsWith('/profiles')
+              ? <Object?>[]
+              : <Object?>[];
+          return http.Response(
+            jsonEncode(body),
+            rpc ? 404 : 200,
+            headers: {'content-type': 'application/json'},
+            request: request,
+          );
+        });
+        final client = await clientFor(transport);
+        try {
+          final repository = PaymentsRepository(client);
+          await expectLater(
+            repository.fetch(userId),
+            throwsA(
+              isA<PostgrestException>().having((e) => e.code, 'code', '42501'),
+            ),
+          );
+        } finally {
+          await client.dispose();
+          transport.close();
+        }
+      },
+    );
+  });
+
+  group('payment config and UPI launcher safety', () {
+    test(
+      'virtualAccountFor normalizes whitespace and rejects empty room numbers',
+      () {
+        expect(HostelPaymentConfig.hostelName, isNotEmpty);
+        expect(HostelPaymentConfig.upiId, contains('@'));
+        expect(HostelPaymentConfig.virtualAccountFor(null), isNull);
+        expect(HostelPaymentConfig.virtualAccountFor(''), isNull);
+        expect(HostelPaymentConfig.virtualAccountFor('   \t '), isNull);
+        expect(HostelPaymentConfig.virtualAccountFor(' 204 '), 'NEST204A9840');
+        expect(
+          HostelPaymentConfig.virtualAccountFor(' 101 A '),
+          'NEST101AA9840',
+        );
+      },
+    );
+
+    test('UPI request strips ASCII control chars, blank notes/refs, and builds app URIs', () {
+      const request = UpiPaymentRequest(
+        amount: 0.1 + 0.2,
+        note: 'Rent\n\r\t\x00\x1F\x7FOct',
+        reference: '  \n\t  ',
+      );
+      final uri = Uri.parse(request.upiLink);
+      expect(uri.queryParameters['am'], '0.30');
+      expect(uri.queryParameters['tn'], 'Rent      Oct');
+      expect(
+        RegExp(r'[\x00-\x1F\x7F]').hasMatch(uri.queryParameters['tn']!),
+        isFalse,
+      );
+      expect(uri.queryParameters.containsKey('tr'), isFalse);
+
+      const blankNote = UpiPaymentRequest(amount: 10, note: '\n\t\x00');
+      expect(
+        Uri.parse(blankNote.upiLink).queryParameters.containsKey('tn'),
+        isFalse,
+      );
+
+      expect(
+        request.uriFor(UpiApp.phonePe, TargetPlatform.android).scheme,
+        'phonepe',
+      );
+      expect(
+        request.uriFor(UpiApp.paytm, TargetPlatform.android).scheme,
+        'paytmmp',
+      );
+      expect(request.uriFor(UpiApp.any, TargetPlatform.iOS).scheme, 'upi');
+      expect(
+        () => const UpiPaymentRequest(amount: 0.004, note: 'tiny').upiLink,
+        throwsArgumentError,
+      );
     });
   });
 }

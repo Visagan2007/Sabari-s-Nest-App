@@ -1,15 +1,14 @@
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 
-import '../../core/theme/motion.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/theme/motion.dart';
 import 'liquid_glass_backdrop.dart';
 import 'liquid_glass_bubble.dart';
-import 'liquid_glass_capture.dart' show LiquidGlassCapture;
 import 'liquid_glass_settings.dart';
 import 'liquid_glass_surface.dart';
 
@@ -33,7 +32,6 @@ class LiquidGlassNavigationBar extends StatefulWidget {
     required this.onTap,
     required this.destinations,
     this.onReselect,
-    this.captureBackdrop,
     this.glass = const LiquidGlassSettings(),
   }) : assert(destinations.length >= 2),
        assert(currentIndex >= 0 && currentIndex < destinations.length);
@@ -41,7 +39,6 @@ class LiquidGlassNavigationBar extends StatefulWidget {
   final int currentIndex;
   final ValueChanged<int> onTap;
   final VoidCallback? onReselect;
-  final LiquidGlassCapture? captureBackdrop;
   final List<LiquidGlassDestination> destinations;
   final LiquidGlassSettings glass;
 
@@ -67,10 +64,19 @@ class _LiquidGlassNavigationBarState extends State<LiquidGlassNavigationBar>
     duration: const Duration(milliseconds: 100),
     reverseDuration: const Duration(milliseconds: 160),
   );
+  late final Listenable _barAnimation = Listenable.merge([
+    _selection,
+    _dragGlass,
+    _edgeRefraction,
+  ]);
   late Animation<double> _position;
   ui.FragmentShader? _shader;
+  ui.ImageFilter? _cachedBarBlurFilter;
+  double? _cachedBarBlurSigma;
   bool _reduceMotion = false;
   final _gestureKey = GlobalKey();
+  final Set<int> _downPointers = <int>{};
+  int? _activePointer;
   bool _dragAllowed = false;
   double? _dragFraction;
   int? _dragIndex;
@@ -108,8 +114,10 @@ class _LiquidGlassNavigationBarState extends State<LiquidGlassNavigationBar>
       final fraction = _dragFraction!;
       _dragFraction = null;
       _dragIndex = null;
+      _dragAllowed = false;
+      _activePointer = null;
       _releaseDragGlass();
-      _edgeRefraction.reverse();
+      _releaseEdgeRefraction();
       _animateTo(_target, from: fraction);
     }
     if (_reduceMotion) {
@@ -127,8 +135,10 @@ class _LiquidGlassNavigationBarState extends State<LiquidGlassNavigationBar>
       final fraction = _dragFraction!;
       _dragFraction = null;
       _dragIndex = null;
+      _dragAllowed = false;
+      _activePointer = null;
       _releaseDragGlass();
-      _edgeRefraction.reverse();
+      _releaseEdgeRefraction();
       _animateTo(_target, from: fraction);
       return;
     }
@@ -167,9 +177,10 @@ class _LiquidGlassNavigationBarState extends State<LiquidGlassNavigationBar>
     widget.onTap(index);
   }
 
-  double _fractionAt(Offset position) {
-    final box = _gestureKey.currentContext!.findRenderObject()! as RenderBox;
-    final contentWidth = math.max(1.0, box.size.width - 10);
+  double? _fractionAt(Offset position) {
+    final renderObject = _gestureKey.currentContext?.findRenderObject();
+    if (renderObject is! RenderBox || !renderObject.hasSize) return null;
+    final contentWidth = math.max(1.0, renderObject.size.width - 10);
     final tabWidth = contentWidth / widget.destinations.length;
     final physical =
         ((position.dx - 5 - tabWidth / 2) / (contentWidth - tabWidth)).clamp(
@@ -181,16 +192,20 @@ class _LiquidGlassNavigationBarState extends State<LiquidGlassNavigationBar>
         : physical;
   }
 
-  Offset _barLocal(Offset globalPosition) {
-    final box = _gestureKey.currentContext!.findRenderObject()! as RenderBox;
-    return box.globalToLocal(globalPosition);
+  Offset? _barLocal(Offset globalPosition) {
+    final renderObject = _gestureKey.currentContext?.findRenderObject();
+    if (renderObject is! RenderBox || !renderObject.hasSize) return null;
+    return renderObject.globalToLocal(globalPosition);
   }
 
   void _prepareDrag(DragDownDetails details) {
-    final box = _gestureKey.currentContext!.findRenderObject()! as RenderBox;
+    if (_downPointers.length > 1 || _dragFraction != null) return;
+    final box = _gestureKey.currentContext?.findRenderObject();
+    if (box is! RenderBox || !box.hasSize) return;
     final position = box.globalToLocal(details.globalPosition);
-    final index = (_fractionAt(position) * (widget.destinations.length - 1))
-        .round();
+    final fraction = _fractionAt(position);
+    if (fraction == null) return;
+    final index = (fraction * (widget.destinations.length - 1)).round();
     // Eligibility belongs to the tab pressed, even if the finger later crosses
     // the selected tab before the drag recognizer accepts the gesture.
     _dragAllowed =
@@ -208,12 +223,14 @@ class _LiquidGlassNavigationBarState extends State<LiquidGlassNavigationBar>
     }
     _dragDirection = Directionality.of(context);
     _dragIndex = widget.currentIndex;
-    _updateDrag(_barLocal(details.globalPosition));
+    final local = _barLocal(details.globalPosition);
+    if (local != null) _updateDrag(local);
   }
 
   void _updateDrag(Offset position) {
     if (!mounted) return;
     final fraction = _fractionAt(position);
+    if (fraction == null) return;
     final index = (fraction * (widget.destinations.length - 1)).round();
     if (index != _dragIndex) HapticFeedback.selectionClick();
     setState(() {
@@ -224,14 +241,20 @@ class _LiquidGlassNavigationBarState extends State<LiquidGlassNavigationBar>
 
   void _finishDrag({bool cancelled = false}) {
     _dragAllowed = false;
-    if (!mounted || _dragFraction == null) return;
+    _activePointer = null;
+    if (!mounted) return;
+    if (_dragFraction == null) {
+      _releaseDragGlass();
+      _releaseEdgeRefraction();
+      return;
+    }
     final fraction = _dragFraction!;
     final index = _dragIndex!;
     setState(() {
       _dragFraction = null;
       _dragIndex = null;
       _releaseDragGlass();
-      _edgeRefraction.reverse();
+      _releaseEdgeRefraction();
       _animateTo(
         cancelled ? _target : index / (widget.destinations.length - 1),
         from: fraction,
@@ -249,27 +272,43 @@ class _LiquidGlassNavigationBarState extends State<LiquidGlassNavigationBar>
     }
   }
 
+  void _releaseEdgeRefraction() {
+    if (!mounted) return;
+    if (_reduceMotion) {
+      _edgeRefraction.value = 0;
+    } else {
+      _edgeRefraction.reverse();
+    }
+  }
+
   @override
   void dispose() {
+    _downPointers.clear();
     _selection.dispose();
     _dragGlass.dispose();
     _edgeRefraction.dispose();
     _shader?.dispose();
+    _cachedBarBlurFilter = null;
+    _cachedBarBlurSigma = null;
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) => ValueListenableBuilder<bool>(
     valueListenable: isBlackAndWhiteTheme,
-    builder: (context, isDark, _) {
+    builder: (context, notifierDark, _) {
+      final theme = Theme.of(context);
+      final paletteExtension = theme.extension<AppPalette>();
+      final isDark =
+          paletteExtension?.isDark ??
+          (theme.brightness == Brightness.dark || notifierDark);
+      final palette =
+          paletteExtension ?? (isDark ? AppPalette.dark : AppPalette.light);
       final highContrast = MediaQuery.highContrastOf(context);
-      final accent = isDark ? ThemeColors.mint500 : ThemeColors.brand700;
-      final height = math.max(
-        68.0,
-        44 + MediaQuery.textScalerOf(context).scale(11) * 1.2,
-      );
+      final accent = isDark ? palette.mint500 : palette.brand700;
       const overhang = 8.0;
       final labelHeight = MediaQuery.textScalerOf(context).scale(11) * 1.2;
+      final height = math.max(68.0, 48 + labelHeight);
       return SafeArea(
         top: false,
         child: Padding(
@@ -285,23 +324,33 @@ class _LiquidGlassNavigationBarState extends State<LiquidGlassNavigationBar>
                 onHorizontalDragStart: _startDrag,
                 onHorizontalDragUpdate: (details) {
                   if (_dragFraction != null) {
-                    _updateDrag(_barLocal(details.globalPosition));
+                    final local = _barLocal(details.globalPosition);
+                    if (local != null) _updateDrag(local);
                   }
                 },
                 onHorizontalDragEnd: (_) => _finishDrag(),
                 onHorizontalDragCancel: () => _finishDrag(cancelled: true),
                 child: Listener(
-                  onPointerUp: (_) => _releaseDragGlass(),
-                  onPointerCancel: (_) {
+                  behavior: HitTestBehavior.translucent,
+                  onPointerDown: (event) {
+                    _downPointers.add(event.pointer);
+                    _activePointer ??= event.pointer;
+                  },
+                  onPointerUp: (event) {
+                    _downPointers.remove(event.pointer);
+                    if (_activePointer != event.pointer) return;
+                    _activePointer = null;
+                    _dragAllowed = false;
                     _releaseDragGlass();
+                  },
+                  onPointerCancel: (event) {
+                    _downPointers.remove(event.pointer);
+                    if (_activePointer != event.pointer) return;
+                    _activePointer = null;
                     _finishDrag(cancelled: true);
                   },
                   child: AnimatedBuilder(
-                    animation: Listenable.merge([
-                      _selection,
-                      _dragGlass,
-                      _edgeRefraction,
-                    ]),
+                    animation: _barAnimation,
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
@@ -316,6 +365,7 @@ class _LiquidGlassNavigationBarState extends State<LiquidGlassNavigationBar>
                               destination: widget.destinations[index],
                               selected:
                                   (_dragIndex ?? widget.currentIndex) == index,
+                              isDark: isDark,
                               accent: accent,
                               reduceMotion: _reduceMotion,
                               onTap: () => _activate(index),
@@ -385,16 +435,38 @@ class _LiquidGlassNavigationBarState extends State<LiquidGlassNavigationBar>
                               settings: widget.glass,
                               child: bar,
                             );
-                          } else {
+                          } else if (widget.glass.blurSigma > 0) {
+                            final sigma = widget.glass.blurSigma;
+                            if (_cachedBarBlurFilter == null ||
+                                _cachedBarBlurSigma != sigma) {
+                              _cachedBarBlurSigma = sigma;
+                              _cachedBarBlurFilter = ui.ImageFilter.blur(
+                                sigmaX: sigma,
+                                sigmaY: sigma,
+                              );
+                            }
                             bar = BackdropFilter(
-                              filter: ui.ImageFilter.blur(
-                                sigmaX: widget.glass.blurSigma,
-                                sigmaY: widget.glass.blurSigma,
-                              ),
+                              filter: _cachedBarBlurFilter!,
                               child: bar,
                             );
                           }
                         }
+                        final pillBlurSigma = 1.2 * (1 - drag);
+                        final pillFill = ColoredBox(
+                          color:
+                              (isDark
+                                      ? Colors.white
+                                      : Color.lerp(
+                                          Colors.white,
+                                          Colors.black,
+                                          drag,
+                                        )!)
+                                  .withValues(
+                                    alpha: isDark
+                                        ? 0.035 + 0.02 * drag
+                                        : 0.07 + 0.04 * drag,
+                                  ),
+                        );
                         return SizedBox(
                           height: height + overhang * 2,
                           child: Stack(
@@ -428,27 +500,15 @@ class _LiquidGlassNavigationBarState extends State<LiquidGlassNavigationBar>
                                       borderRadius: BorderRadius.circular(
                                         lensHeight / 2,
                                       ),
-                                      child: BackdropFilter(
-                                        filter: ui.ImageFilter.blur(
-                                          sigmaX: 1.2 * (1 - drag),
-                                          sigmaY: 1.2 * (1 - drag),
-                                        ),
-                                        child: ColoredBox(
-                                          color:
-                                              (isDark
-                                                      ? Colors.white
-                                                      : Color.lerp(
-                                                          Colors.white,
-                                                          Colors.black,
-                                                          drag,
-                                                        )!)
-                                                  .withValues(
-                                                    alpha: isDark
-                                                        ? 0.035 + 0.02 * drag
-                                                        : 0.07 + 0.04 * drag,
-                                                  ),
-                                        ),
-                                      ),
+                                      child: pillBlurSigma > 0.001
+                                          ? BackdropFilter(
+                                              filter: ui.ImageFilter.blur(
+                                                sigmaX: pillBlurSigma,
+                                                sigmaY: pillBlurSigma,
+                                              ),
+                                              child: pillFill,
+                                            )
+                                          : pillFill,
                                     ),
                                   ),
                                 ),
@@ -477,10 +537,10 @@ class _LiquidGlassNavigationBarState extends State<LiquidGlassNavigationBar>
                                     motion:
                                         _reduceMotion || _dragFraction != null
                                         ? 0
-                                        : (_selection.velocity * 0.14).clamp(
-                                            -1.0,
-                                            1.0,
-                                          ),
+                                        : ((rtl ? -1 : 1) *
+                                                  _selection.velocity *
+                                                  0.14)
+                                              .clamp(-1.0, 1.0),
                                     child: LiquidGlassSelectionLens(
                                       height: lensHeight,
                                       isDark: isDark,
@@ -515,12 +575,14 @@ class _GlassTab extends StatefulWidget {
     super.key,
     required this.destination,
     required this.selected,
+    required this.isDark,
     required this.accent,
     required this.reduceMotion,
     required this.onTap,
   });
   final LiquidGlassDestination destination;
   final bool selected;
+  final bool isDark;
   final Color accent;
   final bool reduceMotion;
   final VoidCallback onTap;
@@ -535,15 +597,14 @@ class _GlassTabState extends State<_GlassTab> {
   Widget build(BuildContext context) {
     final color = widget.selected
         ? widget.accent
-        : (ThemeColors.isDark
-              ? const Color(0xFFE5E5EA)
-              : const Color(0xFF3A3A3C));
+        : (widget.isDark ? const Color(0xFFE5E5EA) : const Color(0xFF3A3A3C));
     return Semantics(
+      container: true,
       label: widget.destination.label,
       button: true,
+      enabled: true,
       selected: widget.selected,
-      onTap: widget.onTap,
-      excludeSemantics: true,
+      inMutuallyExclusiveGroup: true,
       child: Tooltip(
         message: widget.destination.label,
         excludeFromSemantics: true,
@@ -567,40 +628,48 @@ class _GlassTabState extends State<_GlassTab> {
                   width: 1.5,
                 ),
               ),
-              child: AnimatedScale(
-                scale: _pressed ? 0.95 : 1,
-                duration: widget.reduceMotion
-                    ? Duration.zero
-                    : const Duration(milliseconds: 140),
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(
-                      widget.selected
-                          ? widget.destination.selectedIcon
-                          : widget.destination.icon,
-                      size: 22,
-                      color: color,
-                    ),
-                    const SizedBox(height: 6),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 2),
-                      child: Text(
-                        widget.destination.label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: color,
-                          fontSize: 11,
-                          height: 1.2,
-                          fontWeight: widget.selected
-                              ? FontWeight.w600
-                              : FontWeight.w500,
-                          letterSpacing: -0.2,
+              child: ExcludeSemantics(
+                child: AnimatedScale(
+                  scale: _pressed ? 0.95 : 1,
+                  duration: widget.reduceMotion
+                      ? Duration.zero
+                      : const Duration(milliseconds: 140),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(
+                        widget.selected
+                            ? widget.destination.selectedIcon
+                            : widget.destination.icon,
+                        size: 22,
+                        color: color,
+                      ),
+                      const SizedBox(height: 6),
+                      Flexible(
+                        fit: FlexFit.loose,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 2),
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              widget.destination.label,
+                              maxLines: 1,
+                              softWrap: false,
+                              style: TextStyle(
+                                color: color,
+                                fontSize: 11,
+                                height: 1.2,
+                                fontWeight: widget.selected
+                                    ? FontWeight.w600
+                                    : FontWeight.w500,
+                                letterSpacing: -0.2,
+                              ),
+                            ),
+                          ),
                         ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),

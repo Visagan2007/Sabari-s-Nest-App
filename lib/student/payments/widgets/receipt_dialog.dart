@@ -1,38 +1,52 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/network/app_failure.dart';
+import '../../../core/services/time_service.dart';
 import '../../../core/theme/motion.dart';
-
-import 'package:flutter/services.dart';
-
 import '../payment_config.dart';
 import '../payments_models.dart';
 import '../receipt_pdf_service.dart' deferred as receipt_pdf;
 import 'payments_theme.dart';
-import '../../../shared/widgets/app_state_widgets.dart';
 
 /// Itemised receipt / invoice dialog with real PDF export.
 class ReceiptDialog extends StatefulWidget {
-  const ReceiptDialog._({required this.invoice, required this.profile});
+  const ReceiptDialog._({
+    required this.invoice,
+    required this.profile,
+    required this.onSharedChanged,
+    this.now,
+  });
 
   final RentInvoice invoice;
   final ResidentProfile profile;
+  final ValueChanged<bool> onSharedChanged;
+  final DateTime? now;
 
-  static Future<void> show(
+  static Future<bool> show(
     BuildContext context, {
     required RentInvoice invoice,
     required ResidentProfile profile,
-  }) {
+    DateTime? now,
+  }) async {
     final palette = PaymentsTheme.of(context);
-    return showMotionDialog<void>(
+    var shared = false;
+    final popped = await showMotionDialog<bool>(
       context: context,
       builder: (_) => PaymentsTheme(
         palette: palette,
-        child: ReceiptDialog._(invoice: invoice, profile: profile),
+        child: ReceiptDialog._(
+          invoice: invoice,
+          profile: profile,
+          now: now,
+          onSharedChanged: (value) => shared = value,
+        ),
       ),
     );
+    return popped ?? shared;
   }
 
   @override
@@ -41,24 +55,41 @@ class ReceiptDialog extends StatefulWidget {
 
 class _ReceiptDialogState extends State<ReceiptDialog> {
   bool _exporting = false;
+  bool _shared = false;
+  String? _exportError;
 
   Future<void> _download() async {
     if (_exporting) return;
     unawaited(HapticFeedback.lightImpact());
-    setState(() => _exporting = true);
+    setState(() {
+      _exporting = true;
+      _exportError = null;
+    });
     try {
       await receipt_pdf.loadLibrary();
-      await receipt_pdf.ReceiptPdfService.share(widget.invoice, widget.profile);
+      final shared = await receipt_pdf.ReceiptPdfService.share(
+        widget.invoice,
+        widget.profile,
+      );
+      if (mounted) {
+        setState(() {
+          if (shared) {
+            _shared = true;
+            widget.onSharedChanged(true);
+          }
+        });
+      }
     } catch (e) {
       if (kDebugMode) {
         debugPrint('[payments] PDF export failed (${e.runtimeType}).');
       }
       if (mounted) {
-        showAppFailure(
-          context,
-          e,
-          fallback: "Couldn't generate the PDF. Please try again.",
-        );
+        setState(() {
+          _exportError = AppFailure.from(
+            e,
+            fallback: "Couldn't generate the PDF. Please try again.",
+          ).message;
+        });
       }
     } finally {
       if (mounted) setState(() => _exporting = false);
@@ -70,8 +101,23 @@ class _ReceiptDialogState extends State<ReceiptDialog> {
     final p = PaymentsTheme.of(context);
     final inv = widget.invoice;
     final profile = widget.profile;
+    final currentNow = widget.now ?? TimeService.now();
     final paid = inv.isPaid;
     final tone = paid ? p.brand : p.danger;
+    final cacheWidth = (28 * MediaQuery.devicePixelRatioOf(context))
+        .round()
+        .clamp(1, 512);
+
+    final String statusLabel;
+    if (paid) {
+      statusLabel = 'PAID';
+    } else if (inv.isOverdueOn(currentNow)) {
+      statusLabel = 'OVERDUE';
+    } else if (inv.status == InvoiceStatus.partial || inv.settledPaise > 0) {
+      statusLabel = 'PARTIAL';
+    } else {
+      statusLabel = 'DUE';
+    }
 
     return AlertDialog(
       backgroundColor: p.surface0,
@@ -90,8 +136,7 @@ class _ReceiptDialogState extends State<ReceiptDialog> {
                   semanticLabel: HostelPaymentConfig.hostelName,
                   width: 28,
                   height: 28,
-                  cacheWidth: (28 * MediaQuery.devicePixelRatioOf(context))
-                      .round(),
+                  cacheWidth: cacheWidth,
                   errorBuilder: (_, _, _) =>
                       Icon(Icons.apartment_rounded, color: p.brand),
                 ),
@@ -106,17 +151,13 @@ class _ReceiptDialogState extends State<ReceiptDialog> {
                     ),
                   ),
                 ),
-                StatusPill(
-                  label: paid ? 'PAID' : 'DUE',
-                  color: tone,
-                  fontSize: 10,
-                ),
+                StatusPill(label: statusLabel, color: tone, fontSize: 10),
                 const SizedBox(width: 6),
                 MotionPress(
                   child: IconButton(
                     tooltip: paid ? 'Close receipt' : 'Close invoice',
                     icon: Icon(Icons.close_rounded, size: 20, color: p.ink500),
-                    onPressed: () => Navigator.of(context).pop(),
+                    onPressed: () => Navigator.of(context).pop(_shared),
                   ),
                 ),
               ],
@@ -154,8 +195,8 @@ class _ReceiptDialogState extends State<ReceiptDialog> {
                 ),
             ] else
               _DetailRow('Rent, room & mess', Money.format(inv.amountDue)),
-            if (!paid && inv.settled > 0)
-              _DetailRow('Received so far', Money.format(inv.settled)),
+            if (!paid && inv.settledPaise > 0)
+              _DetailRow('Amount received', Money.format(inv.settled)),
             const Divider(height: 20),
             Row(
               children: [
@@ -169,16 +210,56 @@ class _ReceiptDialogState extends State<ReceiptDialog> {
                     ),
                   ),
                 ),
-                Text(
-                  Money.format(inv.displayAmount),
-                  style: TextStyle(
-                    fontWeight: FontWeight.bold,
-                    fontSize: 17,
-                    color: p.brand,
+                const SizedBox(width: 12),
+                Flexible(
+                  child: Text(
+                    Money.format(inv.displayAmount),
+                    textAlign: TextAlign.end,
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 17,
+                      color: p.brand,
+                    ),
                   ),
                 ),
               ],
             ),
+            if (_exportError case final error?) ...[
+              const SizedBox(height: 14),
+              Semantics(
+                liveRegion: true,
+                child: Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: p.dangerTile(),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: p.danger.withValues(alpha: 0.35)),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(
+                        Icons.error_outline_rounded,
+                        size: 16,
+                        color: p.danger,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          error,
+                          style: TextStyle(
+                            color: p.danger,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
             const SizedBox(height: 20),
             SizedBox(
               width: double.infinity,
@@ -193,14 +274,14 @@ class _ReceiptDialogState extends State<ReceiptDialog> {
                           child: MotionProgress(
                             child: CircularProgressIndicator(
                               strokeWidth: 2,
-                              color: Theme.of(context).colorScheme.onPrimary,
+                              color: p.onBrand,
                             ),
                           ),
                         )
                       : Icon(
                           Icons.download_rounded,
                           size: 16,
-                          color: Theme.of(context).colorScheme.onPrimary,
+                          color: p.onBrand,
                         ),
                   label: Text(
                     _exporting
@@ -209,14 +290,16 @@ class _ReceiptDialogState extends State<ReceiptDialog> {
                               ? 'Download Receipt PDF'
                               : 'Download Invoice PDF'),
                     style: TextStyle(
-                      color: Theme.of(context).colorScheme.onPrimary,
+                      color: p.onBrand,
                       fontWeight: FontWeight.bold,
                     ),
                   ),
                   style: ElevatedButton.styleFrom(
+                    minimumSize: const Size(0, 48),
                     backgroundColor: p.brand,
-                    foregroundColor: Theme.of(context).colorScheme.onPrimary,
+                    foregroundColor: p.onBrand,
                     disabledBackgroundColor: p.brand.withValues(alpha: 0.6),
+                    disabledForegroundColor: p.onBrand,
                     elevation: 0,
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(10),

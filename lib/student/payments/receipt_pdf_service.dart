@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:barcode/barcode.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
@@ -11,16 +12,232 @@ import 'payment_config.dart';
 import 'payments_models.dart';
 import 'upi_launcher.dart';
 
+typedef _FontAssetBytes = ({Uint8List regular, Uint8List bold});
+
+@immutable
+class _ReceiptPdfPayload {
+  const _ReceiptPdfPayload({
+    required this.title,
+    required this.receiptNumber,
+    required this.issued,
+    required this.statusLabel,
+    required this.isPaid,
+    required this.hostelName,
+    required this.payeeName,
+    required this.upiId,
+    required this.ifsc,
+    required this.bankBranch,
+    required this.residentName,
+    required this.roomBedLabel,
+    required this.monthYear,
+    required this.dueDateText,
+    required this.hasBreakdown,
+    required this.roomRentText,
+    required this.messChargesText,
+    required this.consolidatedAmountText,
+    required this.amountReceivedText,
+    required this.totalLabel,
+    required this.totalValueText,
+    required this.qrData,
+    required this.regularFontBytes,
+    required this.boldFontBytes,
+  });
+
+  final String title;
+  final String receiptNumber;
+  final String issued;
+  final String statusLabel;
+  final bool isPaid;
+  final String hostelName;
+  final String payeeName;
+  final String upiId;
+  final String ifsc;
+  final String bankBranch;
+  final String residentName;
+  final String roomBedLabel;
+  final String monthYear;
+  final String? dueDateText;
+  final bool hasBreakdown;
+  final String? roomRentText;
+  final String? messChargesText;
+  final String consolidatedAmountText;
+  final String? amountReceivedText;
+  final String totalLabel;
+  final String totalValueText;
+  final String? qrData;
+  final Uint8List? regularFontBytes;
+  final Uint8List? boldFontBytes;
+}
+
+Future<Uint8List> _renderReceiptPdfBytes(_ReceiptPdfPayload data) {
+  final pw.ThemeData? theme =
+      (data.regularFontBytes != null && data.boldFontBytes != null)
+      ? pw.ThemeData.withFont(
+          base: pw.Font.ttf(ByteData.sublistView(data.regularFontBytes!)),
+          bold: pw.Font.ttf(ByteData.sublistView(data.boldFontBytes!)),
+        )
+      : null;
+
+  const brand = PdfColor.fromInt(0xFF3A655B);
+  const muted = PdfColor.fromInt(0xFF6E7672);
+  final statusColor = data.isPaid ? brand : const PdfColor.fromInt(0xFFC76565);
+
+  pw.Widget row(String label, String value, {bool strong = false}) =>
+      pw.Padding(
+        padding: const pw.EdgeInsets.symmetric(vertical: 4),
+        child: pw.Row(
+          mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+          children: [
+            pw.Expanded(
+              child: pw.Text(
+                label,
+                style: const pw.TextStyle(color: muted, fontSize: 10.5),
+              ),
+            ),
+            pw.SizedBox(width: 12),
+            pw.Expanded(
+              child: pw.Text(
+                value,
+                textAlign: pw.TextAlign.right,
+                style: pw.TextStyle(
+                  fontSize: strong ? 13 : 10.5,
+                  fontWeight: strong
+                      ? pw.FontWeight.bold
+                      : pw.FontWeight.normal,
+                  color: strong ? brand : PdfColors.black,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+
+  final doc = pw.Document(
+    title: '${data.title} ${data.receiptNumber}',
+    author: data.hostelName,
+  );
+
+  doc.addPage(
+    pw.MultiPage(
+      pageFormat: PdfPageFormat.a4,
+      theme: theme,
+      margin: const pw.EdgeInsets.all(40),
+      footer: (_) => pw.Padding(
+        padding: const pw.EdgeInsets.only(top: 16),
+        child: pw.Text(
+          'This is a computer-generated document and does not require a signature.',
+          style: const pw.TextStyle(color: muted, fontSize: 8.5),
+        ),
+      ),
+      build: (_) => [
+        pw.Row(
+          mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+          children: [
+            pw.Expanded(
+              child: pw.Text(
+                data.hostelName,
+                style: const pw.TextStyle(
+                  fontSize: 22,
+                  fontWeight: pw.FontWeight.bold,
+                  color: brand,
+                ),
+              ),
+            ),
+            pw.SizedBox(width: 12),
+            pw.Container(
+              padding: const pw.EdgeInsets.symmetric(
+                horizontal: 10,
+                vertical: 4,
+              ),
+              decoration: pw.BoxDecoration(
+                border: pw.Border.all(color: statusColor),
+                borderRadius: pw.BorderRadius.circular(4),
+              ),
+              child: pw.Text(
+                data.statusLabel,
+                style: pw.TextStyle(
+                  color: statusColor,
+                  fontWeight: pw.FontWeight.bold,
+                ),
+              ),
+            ),
+          ],
+        ),
+        pw.SizedBox(height: 4),
+        pw.Text(
+          data.payeeName,
+          style: const pw.TextStyle(color: muted, fontSize: 10),
+        ),
+        pw.SizedBox(height: 24),
+        pw.Text(
+          data.title,
+          style: const pw.TextStyle(
+            fontSize: 15,
+            fontWeight: pw.FontWeight.bold,
+          ),
+        ),
+        pw.SizedBox(height: 4),
+        pw.Text(
+          'No. ${data.receiptNumber}   •   Issued ${data.issued}',
+          style: const pw.TextStyle(color: muted, fontSize: 10),
+        ),
+        pw.Divider(height: 28, color: PdfColors.grey300),
+        row('Resident', data.residentName),
+        row('Room / Bed', data.roomBedLabel),
+        row('Billing cycle', data.monthYear),
+        if (data.dueDateText != null) row('Due date', data.dueDateText!),
+        pw.Divider(height: 24, color: PdfColors.grey300),
+        if (data.hasBreakdown) ...[
+          if (data.roomRentText != null)
+            row('Room rent & maintenance', data.roomRentText!),
+          if (data.messChargesText != null)
+            row('Mess & dining', data.messChargesText!),
+        ] else
+          row('Rent, room & mess (consolidated)', data.consolidatedAmountText),
+        if (data.amountReceivedText != null)
+          row('Amount received', data.amountReceivedText!),
+        pw.Divider(height: 24, color: PdfColors.grey300),
+        row(data.totalLabel, data.totalValueText, strong: true),
+        if (data.qrData != null) ...[
+          pw.SizedBox(height: 28),
+          pw.Row(
+            crossAxisAlignment: pw.CrossAxisAlignment.center,
+            children: [
+              pw.BarcodeWidget(
+                barcode: Barcode.qrCode(),
+                data: data.qrData!,
+                width: 96,
+                height: 96,
+              ),
+              pw.SizedBox(width: 16),
+              pw.Expanded(
+                child: pw.Text(
+                  'Scan with any UPI app to pay.\n'
+                  'UPI ID: ${data.upiId}\n'
+                  'IFSC: ${data.ifsc}  •  ${data.bankBranch}',
+                  style: const pw.TextStyle(color: muted, fontSize: 10),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ],
+    ),
+  );
+
+  return doc.save(enableEventLoopBalancing: kIsWeb);
+}
+
 /// Generates a real receipt / invoice PDF and hands it to the platform:
 /// share sheet on Android/iOS (save to Files, Drive, WhatsApp…), browser
 /// download on web, save dialog on desktop.
 abstract final class ReceiptPdfService {
-  static Future<void> share(
+  static Future<bool> share(
     RentInvoice invoice,
     ResidentProfile profile,
   ) async {
     final bytes = await build(invoice, profile);
-    await Printing.sharePdf(
+    return Printing.sharePdf(
       bytes: bytes,
       filename: '${invoice.receiptNumber}.pdf',
     );
@@ -30,191 +247,112 @@ abstract final class ReceiptPdfService {
     RentInvoice invoice,
     ResidentProfile profile,
   ) async {
-    final theme = await _loadTheme();
+    final fontBytes = await _loadFontBytes();
     // Built-in Helvetica has no ₹ glyph; fall back to "Rs." when offline.
-    String money(num v) => theme != null
+    String money(num v) => fontBytes != null
         ? Money.format(v)
         : Money.format(v).replaceAll('₹', 'Rs. ');
 
-    final brand = const PdfColor.fromInt(0xFF3A655B);
-    final muted = const PdfColor.fromInt(0xFF6E7672);
-    final statusColor = invoice.isPaid
-        ? brand
-        : const PdfColor.fromInt(0xFFC76565);
-    final title = invoice.isPaid ? 'Official Rent Receipt' : 'Rent Invoice';
-    final issued = PaymentDates.full.format(TimeService.now());
+    final now = TimeService.now();
+    final paid = invoice.isPaid;
+    final String statusLabel;
+    if (paid) {
+      statusLabel = 'PAID';
+    } else if (invoice.isOverdueOn(now)) {
+      statusLabel = 'OVERDUE';
+    } else if (invoice.status == InvoiceStatus.partial ||
+        invoice.settledPaise > 0) {
+      statusLabel = 'PARTIAL';
+    } else {
+      statusLabel = 'DUE';
+    }
 
-    pw.Widget row(String label, String value, {bool strong = false}) =>
-        pw.Padding(
-          padding: const pw.EdgeInsets.symmetric(vertical: 4),
-          child: pw.Row(
-            mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-            children: [
-              pw.Expanded(
-                child: pw.Text(
-                  label,
-                  style: pw.TextStyle(color: muted, fontSize: 10.5),
-                ),
-              ),
-              pw.SizedBox(width: 12),
-              pw.Expanded(
-                child: pw.Text(
-                  value,
-                  textAlign: pw.TextAlign.right,
-                  style: pw.TextStyle(
-                    fontSize: strong ? 13 : 10.5,
-                    fontWeight: strong
-                        ? pw.FontWeight.bold
-                        : pw.FontWeight.normal,
-                    color: strong ? brand : PdfColors.black,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        );
+    final title = paid ? 'Official Rent Receipt' : 'Rent Invoice';
+    final qrData = (!paid && invoice.outstandingPaise >= 1)
+        ? UpiPaymentRequest(
+            amount: invoice.outstanding,
+            note: 'Rent ${invoice.monthYear}',
+            reference: invoice.receiptNumber,
+          ).upiLink
+        : null;
 
-    final doc = pw.Document(
-      title: '$title ${invoice.receiptNumber}',
-      author: HostelPaymentConfig.hostelName,
+    final payload = _ReceiptPdfPayload(
+      title: title,
+      receiptNumber: invoice.receiptNumber,
+      issued: PaymentDates.full.format(now),
+      statusLabel: statusLabel,
+      isPaid: paid,
+      hostelName: HostelPaymentConfig.hostelName,
+      payeeName: HostelPaymentConfig.payeeName,
+      upiId: HostelPaymentConfig.upiId,
+      ifsc: HostelPaymentConfig.ifsc,
+      bankBranch: HostelPaymentConfig.bankBranch,
+      residentName: profile.name,
+      roomBedLabel: profile.roomBedLabel,
+      monthYear: invoice.monthYear,
+      dueDateText: invoice.dueDate == null
+          ? null
+          : PaymentDates.full.format(invoice.dueDate!),
+      hasBreakdown: invoice.hasBreakdown,
+      roomRentText: invoice.roomRent == null ? null : money(invoice.roomRent!),
+      messChargesText: invoice.messCharges == null
+          ? null
+          : money(invoice.messCharges!),
+      consolidatedAmountText: money(invoice.amountDue),
+      amountReceivedText: invoice.settledPaise > 0
+          ? money(invoice.settled)
+          : null,
+      totalLabel: paid ? 'Total paid' : 'Balance due',
+      totalValueText: money(invoice.displayAmount),
+      qrData: qrData,
+      regularFontBytes: fontBytes?.regular,
+      boldFontBytes: fontBytes?.bold,
     );
 
-    doc.addPage(
-      pw.Page(
-        pageFormat: PdfPageFormat.a4,
-        theme: theme,
-        margin: const pw.EdgeInsets.all(40),
-        build: (context) => pw.Column(
-          crossAxisAlignment: pw.CrossAxisAlignment.start,
-          children: [
-            pw.Row(
-              mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-              children: [
-                pw.Text(
-                  HostelPaymentConfig.hostelName,
-                  style: pw.TextStyle(
-                    fontSize: 22,
-                    fontWeight: pw.FontWeight.bold,
-                    color: brand,
-                  ),
-                ),
-                pw.Container(
-                  padding: const pw.EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 4,
-                  ),
-                  decoration: pw.BoxDecoration(
-                    border: pw.Border.all(color: statusColor),
-                    borderRadius: pw.BorderRadius.circular(4),
-                  ),
-                  child: pw.Text(
-                    invoice.isPaid ? 'PAID' : 'DUE',
-                    style: pw.TextStyle(
-                      color: statusColor,
-                      fontWeight: pw.FontWeight.bold,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            pw.SizedBox(height: 4),
-            pw.Text(
-              HostelPaymentConfig.payeeName,
-              style: pw.TextStyle(color: muted, fontSize: 10),
-            ),
-            pw.SizedBox(height: 24),
-            pw.Text(
-              title,
-              style: const pw.TextStyle(
-                fontSize: 15,
-                fontWeight: pw.FontWeight.bold,
-              ),
-            ),
-            pw.SizedBox(height: 4),
-            pw.Text(
-              'No. ${invoice.receiptNumber}   •   Issued $issued',
-              style: pw.TextStyle(color: muted, fontSize: 10),
-            ),
-            pw.Divider(height: 28, color: PdfColors.grey300),
-            row('Resident', profile.name),
-            row('Room / Bed', profile.roomBedLabel),
-            row('Billing cycle', invoice.monthYear),
-            if (invoice.dueDate != null)
-              row('Due date', PaymentDates.full.format(invoice.dueDate!)),
-            pw.Divider(height: 24, color: PdfColors.grey300),
-            if (invoice.hasBreakdown) ...[
-              if (invoice.roomRent != null)
-                row('Room rent & maintenance', money(invoice.roomRent!)),
-              if (invoice.messCharges != null)
-                row('Mess & dining', money(invoice.messCharges!)),
-            ] else
-              row('Rent, room & mess (consolidated)', money(invoice.amountDue)),
-            if (invoice.settled > 0)
-              row('Amount received', money(invoice.settled)),
-            pw.Divider(height: 24, color: PdfColors.grey300),
-            row(
-              invoice.isPaid ? 'Total paid' : 'Balance due',
-              money(invoice.displayAmount),
-              strong: true,
-            ),
-            if (!invoice.isPaid && invoice.outstanding > 0) ...[
-              pw.SizedBox(height: 28),
-              pw.Row(
-                crossAxisAlignment: pw.CrossAxisAlignment.center,
-                children: [
-                  pw.BarcodeWidget(
-                    barcode: Barcode.qrCode(),
-                    data: UpiPaymentRequest(
-                      amount: invoice.outstanding,
-                      note: 'Rent ${invoice.monthYear}',
-                    ).upiLink,
-                    width: 96,
-                    height: 96,
-                  ),
-                  pw.SizedBox(width: 16),
-                  pw.Expanded(
-                    child: pw.Text(
-                      'Scan with any UPI app to pay.\n'
-                      'UPI ID: ${HostelPaymentConfig.upiId}\n'
-                      'IFSC: ${HostelPaymentConfig.ifsc}  •  ${HostelPaymentConfig.bankBranch}',
-                      style: pw.TextStyle(color: muted, fontSize: 10),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-            pw.Spacer(),
-            pw.Text(
-              'This is a computer-generated document and does not require a signature.',
-              style: pw.TextStyle(color: muted, fontSize: 8.5),
-            ),
-          ],
-        ),
-      ),
-    );
-
-    return doc.save();
+    return compute(_renderReceiptPdfBytes, payload);
   }
 
-  static Future<pw.ThemeData?>? _themeFuture;
+  @visibleForTesting
+  static Future<ByteData> Function(String path) fontLoader = rootBundle.load;
 
-  static Future<pw.ThemeData?> _loadTheme() => _themeFuture ??= _fetchTheme();
+  static Future<_FontAssetBytes?>? _fontBytesFuture;
 
-  static Future<pw.ThemeData?> _fetchTheme() async {
+  @visibleForTesting
+  static void resetForTesting() {
+    fontLoader = rootBundle.load;
+    _fontBytesFuture = null;
+  }
+
+  static Future<_FontAssetBytes?> _loadFontBytes() =>
+      _fontBytesFuture ??= _fetchFontBytes();
+
+  static Future<_FontAssetBytes?> _fetchFontBytes() async {
     // Asset bundles may return SynchronousFuture (including Flutter's test
     // bundle). Normalize callbacks before joining both independent reads.
-    Future<ByteData> loadFont(String path) async => await rootBundle.load(path);
+    Future<ByteData> loadFont(String path) async => await fontLoader(path);
 
     try {
       final fonts = await Future.wait([
         loadFont('assets/fonts/NotoSans-Regular.ttf'),
         loadFont('assets/fonts/NotoSans-Bold.ttf'),
       ]).timeout(const Duration(seconds: 6));
-      return pw.ThemeData.withFont(
-        base: pw.Font.ttf(fonts[0]),
-        bold: pw.Font.ttf(fonts[1]),
+      return (
+        regular: Uint8List.fromList(
+          fonts[0].buffer.asUint8List(
+            fonts[0].offsetInBytes,
+            fonts[0].lengthInBytes,
+          ),
+        ),
+        bold: Uint8List.fromList(
+          fonts[1].buffer.asUint8List(
+            fonts[1].offsetInBytes,
+            fonts[1].lengthInBytes,
+          ),
+        ),
       );
     } catch (_) {
+      // Allow subsequent builds to retry font asset loading if this attempt failed.
+      _fontBytesFuture = null;
       return null; // Offline: render with built-in fonts.
     }
   }

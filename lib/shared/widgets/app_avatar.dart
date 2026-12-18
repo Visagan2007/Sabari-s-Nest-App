@@ -18,6 +18,7 @@ class AppAvatar extends StatelessWidget {
     this.fontSize,
     this.fallback = '?',
     this.fallbackIcon,
+    this.semanticLabel,
   }) : assert(radius > 0);
 
   final String? imageUrl;
@@ -28,6 +29,7 @@ class AppAvatar extends StatelessWidget {
   final double? fontSize;
   final String fallback;
   final IconData? fallbackIcon;
+  final String? semanticLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -39,7 +41,7 @@ class AppAvatar extends StatelessWidget {
     final initial = trimmed.isEmpty
         ? fallback
         : trimmed.characters.first.toUpperCase();
-    return CircleAvatar(
+    final avatar = CircleAvatar(
       radius: radius,
       backgroundColor: backgroundColor,
       foregroundColor: foregroundColor,
@@ -54,10 +56,25 @@ class AppAvatar extends StatelessWidget {
       onForegroundImageError: uri == null ? null : (error, stack) {},
       child: trimmed.isEmpty && fallbackIcon != null
           ? Icon(fallbackIcon, size: radius * 1.25)
-          : Text(
-              initial,
-              style: TextStyle(fontWeight: FontWeight.bold, fontSize: fontSize),
+          : FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                initial,
+                style: TextStyle(
+                  fontWeight: FontWeight.bold,
+                  fontSize: fontSize,
+                ),
+              ),
             ),
     );
+    final label = semanticLabel?.trim();
+    if (label != null && label.isNotEmpty) {
+      return Semantics(
+        label: label,
+        image: true,
+        child: ExcludeSemantics(child: avatar),
+      );
+    }
+    return ExcludeSemantics(child: avatar);
   }
 }

@@ -52,6 +52,7 @@ void main() {
     await tester.pump();
     expect(backgroundStarts, 1);
     notifications.complete();
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('slow startup keeps its status visible and finishes when ready', (
@@ -207,6 +208,7 @@ void main() {
       await tester.pump();
       await tester.pump();
       expect(find.text('Account ready'), findsOneWidget);
+      expect(tester.takeException(), isNull);
     },
   );
 
@@ -232,5 +234,130 @@ void main() {
     await tester.pump();
     expect(starts, 2);
     expect(find.text('Account ready'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'AnimatedStartupSplash skips _StartupLogo when width leaves no room',
+    (tester) async {
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Center(
+            child: SizedBox(
+              width: 40,
+              height: 600,
+              child: AnimatedStartupSplash(),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(startupLogo, findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'AnimatedStartupSplash completes entrance when only artwork asset fails to decode',
+    (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: DefaultAssetBundle(
+            bundle: _FailingAssetBundle(
+              failKeys: {'assets/images/startup_logo_artwork.png'},
+            ),
+            child: const AnimatedStartupSplash(),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(startupLogo, findsOneWidget);
+      // When _entrance reaches 1, ShaderMask & Opacity wrapper are bypassed.
+      expect(find.byType(Opacity), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'AnimatedStartupSplash falls back cleanly when assets fail to decode',
+    (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: DefaultAssetBundle(
+            bundle: _FailingAssetBundle(
+              failKeys: {
+                'assets/images/startup_logo_artwork.png',
+                'assets/images/startup_logo.png',
+              },
+            ),
+            child: const AnimatedStartupSplash(),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.pump();
+
+      expect(find.byIcon(Icons.home_work_rounded), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'StartupGate error view uses SafeArea, liveRegion semantics, and image errorBuilder',
+    (tester) async {
+      final handle = tester.ensureSemantics();
+      try {
+        await tester.pumpWidget(
+          MaterialApp(
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(
+                context,
+              ).copyWith(padding: const EdgeInsets.only(top: 24, bottom: 34)),
+              child: child!,
+            ),
+            home: DefaultAssetBundle(
+              bundle: _FailingAssetBundle(failKeys: {'assets/images/logo.png'}),
+              child: StartupGate(
+                initialize: () async {
+                  throw StateError('Local session unavailable');
+                },
+                builder: (_) => const Scaffold(body: Text('Account ready')),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump();
+
+        expect(find.byType(SafeArea), findsOneWidget);
+        expect(find.byIcon(Icons.home_work_rounded), findsOneWidget);
+
+        final titleNode = tester
+            .getSemantics(find.text('Something went wrong'))
+            .getSemanticsData();
+        expect(titleNode.flagsCollection.isLiveRegion, isTrue);
+        expect(tester.takeException(), isNull);
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
+}
+
+class _FailingAssetBundle extends CachingAssetBundle {
+  _FailingAssetBundle({required this.failKeys});
+
+  final Set<String> failKeys;
+
+  @override
+  Future<ByteData> load(String key) async {
+    if (failKeys.contains(key)) {
+      throw FlutterError('Simulated missing asset: $key');
+    }
+    return rootBundle.load(key);
+  }
 }

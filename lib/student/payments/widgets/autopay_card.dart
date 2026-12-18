@@ -1,18 +1,14 @@
 import 'dart:async';
 
-import 'package:material_ui/material_ui.dart';
-
-import '../../../core/theme/motion.dart';
-
-import '../../../core/network/app_error_handler.dart';
-import '../../../core/network/app_failure.dart';
-import '../../../shared/widgets/app_state_widgets.dart';
-import '../../../core/state/load_state.dart';
-
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../core/network/app_error_handler.dart';
+import '../../../core/network/app_failure.dart';
+import '../../../core/theme/motion.dart';
+import '../../../shared/widgets/app_state_widgets.dart';
 import 'payments_theme.dart';
 
 /// UPI Autopay opt-in.
@@ -28,39 +24,91 @@ class AutopayCard extends StatefulWidget {
 }
 
 class _AutopayCardState extends State<AutopayCard> {
-  late final String _prefKey;
+  static const Duration _slowAfter = Duration(seconds: 4);
+
+  StreamSubscription<AuthState>? _authSub;
+  Timer? _slowTimer;
+  String _userId = 'anonymous';
   bool _enabled = false;
   bool _saving = false;
-  final _state = LoadStateController();
-  bool _reading = false;
+  bool _loading = true;
+  bool _loaded = false;
+  bool _slow = false;
+  Object? _error;
+
+  String get _prefKey => 'payments.autopay_interest:$_userId';
+
+  GoTrueClient? _tryAuth() {
+    try {
+      return Supabase.instance.client.auth;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  String _currentUserId() => _tryAuth()?.currentUser?.id ?? 'anonymous';
 
   @override
   void initState() {
     super.initState();
-    final userId = Supabase.instance.client.auth.currentUser?.id ?? 'anonymous';
-    _prefKey = 'payments.autopay_interest:$userId';
-    _load();
+    _userId = _currentUserId();
+    _authSub = _tryAuth()?.onAuthStateChange.listen((_) => _syncAuthUser());
+    unawaited(_load());
+  }
+
+  void _syncAuthUser() {
+    if (!mounted) return;
+    final nextUser = _currentUserId();
+    if (nextUser == _userId) return;
+    setState(() {
+      _userId = nextUser;
+      _enabled = false;
+      _loaded = false;
+      _error = null;
+    });
+    unawaited(_load());
   }
 
   Future<void> _load() async {
-    if (_reading) return;
-    _reading = true;
-    _state.begin();
+    final activeKey = _prefKey;
+    _slowTimer?.cancel();
+    _slowTimer = Timer(_slowAfter, () {
+      if (!mounted || !_loading) return;
+      setState(() => _slow = true);
+    });
+    setState(() {
+      _loading = true;
+      _slow = false;
+      _error = null;
+    });
     try {
       final prefs = await SharedPreferences.getInstance();
-      final value = prefs.getBool(_prefKey) ?? false;
-      if (mounted && value != _enabled) setState(() => _enabled = value);
-      if (mounted) _state.succeed();
+      final value = prefs.getBool(activeKey) ?? false;
+      if (!mounted || activeKey != _prefKey) return;
+      setState(() {
+        _enabled = value;
+        _loading = false;
+        _loaded = true;
+        _slow = false;
+        _error = null;
+      });
     } catch (error) {
       reportAppError(error, source: 'payments.autopay_preference_load');
-      if (mounted) _state.fail(error);
+      if (!mounted || activeKey != _prefKey) return;
+      setState(() {
+        _loading = false;
+        _slow = false;
+        _error = error;
+      });
     } finally {
-      _reading = false;
+      _slowTimer?.cancel();
+      _slowTimer = null;
     }
   }
 
   Future<void> _toggle(bool value) async {
-    if (_saving || _state.isLoading || !_state.hasLoaded) return;
+    if (_saving || _loading || !_loaded) return;
+    final activeKey = _prefKey;
     unawaited(HapticFeedback.selectionClick());
     setState(() {
       _enabled = value;
@@ -68,19 +116,18 @@ class _AutopayCardState extends State<AutopayCard> {
     });
     try {
       final prefs = await SharedPreferences.getInstance();
-      final saved = await prefs.setBool(_prefKey, value);
+      final saved = await prefs.setBool(activeKey, value);
       if (!saved) throw StateError('Preference could not be saved.');
-      if (mounted) {
-        showPaymentSnack(
-          context,
-          value
-              ? "UPI Autopay isn't live yet — this preference is saved on this device."
-              : 'Autopay interest removed from this device.',
-        );
-      }
+      if (!mounted || activeKey != _prefKey) return;
+      showPaymentSnack(
+        context,
+        value
+            ? "UPI Autopay isn't live yet — this preference is saved on this device."
+            : 'Autopay interest removed from this device.',
+      );
     } catch (error) {
       reportAppError(error, source: 'payments.autopay_preference_save');
-      if (mounted) {
+      if (mounted && activeKey == _prefKey) {
         setState(() => _enabled = !value);
         showAppFailure(
           context,
@@ -95,19 +142,26 @@ class _AutopayCardState extends State<AutopayCard> {
 
   @override
   void dispose() {
-    _state.dispose();
+    _slowTimer?.cancel();
+    _slowTimer = null;
+    final cancelSub = _authSub?.cancel();
+    _authSub = null;
+    if (cancelSub != null) {
+      unawaited(
+        cancelSub.catchError((Object error, StackTrace stack) {
+          reportAppError(
+            error,
+            source: 'payments.autopay_auth_cancel',
+            stackTrace: stack,
+          );
+        }),
+      );
+    }
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: _state,
-      builder: (context, _) => _buildCard(context),
-    );
-  }
-
-  Widget _buildCard(BuildContext context) {
     final p = PaymentsTheme.of(context);
 
     return PaymentCard(
@@ -119,6 +173,7 @@ class _AutopayCardState extends State<AutopayCard> {
         alignment: Alignment.topCenter,
         child: Column(
           mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
               children: [
@@ -158,36 +213,54 @@ class _AutopayCardState extends State<AutopayCard> {
                     ],
                   ),
                 ),
-                MotionSwitcher(
-                  retainOutgoing: false,
-                  child: _saving
-                      ? const SizedBox(
-                          width: 24,
-                          height: 24,
-                          child: MotionProgress(
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          ),
-                        )
-                      : Switch(
-                          value: _enabled,
-                          onChanged: (_state.isLoading || !_state.hasLoaded)
-                              ? null
-                              : _toggle,
-                          activeThumbColor: p.brand,
-                        ),
+                const SizedBox(width: 8),
+                SizedBox(
+                  width: 52,
+                  height: 48,
+                  child: Center(
+                    child: MotionSwitcher(
+                      retainOutgoing: false,
+                      child: _saving
+                          ? const SizedBox(
+                              key: ValueKey('autopay-saving'),
+                              width: 24,
+                              height: 24,
+                              child: MotionProgress(
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              ),
+                            )
+                          : MergeSemantics(
+                              key: const ValueKey('autopay-switch'),
+                              child: Semantics(
+                                label: 'UPI Autopay preference',
+                                child: Switch(
+                                  value: _enabled,
+                                  onChanged: (_loading || !_loaded)
+                                      ? null
+                                      : _toggle,
+                                ),
+                              ),
+                            ),
+                    ),
+                  ),
                 ),
               ],
             ),
-            if (_state.isLoading) ...[
+            if (_loading) ...[
               const SizedBox(height: 8),
               const MotionProgress(child: LinearProgressIndicator()),
+              const SizedBox(height: 6),
               Text(
-                _state.isSlow
+                _slow
                     ? 'Still loading your saved preference…'
                     : 'Loading your saved preference…',
+                style: TextStyle(fontSize: 12, color: p.ink500),
               ),
             ],
-            if (_state.error case final error?)
+            if (_error case final error?) ...[
+              const SizedBox(height: 8),
               Row(
                 children: [
                   Expanded(
@@ -196,6 +269,7 @@ class _AutopayCardState extends State<AutopayCard> {
                         error,
                         fallback: 'Could not read your saved preference.',
                       ).message,
+                      style: TextStyle(fontSize: 12, color: p.danger),
                     ),
                   ),
                   MotionPress(
@@ -206,6 +280,7 @@ class _AutopayCardState extends State<AutopayCard> {
                   ),
                 ],
               ),
+            ],
           ],
         ),
       ),

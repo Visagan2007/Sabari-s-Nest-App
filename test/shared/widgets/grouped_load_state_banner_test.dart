@@ -18,6 +18,11 @@ void main() {
       clock: () => now.add(const Duration(microseconds: 1)),
     )..succeed();
     final states = [aged, newerFailure, olderFailure];
+    addTearDown(() {
+      for (final state in states) {
+        state.dispose();
+      }
+    });
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -45,16 +50,19 @@ void main() {
       tester.widget<LoadStateBanner>(find.byType(LoadStateBanner)).state,
       same(aged),
     );
+    expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
-    for (final state in states) {
-      state.dispose();
-    }
   });
 
   testWidgets(
     'several aged reads share one compact notice and one guarded refresh',
     (tester) async {
       final states = List.generate(5, (_) => LoadStateController()..succeed());
+      addTearDown(() {
+        for (final state in states) {
+          state.dispose();
+        }
+      });
       final refresh = Completer<void>();
       var attempts = 0;
       await tester.pumpWidget(
@@ -97,9 +105,6 @@ void main() {
       expect(find.text('Dashboard content'), findsOneWidget);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
-      for (final state in states) {
-        state.dispose();
-      }
     },
   );
 
@@ -109,6 +114,11 @@ void main() {
       final aged = LoadStateController()..succeed();
       final failed = LoadStateController()..succeed();
       final initialFailure = LoadStateController()..fail(StateError('private'));
+      addTearDown(() {
+        aged.dispose();
+        failed.dispose();
+        initialFailure.dispose();
+      });
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
@@ -134,10 +144,8 @@ void main() {
       aged.succeed();
       await tester.pump();
       expect(find.text('Refresh'), findsNothing);
+      expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
-      aged.dispose();
-      failed.dispose();
-      initialFailure.dispose();
     },
   );
 }

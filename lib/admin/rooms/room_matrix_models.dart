@@ -1,0 +1,407 @@
+import 'dart:collection';
+
+import '../../shared/utils/bed_number.dart';
+
+class BedDefinition {
+  const BedDefinition({
+    required this.rawIdentifier,
+    required this.bedNumber,
+    this.id,
+    this.roomId,
+  });
+
+  final String? id;
+  final String? roomId;
+  final String rawIdentifier;
+  final String bedNumber;
+}
+
+class RoomDefinition {
+  const RoomDefinition({
+    required this.floorNumber,
+    required this.roomNumber,
+    required this.roomType,
+    required this.beds,
+    this.id,
+  });
+
+  final String? id;
+  final int floorNumber;
+  final String roomNumber;
+  final String roomType;
+  final List<BedDefinition> beds;
+
+  int get capacity => beds.length;
+}
+
+class FloorDefinition {
+  const FloorDefinition({
+    required this.floorNumber,
+    required this.floorName,
+    required this.rooms,
+  });
+
+  final int floorNumber;
+  final String floorName;
+  final List<RoomDefinition> rooms;
+}
+
+class VacantBedSlot {
+  const VacantBedSlot({
+    required this.roomNumber,
+    required this.bedIdentifier,
+    required this.bedNumber,
+    required this.floorName,
+    required this.roomType,
+  });
+
+  final String roomNumber;
+  final String bedIdentifier;
+  final String bedNumber;
+  final String floorName;
+  final String roomType;
+}
+
+class RoomMatrixSnapshot {
+  const RoomMatrixSnapshot({
+    required this.floors,
+    required this.residents,
+    required this.occupantsByBed,
+    required this.unassignedResidents,
+  });
+
+  factory RoomMatrixSnapshot.empty() => const RoomMatrixSnapshot(
+    floors: [],
+    residents: [],
+    occupantsByBed: {},
+    unassignedResidents: [],
+  );
+
+  final List<FloorDefinition> floors;
+  final List<Map<String, dynamic>> residents;
+  final Map<String, Map<String, dynamic>> occupantsByBed;
+  final List<Map<String, dynamic>> unassignedResidents;
+
+  Map<String, dynamic>? occupantFor(String roomNo, String bedNo) {
+    final rKey = roomNo.trim().toUpperCase();
+    final trimmedBed = bedNo.trim();
+    if (rKey.isEmpty || trimmedBed.isEmpty) return null;
+    final canonical = normalizedBedNumber(trimmedBed);
+    if (occupantsByBed.containsKey('${rKey}_$canonical')) {
+      return occupantsByBed['${rKey}_$canonical'];
+    }
+    if (occupantsByBed.containsKey('${rKey}_$trimmedBed')) {
+      return occupantsByBed['${rKey}_$trimmedBed'];
+    }
+    final numVal = int.tryParse(canonical);
+    if (numVal != null && numVal >= 1 && numVal <= 26) {
+      final letter = String.fromCharCode(64 + numVal);
+      if (occupantsByBed.containsKey('${rKey}_$letter')) {
+        return occupantsByBed['${rKey}_$letter'];
+      }
+    }
+    return null;
+  }
+
+  List<VacantBedSlot> allVacantBeds() {
+    final vacant = <VacantBedSlot>[];
+    for (final floor in floors) {
+      for (final room in floor.rooms) {
+        for (final bed in room.beds) {
+          if (occupantFor(room.roomNumber, bed.bedNumber) == null) {
+            vacant.add(
+              VacantBedSlot(
+                roomNumber: room.roomNumber,
+                bedIdentifier: bed.rawIdentifier,
+                bedNumber: bed.bedNumber,
+                floorName: floor.floorName,
+                roomType: room.roomType,
+              ),
+            );
+          }
+        }
+      }
+    }
+    return vacant;
+  }
+
+  int get totalRooms =>
+      floors.fold<int>(0, (sum, floor) => sum + floor.rooms.length);
+
+  int get totalCapacity {
+    var total = 0;
+    for (final floor in floors) {
+      for (final room in floor.rooms) {
+        total += room.capacity;
+      }
+    }
+    return total;
+  }
+
+  int get occupiedBeds {
+    var occupied = 0;
+    for (final floor in floors) {
+      for (final room in floor.rooms) {
+        for (final bed in room.beds) {
+          if (occupantFor(room.roomNumber, bed.bedNumber) != null) {
+            occupied++;
+          }
+        }
+      }
+    }
+    return occupied;
+  }
+
+  int get vacantBeds => (totalCapacity - occupiedBeds).clamp(0, totalCapacity);
+
+  FloorDefinition? floorForRoom(String roomNumber) {
+    final target = roomNumber.trim().toUpperCase();
+    for (final floor in floors) {
+      for (final room in floor.rooms) {
+        if (room.roomNumber.trim().toUpperCase() == target) return floor;
+      }
+    }
+    return null;
+  }
+
+  RoomDefinition? roomByNumber(String roomNumber) {
+    final target = roomNumber.trim().toUpperCase();
+    for (final floor in floors) {
+      for (final room in floor.rooms) {
+        if (room.roomNumber.trim().toUpperCase() == target) return room;
+      }
+    }
+    return null;
+  }
+}
+
+String? nonEmptyTrimmed(Object? value) {
+  final text = value?.toString().trim() ?? '';
+  return text.isEmpty ? null : text;
+}
+
+String extractPhoneDigits(String phone) =>
+    phone.replaceAll(RegExp(r'[^0-9]'), '');
+
+String formatDialPhone(String phone) {
+  final trimmed = phone.trim();
+  final digits = extractPhoneDigits(trimmed);
+  if (digits.isEmpty) return '';
+  return trimmed.startsWith('+') ? '+$digits' : digits;
+}
+
+String floorLabelForNumber(int floorNumber) {
+  switch (floorNumber) {
+    case 0:
+      return 'Ground Floor';
+    case 1:
+      return '1st Floor';
+    case 2:
+      return '2nd Floor';
+    case 3:
+      return '3rd Floor';
+    default:
+      return '${floorNumber}th Floor';
+  }
+}
+
+int compareNaturalBed(String a, String b) {
+  final normA = normalizedBedNumber(a);
+  final normB = normalizedBedNumber(b);
+  final intA = int.tryParse(normA);
+  final intB = int.tryParse(normB);
+  if (intA != null && intB != null) {
+    final cmp = intA.compareTo(intB);
+    return cmp != 0 ? cmp : normA.compareTo(normB);
+  }
+  if (intA != null) return -1;
+  if (intB != null) return 1;
+  return normA.compareTo(normB);
+}
+
+int _compareNaturalRoom(String a, String b) {
+  final matchA = RegExp(r'^([A-Za-z]*)(\d+)(.*)$').firstMatch(a.trim());
+  final matchB = RegExp(r'^([A-Za-z]*)(\d+)(.*)$').firstMatch(b.trim());
+  if (matchA != null && matchB != null) {
+    final prefixCmp = matchA
+        .group(1)!
+        .toUpperCase()
+        .compareTo(matchB.group(1)!.toUpperCase());
+    if (prefixCmp != 0) return prefixCmp;
+    final numCmp = int.parse(matchA.group(2)!)
+        .compareTo(int.parse(matchB.group(2)!));
+    if (numCmp != 0) return numCmp;
+    return matchA.group(3)!.compareTo(matchB.group(3)!);
+  }
+  return a.toUpperCase().compareTo(b.toUpperCase());
+}
+
+const Map<String, int> _defaultRoomCapacities = {
+  'F1': 4,
+  'F2': 4,
+  'F3': 6,
+  'F4': 5,
+  'F5': 8,
+  'S1': 5,
+  'S2': 6,
+  'S3': 6,
+};
+
+List<FloorDefinition> defaultHostelFloors() {
+  RoomDefinition makeRoom(int floor, String roomNumber, int capacity) =>
+      RoomDefinition(
+        floorNumber: floor,
+        roomNumber: roomNumber,
+        roomType: '$capacity-Share',
+        beds: List.generate(
+          capacity,
+          (i) =>
+              BedDefinition(rawIdentifier: '${i + 1}', bedNumber: '${i + 1}'),
+          growable: false,
+        ),
+      );
+
+  return [
+    FloorDefinition(
+      floorNumber: 1,
+      floorName: '1st Floor',
+      rooms: [
+        makeRoom(1, 'F1', 4),
+        makeRoom(1, 'F2', 4),
+        makeRoom(1, 'F3', 6),
+        makeRoom(1, 'F4', 5),
+        makeRoom(1, 'F5', 8),
+      ],
+    ),
+    FloorDefinition(
+      floorNumber: 2,
+      floorName: '2nd Floor',
+      rooms: [makeRoom(2, 'S1', 5), makeRoom(2, 'S2', 6), makeRoom(2, 'S3', 6)],
+    ),
+  ];
+}
+
+RoomMatrixSnapshot buildRoomMatrixSnapshot({
+  required List<Map<String, dynamic>> residents,
+  required List<Map<String, dynamic>> dbRooms,
+  required List<Map<String, dynamic>> dbBeds,
+}) {
+  final normalizedResidents = residents
+      .map((r) => Map<String, dynamic>.from(r))
+      .toList(growable: false);
+  final occupants = <String, Map<String, dynamic>>{};
+  final unassigned = <Map<String, dynamic>>[];
+  final extraRoomBeds = <String, Set<String>>{};
+
+  for (final resident in normalizedResidents) {
+    final room = nonEmptyTrimmed(resident['room_no']);
+    final bed = nonEmptyTrimmed(resident['bed_no']);
+    if (room == null || bed == null) {
+      unassigned.add(resident);
+      continue;
+    }
+    final roomKey = room.toUpperCase();
+    final canonicalBed = normalizedBedNumber(bed);
+    occupants.putIfAbsent('${roomKey}_$canonicalBed', () => resident);
+    if (bed != canonicalBed) {
+      occupants.putIfAbsent('${roomKey}_$bed', () => resident);
+    }
+    extraRoomBeds.putIfAbsent(roomKey, () => <String>{}).add(canonicalBed);
+  }
+
+  final List<FloorDefinition> floors;
+  if (dbRooms.isEmpty) {
+    floors = defaultHostelFloors();
+  } else {
+    final bedsByRoomId = <String, List<BedDefinition>>{};
+    for (final rawBed in dbBeds) {
+      final roomId = nonEmptyTrimmed(rawBed['room_id']);
+      final rawIdentifier = nonEmptyTrimmed(rawBed['bed_identifier']);
+      if (roomId == null || rawIdentifier == null) continue;
+      final bedNumber = normalizedBedNumber(rawIdentifier);
+      bedsByRoomId
+          .putIfAbsent(roomId, () => [])
+          .add(
+            BedDefinition(
+              id: nonEmptyTrimmed(rawBed['id']),
+              roomId: roomId,
+              rawIdentifier: rawIdentifier,
+              bedNumber: bedNumber,
+            ),
+          );
+    }
+
+    final roomsByFloor = SplayTreeMap<int, List<RoomDefinition>>();
+    for (final rawRoom in dbRooms) {
+      final roomId = nonEmptyTrimmed(rawRoom['id']);
+      final roomNumber = nonEmptyTrimmed(rawRoom['room_number']);
+      if (roomNumber == null) continue;
+      final rawFloor = rawRoom['floor_number'];
+      final floorNumber = rawFloor is int
+          ? rawFloor
+          : (rawFloor is num
+                ? rawFloor.toInt()
+                : int.tryParse(rawFloor?.toString().trim() ?? '') ?? 1);
+
+      final rawRoomBeds = roomId != null
+          ? (bedsByRoomId[roomId] ?? const <BedDefinition>[])
+          : const <BedDefinition>[];
+      final dedupedBeds = <String, BedDefinition>{};
+      for (final bed in rawRoomBeds) {
+        dedupedBeds.putIfAbsent(bed.bedNumber, () => bed);
+      }
+
+      if (dedupedBeds.isEmpty) {
+        final fallbackCap =
+            _defaultRoomCapacities[roomNumber.toUpperCase()] ?? 0;
+        for (var i = 1; i <= fallbackCap; i++) {
+          final id = '$i';
+          dedupedBeds[id] = BedDefinition(rawIdentifier: id, bedNumber: id);
+        }
+      }
+
+      for (final assignedBed
+          in extraRoomBeds[roomNumber.toUpperCase()] ?? const <String>{}) {
+        dedupedBeds.putIfAbsent(
+          assignedBed,
+          () =>
+              BedDefinition(rawIdentifier: assignedBed, bedNumber: assignedBed),
+        );
+      }
+
+      final sortedBeds = dedupedBeds.values.toList()
+        ..sort((a, b) => compareNaturalBed(a.bedNumber, b.bedNumber));
+
+      roomsByFloor
+          .putIfAbsent(floorNumber, () => [])
+          .add(
+            RoomDefinition(
+              id: roomId,
+              floorNumber: floorNumber,
+              roomNumber: roomNumber,
+              roomType: '${sortedBeds.length}-Share',
+              beds: List.unmodifiable(sortedBeds),
+            ),
+          );
+    }
+
+    floors = roomsByFloor.entries
+        .map((entry) {
+          final rooms = List<RoomDefinition>.from(entry.value)
+            ..sort((a, b) => _compareNaturalRoom(a.roomNumber, b.roomNumber));
+          return FloorDefinition(
+            floorNumber: entry.key,
+            floorName: floorLabelForNumber(entry.key),
+            rooms: List.unmodifiable(rooms),
+          );
+        })
+        .toList(growable: false);
+  }
+
+  return RoomMatrixSnapshot(
+    floors: List.unmodifiable(floors),
+    residents: List.unmodifiable(normalizedResidents),
+    occupantsByBed: Map.unmodifiable(occupants),
+    unassignedResidents: List.unmodifiable(unassigned),
+  );
+}

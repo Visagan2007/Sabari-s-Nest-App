@@ -285,4 +285,229 @@ void main() {
       );
     },
   );
+
+  test('fetchPage and fetchStats exclude rejected tickets', () async {
+    final requests = <Uri>[];
+    final client = SupabaseClient(
+      'https://example.supabase.co',
+      'test-key',
+      httpClient: transport((request) async {
+        requests.add(request.url);
+        if (request.method == 'HEAD') {
+          return http.Response('', 200, headers: {'content-range': '0-0/1'});
+        }
+        return rows([]);
+      }),
+    );
+    addTearDown(client.dispose);
+    final repo = TicketsRepository(client);
+    await repo.fetchPage(const TicketFilters());
+    await repo.fetchStats();
+
+    expect(
+      requests.first.queryParameters['status'],
+      contains('not.ilike.rejected'),
+    );
+    expect(
+      requests.last.queryParameters['status'],
+      contains('not.ilike.rejected'),
+    );
+  });
+
+  test(
+    'Urgent status with priority sort stops after urgent and high buckets',
+    () async {
+      final queriedBuckets = <String>[];
+      final client = SupabaseClient(
+        'https://example.supabase.co',
+        'test-key',
+        httpClient: transport((request) async {
+          queriedBuckets.add(request.url.queryParameters['or'] ?? '');
+          return rows([]);
+        }),
+      );
+      addTearDown(client.dispose);
+      final page = await TicketsRepository(
+        client,
+        pageSize: 5,
+      ).fetchPage(const TicketFilters(status: 'Urgent', sort: 'priority'));
+      expect(page.items, isEmpty);
+      expect(queriedBuckets, hasLength(2));
+      expect(queriedBuckets[0], contains('priority.ilike.urgent'));
+      expect(queriedBuckets[1], contains('priority.ilike.high'));
+    },
+  );
+
+  test('priority paging advances directly to probe bucket without re-querying drained buckets', () async {
+    final page2OrClauses = <String>[];
+    final client = SupabaseClient(
+      'https://example.supabase.co',
+      'test-key',
+      httpClient: transport((request) async {
+        final logic = request.url.queryParameters['or'] ?? '';
+        if (logic.contains('priority.ilike.urgent')) {
+          return rows([ticket(10, priority: 'Urgent')]);
+        }
+        if (logic.contains('priority.ilike.high')) {
+          return rows([]);
+        }
+        if (logic.contains('priority.ilike.medium')) {
+          if (page2OrClauses.isNotEmpty) {
+            page2OrClauses.add(logic);
+          }
+          return rows([ticket(9, priority: 'Medium')]);
+        }
+        return rows([]);
+      }),
+    );
+    addTearDown(client.dispose);
+    final repo = TicketsRepository(client, pageSize: 1);
+    final first = await repo.fetchPage(const TicketFilters(sort: 'priority'));
+    expect(first.items.single['id'], ticket(10)['id']);
+    expect(first.next!.priorityBucket, 2);
+    expect(first.next!.atBucketStart, isTrue);
+
+    page2OrClauses.add('tracking');
+    final second = await repo.fetchPage(
+      const TicketFilters(sort: 'priority'),
+      after: first.next,
+    );
+    expect(second.items.single['id'], ticket(9)['id']);
+    expect(page2OrClauses.where((c) => c != 'tracking'), hasLength(1));
+    expect(page2OrClauses.last, isNot(contains('created_at.eq.')));
+  });
+
+  test('category filters escape LIKE wildcards and use imatch for literal asterisks', () async {
+    final queries = <Uri>[];
+    final client = SupabaseClient(
+      'https://example.supabase.co',
+      'test-key',
+      httpClient: transport((request) async {
+        queries.add(request.url);
+        return rows([]);
+      }),
+    );
+    addTearDown(client.dispose);
+    final repo = TicketsRepository(client);
+    await repo.fetchPage(const TicketFilters(category: '50%_cat'));
+    await repo.fetchPage(const TicketFilters(category: 'Wi*Fi'));
+
+    expect(
+      queries.first.queryParameters['categories.name'],
+      r'ilike.%50\%\_cat%',
+    );
+    expect(
+      queries.last.queryParameters['categories.name'],
+      startsWith('imatch.'),
+    );
+  });
+
+  test('TicketCursor trims priority and rejects missing paging identity', () {
+    final cursor = TicketCursor.fromTicket(
+      ticket(1, priority: '  Urgent  '),
+      byPriority: true,
+    );
+    expect(cursor.priorityBucket, 0);
+    expect(
+      () => TicketCursor.fromTicket({'id': '', 'created_at': 'bad'}),
+      throwsFormatException,
+    );
+    expect(
+      () => TicketCursor.fromTicket({
+        'id': '00000000-0000-4000-8000-000000000001',
+        'created_at': 'not-a-timestamp',
+      }),
+      throwsFormatException,
+    );
+    expect(
+      () => TicketCursor.fromTicket({
+        'id': '',
+        'created_at': '2026-10-27T12:00:00Z',
+      }),
+      throwsFormatException,
+    );
+    expect(
+      () => TicketCursor.fromTicket({
+        'id': '   ',
+        'created_at': '2026-10-27T12:00:00Z',
+      }),
+      throwsFormatException,
+    );
+    expect(
+      () => TicketCursor.fromTicket({'id': null, 'created_at': null}),
+      throwsFormatException,
+    );
+    final padded = TicketCursor.fromTicket({
+      'id': '  00000000-0000-4000-8000-000000000001  ',
+      'created_at': '  2026-10-27T12:00:00Z  ',
+    });
+    expect(padded.id, '00000000-0000-4000-8000-000000000001');
+    expect(padded.createdAt, '2026-10-27T12:00:00Z');
+  });
+
+  test(
+    'status filters emit Open, In Progress, Urgent, and On Hold server clauses',
+    () async {
+      final orClauses = <String, String>{};
+      final client = SupabaseClient(
+        'https://example.supabase.co',
+        'test-key',
+        httpClient: transport((request) async {
+          final statusParam = request.url.queryParameters['or'] ?? '';
+          orClauses['last'] = statusParam;
+          return rows([]);
+        }),
+      );
+      addTearDown(client.dispose);
+      final repo = TicketsRepository(client);
+
+      for (final expected in {
+        'Open': 'status.ilike.open',
+        'In Progress': 'or(status.ilike."in progress",status.ilike.assigned)',
+        'Urgent': 'or(priority.ilike.urgent,priority.ilike.high)',
+        'On Hold': 'status.ilike."on hold"',
+      }.entries) {
+        await repo.fetchPage(TicketFilters(status: expected.key));
+        expect(
+          orClauses['last'],
+          '(and(${expected.value}))',
+          reason: 'status=${expected.key}',
+        );
+      }
+    },
+  );
+
+  test('fetchPage surfaces FormatException for malformed cursor identity and fetchCategories dedupes case-insensitively', () async {
+    final client = SupabaseClient(
+      'https://example.supabase.co',
+      'test-key',
+      httpClient: transport((request) async {
+        if (request.url.path.endsWith('/categories')) {
+          return rows([
+            {'name': '  '},
+            {'name': 'Electrical'},
+            {'name': 'electrical'},
+            {'name': 'Plumbing'},
+            {'name': null},
+          ]);
+        }
+        // Full page + 1 probe triggers TicketCursor.fromTicket on items.last.
+        return rows([
+          {
+            'id': '00000000-0000-4000-8000-000000000001',
+            'created_at': 'malformed-timestamp',
+          },
+          ticket(2),
+        ]);
+      }),
+    );
+    addTearDown(client.dispose);
+    final repo = TicketsRepository(client, pageSize: 1);
+
+    expect(await repo.fetchCategories(), ['Electrical', 'Plumbing']);
+    await expectLater(
+      repo.fetchPage(const TicketFilters()),
+      throwsFormatException,
+    );
+  });
 }

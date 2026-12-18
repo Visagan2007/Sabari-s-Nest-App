@@ -135,6 +135,6 @@ playwright-report/
 test-results/
 .playwright-mcp/
 
-# Graphify knowledge graph and agent scratch workspaces
+# Local-only Graphify knowledge graph (untracked) and agent scratch workspaces
 graphify-out/
 .superpowers/

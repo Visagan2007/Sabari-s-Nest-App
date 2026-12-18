@@ -23,12 +23,18 @@ abstract final class AppMotion {
     damping: 32,
   );
 
-  static bool reducedOf(BuildContext context) {
-    final platformReduced = context
-        .dependOnInheritedWidgetOfExactType<_MotionPreferences>()
-        ?.platformReduced;
-    return (MediaQuery.maybeDisableAnimationsOf(context) ?? false) ||
-        (platformReduced ?? _platformReduced);
+  static bool reducedOf(BuildContext context, {bool listen = true}) {
+    if (!listen) {
+      final media = context.getInheritedWidgetOfExactType<MediaQuery>()?.data;
+      return (media?.disableAnimations ?? false) ||
+          (media?.reduceMotion ?? false) ||
+          _platformReduced;
+    }
+    context.dependOnInheritedWidgetOfExactType<_MotionPreferences>();
+    final disableAnimations =
+        MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    final reduceMotion = MediaQuery.maybeReduceMotionOf(context) ?? false;
+    return disableAnimations || reduceMotion || _platformReduced;
   }
 
   // iOS Reduce Motion is a separate engine flag from disableAnimations.
@@ -38,8 +44,11 @@ abstract final class AppMotion {
     return features.disableAnimations || features.reduceMotion;
   }
 
-  static Duration durationOf(BuildContext context, Duration duration) =>
-      reducedOf(context) ? Duration.zero : duration;
+  static Duration durationOf(
+    BuildContext context,
+    Duration duration, {
+    bool listen = true,
+  }) => reducedOf(context, listen: listen) ? Duration.zero : duration;
 
   /// Four offsets keep the entire entrance within the 500 ms page envelope.
   static Duration staggerDelay(int index) => stagger * index.clamp(0, 4);
@@ -200,7 +209,7 @@ class _MotionEntranceState extends State<MotionEntrance>
 
 /// Outgoing visuals cannot accept input, focus, semantics, or run tickers.
 /// Set retainOutgoing to false for forms or data that must disappear immediately.
-class MotionSwitcher extends StatelessWidget {
+class MotionSwitcher extends StatefulWidget {
   const MotionSwitcher({
     super.key,
     required this.child,
@@ -213,39 +222,61 @@ class MotionSwitcher extends StatelessWidget {
   final bool retainOutgoing;
 
   @override
-  Widget build(BuildContext context) {
-    final switcher = AnimatedSwitcher(
-      duration: AppMotion.durationOf(context, AppMotion.standard),
-      reverseDuration: AppMotion.durationOf(context, AppMotion.micro),
-      switchInCurve: AppMotion.enter,
-      switchOutCurve: AppMotion.exit,
-      layoutBuilder: (current, previous) => Stack(
+  State<MotionSwitcher> createState() => _MotionSwitcherState();
+}
+
+class _MotionSwitcherState extends State<MotionSwitcher> {
+  final GlobalKey _switcherKey = GlobalKey();
+
+  static Widget _retainLayoutBuilder(Widget? current, List<Widget> previous) =>
+      Stack(
         alignment: Alignment.center,
         children: [
-          if (retainOutgoing)
-            for (final old in previous)
-              IgnorePointer(
-                child: ExcludeSemantics(
-                  child: _MotionFocusBlock(
-                    child: TickerMode(enabled: false, child: old),
-                  ),
+          for (final old in previous)
+            IgnorePointer(
+              key: old.key,
+              child: ExcludeSemantics(
+                child: _MotionFocusBlock(
+                  child: TickerMode(enabled: false, child: old),
                 ),
               ),
+            ),
           ?current,
         ],
-      ),
-      transitionBuilder: (child, animation) => FadeTransition(
+      );
+
+  static Widget _dropOutgoingLayoutBuilder(
+    Widget? current,
+    List<Widget> previous,
+  ) => Stack(alignment: Alignment.center, children: [?current]);
+
+  static Widget _transitionBuilder(Widget child, Animation<double> animation) =>
+      FadeTransition(
         opacity: animation,
         child: ScaleTransition(
           scale: animation.drive(Tween<double>(begin: 0.985, end: 1)),
           child: child,
         ),
-      ),
-      child: child,
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final reduced = AppMotion.reducedOf(context);
+    final switcher = AnimatedSwitcher(
+      key: _switcherKey,
+      duration: reduced ? Duration.zero : AppMotion.standard,
+      reverseDuration: reduced ? Duration.zero : AppMotion.micro,
+      switchInCurve: AppMotion.enter,
+      switchOutCurve: AppMotion.exit,
+      layoutBuilder: widget.retainOutgoing
+          ? _retainLayoutBuilder
+          : _dropOutgoingLayoutBuilder,
+      transitionBuilder: _transitionBuilder,
+      child: widget.child,
     );
-    return animateSize && !AppMotion.reducedOf(context)
+    return widget.animateSize && !reduced
         ? AnimatedSize(
-            duration: AppMotion.durationOf(context, AppMotion.standard),
+            duration: AppMotion.standard,
             curve: AppMotion.move,
             alignment: Alignment.topCenter,
             child: switcher,
@@ -256,7 +287,7 @@ class MotionSwitcher extends StatelessWidget {
 
 /// Zero-duration AnimatedSize can dirty its own layout when constraints change.
 /// Reduced motion uses the child's immediate size; normal size motion is kept.
-class MotionSize extends StatelessWidget {
+class MotionSize extends StatefulWidget {
   const MotionSize({
     super.key,
     required this.child,
@@ -273,15 +304,25 @@ class MotionSize extends StatelessWidget {
   final AlignmentGeometry alignment;
 
   @override
-  Widget build(BuildContext context) => AppMotion.reducedOf(context)
-      ? child
-      : AnimatedSize(
-          duration: duration,
-          reverseDuration: reverseDuration,
-          curve: curve,
-          alignment: alignment,
-          child: child,
-        );
+  State<MotionSize> createState() => _MotionSizeState();
+}
+
+class _MotionSizeState extends State<MotionSize> {
+  final GlobalKey _childKey = GlobalKey();
+
+  @override
+  Widget build(BuildContext context) {
+    final child = KeyedSubtree(key: _childKey, child: widget.child);
+    return AppMotion.reducedOf(context)
+        ? child
+        : AnimatedSize(
+            duration: widget.duration,
+            reverseDuration: widget.reverseDuration,
+            curve: widget.curve,
+            alignment: widget.alignment,
+            child: child,
+          );
+  }
 }
 
 /// Reparented outgoing controls may already hold focus before exclusion is
@@ -300,20 +341,41 @@ class _MotionFocusBlockState extends State<_MotionFocusBlock> {
     descendantsAreFocusable: false,
     descendantsAreTraversable: false,
   );
+  bool _unfocusScheduled = false;
 
-  @override
-  Widget build(BuildContext context) {
+  void _scheduleUnfocus() {
+    if (_unfocusScheduled) return;
+    _unfocusScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      _unfocusScheduled = false;
       if (mounted && _boundary.hasFocus) _boundary.unfocus();
     });
-    return Focus.withExternalFocusNode(
-      focusNode: _boundary,
-      child: widget.child,
-    );
+  }
+
+  void _onFocusChanged() {
+    if (_boundary.hasFocus) _scheduleUnfocus();
   }
 
   @override
+  void initState() {
+    super.initState();
+    _boundary.addListener(_onFocusChanged);
+    _scheduleUnfocus();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_boundary.hasFocus) _scheduleUnfocus();
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      Focus.withExternalFocusNode(focusNode: _boundary, child: widget.child);
+
+  @override
   void dispose() {
+    _boundary.removeListener(_onFocusChanged);
     _boundary.dispose();
     super.dispose();
   }
@@ -336,27 +398,22 @@ class MotionPageTransitionsBuilder extends PageTransitionsBuilder {
     Animation<double> secondaryAnimation,
     Widget child,
   ) {
+    final reduced = AppMotion.reducedOf(context);
     final platform = Theme.of(context).platform;
     if (platform == TargetPlatform.iOS || platform == TargetPlatform.macOS) {
       // Cupertino owns the interactive edge-back gesture as well as painting.
       return const CupertinoPageTransitionsBuilder().buildTransitions<T>(
         route,
         context,
-        AppMotion.reducedOf(context)
-            ? const AlwaysStoppedAnimation(1.0)
-            : animation,
-        AppMotion.reducedOf(context)
-            ? const AlwaysStoppedAnimation(0.0)
-            : secondaryAnimation,
+        reduced ? const AlwaysStoppedAnimation(1.0) : animation,
+        reduced ? const AlwaysStoppedAnimation(0.0) : secondaryAnimation,
         child,
       );
     }
-    if (AppMotion.reducedOf(context)) return child;
+    if (reduced) return child;
     return SharedAxisTransition(
-      animation: animation.drive(CurveTween(curve: AppMotion.move)),
-      secondaryAnimation: secondaryAnimation.drive(
-        CurveTween(curve: AppMotion.move),
-      ),
+      animation: animation,
+      secondaryAnimation: secondaryAnimation,
       transitionType: SharedAxisTransitionType.horizontal,
       fillColor: Theme.of(context).scaffoldBackgroundColor,
       child: child,
@@ -373,11 +430,65 @@ class MotionPageRoute<T> extends MaterialPageRoute<T> {
     super.maintainState,
   });
 
-  @override
-  Duration get transitionDuration => AppMotion.page;
+  bool _reducedSettleScheduled = false;
 
   @override
-  Duration get reverseTransitionDuration => AppMotion.emphasized;
+  Duration get transitionDuration {
+    final context = navigator?.context;
+    if (context != null && AppMotion.reducedOf(context, listen: false)) {
+      return Duration.zero;
+    }
+    return AppMotion.page;
+  }
+
+  @override
+  Duration get reverseTransitionDuration {
+    final context = navigator?.context;
+    if (context != null && AppMotion.reducedOf(context, listen: false)) {
+      return Duration.zero;
+    }
+    return AppMotion.emphasized;
+  }
+
+  void _syncDurations() {
+    controller?.duration = transitionDuration;
+    controller?.reverseDuration = reverseTransitionDuration;
+  }
+
+  void _scheduleReducedSettle() {
+    if (_reducedSettleScheduled) return;
+    _reducedSettleScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _reducedSettleScheduled = false;
+      final nav = navigator;
+      final ctrl = controller;
+      if (nav == null || ctrl == null || !ctrl.isAnimating) return;
+      if (nav.userGestureInProgress) return;
+      if (!AppMotion.reducedOf(nav.context, listen: false)) return;
+      _syncDurations();
+      if (ctrl.status == AnimationStatus.reverse) {
+        ctrl.reverse();
+      } else if (ctrl.status == AnimationStatus.forward) {
+        ctrl.forward();
+      }
+    });
+  }
+
+  @override
+  TickerFuture didPush() {
+    _syncDurations();
+    return super.didPush();
+  }
+
+  @override
+  bool didPop(T? result) {
+    // Sync before TransitionRoute.didPop reverses the controller, but leave
+    // local-history pops untouched when LocalHistoryRoute consumes the pop.
+    if (!willHandlePopInternally) {
+      _syncDurations();
+    }
+    return super.didPop(result);
+  }
 
   @override
   Widget buildTransitions(
@@ -385,13 +496,20 @@ class MotionPageRoute<T> extends MaterialPageRoute<T> {
     Animation<double> animation,
     Animation<double> secondaryAnimation,
     Widget child,
-  ) => const MotionPageTransitionsBuilder().buildTransitions<T>(
-    this,
-    context,
-    animation,
-    secondaryAnimation,
-    child,
-  );
+  ) {
+    if (AppMotion.reducedOf(context) &&
+        (controller?.isAnimating ?? false) &&
+        !(navigator?.userGestureInProgress ?? false)) {
+      _scheduleReducedSettle();
+    }
+    return const MotionPageTransitionsBuilder().buildTransitions<T>(
+      this,
+      context,
+      animation,
+      secondaryAnimation,
+      child,
+    );
+  }
 }
 
 /// A real DialogRoute preserves controller disposal after route.completed.
@@ -409,18 +527,44 @@ class MotionDialogRoute<T> extends DialogRoute<T> {
     super.anchorPoint,
     super.traversalEdgeBehavior,
     super.fullscreenDialog,
-  }) : super(
-         animationStyle: AnimationStyle(
-           duration: AppMotion.durationOf(context, AppMotion.standard),
-           reverseDuration: AppMotion.durationOf(context, AppMotion.micro),
+  }) : _initialReduced = AppMotion.reducedOf(context, listen: false),
+       super(
+         animationStyle: const AnimationStyle(
            curve: AppMotion.enter,
            reverseCurve: AppMotion.exit,
          ),
        );
 
+  final bool _initialReduced;
+
+  bool get _isReduced {
+    final routeContext = navigator?.context;
+    if (routeContext != null &&
+        AppMotion.reducedOf(routeContext, listen: false)) {
+      return true;
+    }
+    return _initialReduced;
+  }
+
+  @override
+  Duration get transitionDuration =>
+      _isReduced ? Duration.zero : AppMotion.standard;
+
   @override
   Duration get reverseTransitionDuration =>
-      transitionDuration == Duration.zero ? Duration.zero : AppMotion.micro;
+      _isReduced ? Duration.zero : AppMotion.micro;
+
+  @override
+  TickerFuture didPush() {
+    controller?.duration = transitionDuration;
+    return super.didPush();
+  }
+
+  @override
+  bool didPop(T? result) {
+    controller?.reverseDuration = reverseTransitionDuration;
+    return super.didPop(result);
+  }
 
   @override
   Widget buildTransitions(
@@ -445,11 +589,30 @@ class _MotionDialogTransition extends StatefulWidget {
 }
 
 class _MotionDialogTransitionState extends State<_MotionDialogTransition> {
-  late final CurvedAnimation _progress = CurvedAnimation(
-    parent: widget.animation,
-    curve: AppMotion.enter,
-    reverseCurve: AppMotion.exit,
-  );
+  late CurvedAnimation _progress;
+
+  void _bindAnimation() {
+    _progress = CurvedAnimation(
+      parent: widget.animation,
+      curve: AppMotion.enter,
+      reverseCurve: AppMotion.exit,
+    );
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _bindAnimation();
+  }
+
+  @override
+  void didUpdateWidget(_MotionDialogTransition oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.animation != oldWidget.animation) {
+      _progress.dispose();
+      _bindAnimation();
+    }
+  }
 
   @override
   void dispose() {
@@ -481,10 +644,31 @@ Future<T?> showMotionDialog<T>({
   bool? requestFocus,
 }) {
   final navigator = Navigator.of(context, rootNavigator: useRootNavigator);
+  final callerDirectionality = context
+      .getInheritedWidgetOfExactType<Directionality>();
+  final callerMedia = context.getInheritedWidgetOfExactType<MediaQuery>();
+  final navigatorMedia = navigator.context
+      .getInheritedWidgetOfExactType<MediaQuery>();
+  final scopedMedia =
+      callerMedia != null && !identical(callerMedia, navigatorMedia)
+      ? callerMedia.data
+      : null;
   return navigator.push<T>(
     MotionDialogRoute<T>(
       context: context,
-      builder: builder,
+      builder: (dialogContext) {
+        Widget result = Builder(builder: builder);
+        if (scopedMedia != null) {
+          result = MediaQuery(data: scopedMedia, child: result);
+        }
+        if (callerDirectionality != null) {
+          result = Directionality(
+            textDirection: callerDirectionality.textDirection,
+            child: result,
+          );
+        }
+        return result;
+      },
       themes: InheritedTheme.capture(from: context, to: navigator.context),
       barrierDismissible: barrierDismissible,
       barrierColor:
@@ -546,8 +730,16 @@ Future<T?> showMotionBottomSheet<T>({
   anchorPoint: anchorPoint,
   requestFocus: requestFocus,
   sheetAnimationStyle: AnimationStyle(
-    duration: AppMotion.durationOf(context, AppMotion.emphasized),
-    reverseDuration: AppMotion.durationOf(context, AppMotion.standard),
+    duration: AppMotion.durationOf(
+      context,
+      AppMotion.emphasized,
+      listen: false,
+    ),
+    reverseDuration: AppMotion.durationOf(
+      context,
+      AppMotion.standard,
+      listen: false,
+    ),
     curve: AppMotion.enter,
     reverseCurve: AppMotion.exit,
   ),
@@ -584,12 +776,19 @@ class _MotionPressState extends State<MotionPress>
     if (child is ButtonStyleButton) {
       return child.onPressed != null || child.onLongPress != null;
     }
-    if (child is IconButton) return child.onPressed != null;
+    if (child is IconButton) {
+      return child.onPressed != null || child.onLongPress != null;
+    }
     return true;
   }
 
   void _settle() {
-    if (!_enabled || AppMotion.reducedOf(context)) {
+    if (!mounted) return;
+    if (!_enabled ||
+        AppMotion.reducedOf(context) ||
+        !TickerMode.valuesOf(context).enabled) {
+      _pointers.clear();
+      _hovered = false;
       _pressure.value = 0;
       return;
     }
@@ -609,6 +808,7 @@ class _MotionPressState extends State<MotionPress>
     super.didChangeDependencies();
     if (AppMotion.reducedOf(context) || !TickerMode.valuesOf(context).enabled) {
       _pointers.clear();
+      _hovered = false;
       _pressure.value = 0;
     }
   }
@@ -618,6 +818,7 @@ class _MotionPressState extends State<MotionPress>
     super.didUpdateWidget(oldWidget);
     if (!_enabled) {
       _pointers.clear();
+      _hovered = false;
       _pressure.value = 0;
     }
   }
@@ -775,6 +976,28 @@ class _MotionSliverListState<T> extends State<MotionSliverList<T>> {
   late final List<T> _visible = List<T>.of(widget.items);
   final Map<Object, double> _heights = {};
 
+  bool _debugAssertUniqueKeys() {
+    assert(() {
+      final seen = <Object>{};
+      for (final item in widget.items) {
+        final key = widget.itemKey(item);
+        if (!seen.add(key)) {
+          throw FlutterError(
+            'MotionSliverList requires unique itemKey values; duplicate: $key',
+          );
+        }
+      }
+      return true;
+    }());
+    return true;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    assert(_debugAssertUniqueKeys());
+  }
+
   void _remove(
     int index,
     MotionSliverList<T> previous, {
@@ -806,13 +1029,15 @@ class _MotionSliverListState<T> extends State<MotionSliverList<T>> {
   @override
   void didUpdateWidget(MotionSliverList<T> oldWidget) {
     super.didUpdateWidget(oldWidget);
+    assert(_debugAssertUniqueKeys());
+    final wanted = widget.items.map(widget.itemKey).toSet();
     if (_listKey.currentState == null) {
       _visible
         ..clear()
         ..addAll(widget.items);
+      _heights.removeWhere((key, _) => !wanted.contains(key));
       return;
     }
-    final wanted = widget.items.map(widget.itemKey).toSet();
     for (var index = _visible.length - 1; index >= 0; index--) {
       if (!wanted.contains(oldWidget.itemKey(_visible[index]))) {
         _remove(index, oldWidget);
@@ -842,6 +1067,7 @@ class _MotionSliverListState<T> extends State<MotionSliverList<T>> {
         duration: AppMotion.durationOf(context, AppMotion.standard),
       );
     }
+    _heights.removeWhere((key, _) => !wanted.contains(key));
   }
 
   Widget _rowTransition(Animation<double> animation, Widget child) {
@@ -946,39 +1172,41 @@ class _MotionShimmerState extends State<MotionShimmer>
   @override
   Widget build(BuildContext context) => RepaintBoundary(
     child: CustomPaint(
-      foregroundPainter: _ShimmerPainter(_phase),
+      foregroundPainter: _ShimmerPainter(
+        _phase,
+        brightness: Theme.of(context).brightness,
+      ),
       child: widget.child,
     ),
   );
 }
 
 class _ShimmerPainter extends CustomPainter {
-  _ShimmerPainter(this.phase) : super(repaint: phase);
+  _ShimmerPainter(this.phase, {this.brightness = Brightness.dark})
+    : super(repaint: phase);
   final Animation<double> phase;
+  final Brightness brightness;
 
   @override
   void paint(Canvas canvas, Size size) {
     if (phase.value == 0 || size.isEmpty) return;
     final offset = AppMotion.move.transform(phase.value) * 3 - 1.5;
     final bounds = Offset.zero & size;
-    canvas.save();
-    canvas.clipRect(bounds);
+    final highlight = brightness == Brightness.dark
+        ? const Color(0x14FFFFFF)
+        : const Color(0x14000000);
     canvas.drawRect(
       bounds,
       Paint()
         ..shader = LinearGradient(
           begin: Alignment(offset - 0.5, -1),
           end: Alignment(offset + 0.5, 1),
-          colors: const [
-            Colors.transparent,
-            Color(0x14FFFFFF),
-            Colors.transparent,
-          ],
+          colors: [Colors.transparent, highlight, Colors.transparent],
         ).createShader(bounds),
     );
-    canvas.restore();
   }
 
   @override
-  bool shouldRepaint(_ShimmerPainter oldDelegate) => oldDelegate.phase != phase;
+  bool shouldRepaint(_ShimmerPainter oldDelegate) =>
+      oldDelegate.phase != phase || oldDelegate.brightness != brightness;
 }

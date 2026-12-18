@@ -1,8 +1,9 @@
+import 'dart:async';
+
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/theme/motion.dart';
-
-import 'package:flutter/services.dart';
 
 import '../../../shared/widgets/bouncing_button.dart';
 import '../payment_config.dart';
@@ -32,15 +33,15 @@ class _BankTransferCardState extends State<BankTransferCard> {
 
     return Column(
       children: [
-        Semantics(
-          button: true,
-          expanded: _expanded,
-          child: BouncingButton(
-            onTap: () {
-              HapticFeedback.selectionClick();
-              setState(() => _expanded = !_expanded);
-            },
+        BouncingButton(
+          onTap: () {
+            unawaited(HapticFeedback.selectionClick());
+            setState(() => _expanded = !_expanded);
+          },
+          child: Semantics(
+            expanded: _expanded,
             child: Container(
+              constraints: const BoxConstraints(minHeight: 48),
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
               decoration: BoxDecoration(
                 color: p.surface0,
@@ -78,8 +79,12 @@ class _BankTransferCardState extends State<BankTransferCard> {
         MotionSwitcher(
           animateSize: true,
           child: !_expanded
-              ? const SizedBox(width: double.infinity)
+              ? const SizedBox(
+                  key: ValueKey('bank-collapsed'),
+                  width: double.infinity,
+                )
               : Padding(
+                  key: const ValueKey('bank-expanded'),
                   padding: const EdgeInsets.only(top: 8),
                   child: PaymentCard(
                     radius: 14,
@@ -170,36 +175,36 @@ class _BankInfoRow extends StatelessWidget {
           ),
           if (copyable) ...[
             const SizedBox(width: 8),
-            Semantics(
-              button: true,
-              label: 'Copy $label',
-              child: BouncingButton(
-                onTap: () => copyWithFeedback(context, value, label),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 9,
-                    vertical: 5,
-                  ),
-                  decoration: BoxDecoration(
-                    color: p.brand.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(6),
-                    border: Border.all(color: p.brand.withValues(alpha: 0.25)),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.copy_rounded, size: 12, color: p.brand),
-                      const SizedBox(width: 4),
-                      Text(
-                        'Copy',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.bold,
-                          color: p.brand,
-                        ),
+            BouncingButton(
+              semanticLabel: 'Copy $label',
+              excludeChildSemantics: true,
+              onTap: () => copyWithFeedback(context, value, label),
+              child: Container(
+                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                decoration: BoxDecoration(
+                  color: p.brand.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: p.brand.withValues(alpha: 0.25)),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(Icons.copy_rounded, size: 14, color: p.brand),
+                    const SizedBox(width: 5),
+                    Text(
+                      'Copy',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                        color: p.brand,
                       ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
               ),
             ),

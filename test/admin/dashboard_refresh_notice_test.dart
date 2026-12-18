@@ -37,15 +37,12 @@ void main() {
         switch (table) {
           case 'profiles':
             body = {'name': 'Admin'};
-          case 'rent_ledger':
-            body = [
-              {'amount_due': 1000, 'amount_paid': 750, 'status': 'partial'},
-            ];
-          case 'mess_opt_ins':
-            body = [
-              {'resident_id': 'resident-1'},
-              {'resident_id': 'resident-2'},
-            ];
+          case 'occupancy_summary':
+            body = {'occupied_beds': 7};
+          case 'current_month_rent_summary':
+            body = {'collected_amount': 750, 'pending_amount': 250};
+          case 'today_diner_summary':
+            body = {'total_residents': 7, 'opted_out': 5};
           default:
             throw StateError('Unexpected dashboard read: ${request.url}');
         }
@@ -83,10 +80,9 @@ void main() {
       });
 
       Future<void> waitForRefresh() async {
-        for (var attempt = 0; attempt < 50; attempt++) {
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 10)),
-          );
+        final stopwatch = Stopwatch()..start();
+        while (stopwatch.elapsed < const Duration(seconds: 5)) {
+          await tester.runAsync(() => Future<void>.delayed(Duration.zero));
           await tester.pump(const Duration(milliseconds: 100));
           final group = tester.widget<GroupedLoadStateBanner>(
             find.byType(GroupedLoadStateBanner),
@@ -94,6 +90,7 @@ void main() {
           if (group.states.every(
             (state) => state.hasLoaded && !state.isLoading && !state.isStale,
           )) {
+            await tester.pump();
             return;
           }
         }

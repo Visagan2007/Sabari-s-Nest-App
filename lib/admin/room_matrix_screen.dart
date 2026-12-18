@@ -1,25 +1,43 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
-
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-import '../core/theme/motion.dart';
-import '../shared/widgets/app_avatar.dart';
-import '../core/theme/app_theme.dart';
-import '../shared/utils/bed_number.dart';
-import '../shared/widgets/bouncing_button.dart';
+import '../core/network/app_error_handler.dart';
+import '../core/network/app_failure.dart';
 import '../core/state/admin_actions_bus.dart';
-import '../core/state/refresh_coordinator.dart';
 import '../core/state/load_state.dart';
+import '../core/state/refresh_coordinator.dart';
+import '../core/theme/app_theme.dart';
+import '../core/theme/motion.dart';
+import '../shared/utils/bed_number.dart';
 import '../shared/widgets/app_state_widgets.dart';
 import '../shared/widgets/loading_skeletons.dart';
-import '../core/network/app_failure.dart';
-import '../core/network/app_error_handler.dart';
+import 'rooms/room_matrix_cards.dart';
+import 'rooms/room_matrix_models.dart';
+import 'rooms/room_matrix_repository.dart';
+import 'rooms/room_matrix_sheets.dart';
+
+sealed class _MatrixListItem {
+  const _MatrixListItem();
+}
+
+class _FloorHeaderItem extends _MatrixListItem {
+  const _FloorHeaderItem(this.floor);
+  final FloorDefinition floor;
+}
+
+class _RoomCardItem extends _MatrixListItem {
+  const _RoomCardItem(this.room, this.indexInFloor);
+  final RoomDefinition room;
+  final int indexInFloor;
+}
 
 class RoomMatrixScreen extends StatefulWidget {
-  const RoomMatrixScreen({super.key});
+  const RoomMatrixScreen({super.key, @visibleForTesting this.adminActionsBus});
+
+  final AdminActionsBus? adminActionsBus;
 
   @override
   State<RoomMatrixScreen> createState() => _RoomMatrixScreenState();
@@ -28,72 +46,71 @@ class RoomMatrixScreen extends StatefulWidget {
 class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
   final _roomScrollController = ScrollController();
   final _supabase = Supabase.instance.client;
+  late final _repository = RoomMatrixRepository(
+    _supabase,
+    adminActionsBus: widget.adminActionsBus,
+  );
   final _loadState = LoadStateController();
+  final _roomActionState = LoadStateController();
+
   bool _isUpdatingRoom = false;
   bool _isChoosingRoom = false;
   bool _requiresRoomRefresh = false;
+  int _loadRevision = 0;
   int _roomAmbiguityRevision = 0;
-  final _roomActionState = LoadStateController();
-  bool get _roomActionsDisabled =>
-      _isChoosingRoom ||
-      _isUpdatingRoom ||
-      _requiresRoomRefresh ||
-      !_loadState.hasLoaded;
+  bool get _mutationsDisabled =>
+      _isUpdatingRoom || _requiresRoomRefresh || !_loadState.hasLoaded;
+  bool get _roomActionsDisabled => _isChoosingRoom || _mutationsDisabled;
+
   late final _refresh = RefreshCoordinator(_loadData);
   RealtimeChannel? _realtimeChannel;
   StreamSubscription<AdminAction>? _adminSub;
 
-  List<Map<String, dynamic>> _residents = [];
-  final Map<String, Map<String, dynamic>> _occupantsByBed = {};
+  RoomMatrixSnapshot _snapshot = RoomMatrixSnapshot.empty();
+  late final ValueNotifier<RoomMatrixSnapshot> _snapshotNotifier =
+      ValueNotifier<RoomMatrixSnapshot>(_snapshot);
+  late final ValueNotifier<bool> _actionsDisabledNotifier = ValueNotifier<bool>(
+    true,
+  );
 
-  // Search and Filter State
   final TextEditingController _searchController = TextEditingController();
   String _searchQuery = '';
-  int? _selectedFloorFilter; // null = all, 1 = 1st Floor, 2 = 2nd Floor
-  String _occupancyFilter = 'all'; // 'all', 'available', 'full'
-
-  // Standard Template for Sabari's Nest
-  static const List<Map<String, dynamic>> _floorsTemplate = [
-    {
-      'floor_number': 1,
-      'floor_name': '1st Floor',
-      'rooms': [
-        {'room_number': 'F1', 'type': '4-Share', 'capacity': 4},
-        {'room_number': 'F2', 'type': '4-Share', 'capacity': 4},
-        {'room_number': 'F3', 'type': '6-Share', 'capacity': 6},
-        {'room_number': 'F4', 'type': '5-Share', 'capacity': 5},
-        {'room_number': 'F5', 'type': '8-Share', 'capacity': 8},
-      ],
-    },
-    {
-      'floor_number': 2,
-      'floor_name': '2nd Floor',
-      'rooms': [
-        {'room_number': 'S1', 'type': '5-Share', 'capacity': 5},
-        {'room_number': 'S2', 'type': '6-Share', 'capacity': 6},
-        {'room_number': 'S3', 'type': '6-Share', 'capacity': 6},
-      ],
-    },
-  ];
+  int? _selectedFloorFilter;
+  String _occupancyFilter = 'all';
 
   @override
   void initState() {
     super.initState();
-    _fetchData();
+    _loadState.addListener(_syncActionState);
+    _searchController.addListener(_onSearchChanged);
+    unawaited(_fetchData());
     _setupRealtime();
-    _searchController.addListener(() {
-      final q = _searchController.text.trim();
-      if (q != _searchQuery) {
-        setState(() => _searchQuery = q);
-      }
-    });
+  }
+
+  void _syncActionState() {
+    _actionsDisabledNotifier.value = _mutationsDisabled;
+  }
+
+  void _onSearchChanged() {
+    if (!mounted) return;
+    final next = _searchController.text.trim();
+    if (next == _searchQuery) return;
+    setState(() => _searchQuery = next);
   }
 
   void _setupRealtime() {
-    _adminSub = AdminActionsBus.instance.on('room_updated').listen((_) {
-      _refresh.schedule();
-    });
+    final bus = widget.adminActionsBus ?? AdminActionsBus.instance;
+    _adminSub = bus.stream
+        .where(
+          (action) =>
+              action.event == 'room_updated' ||
+              action.event == AdminActionsBus.reconnectEvent,
+        )
+        .listen((_) {
+          if (mounted) _refresh.schedule();
+        });
 
+    var needsResync = false;
     _realtimeChannel = _supabase
         .channel('admin_room_matrix_realtime')
         .onPostgresChanges(
@@ -101,12 +118,37 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
           schema: 'public',
           table: 'profiles',
           callback: (_) {
-            _refresh.schedule();
+            if (mounted) _refresh.schedule();
+          },
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'beds',
+          callback: (_) {
+            if (mounted) _refresh.schedule();
+          },
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'rooms',
+          callback: (_) {
+            if (mounted) _refresh.schedule();
           },
         )
         .subscribe((status, _) {
-          if (status == RealtimeSubscribeStatus.subscribed) {
-            _refresh.schedule();
+          if (!mounted) return;
+          switch (status) {
+            case RealtimeSubscribeStatus.subscribed:
+              if (needsResync) {
+                needsResync = false;
+                _refresh.schedule();
+              }
+            case RealtimeSubscribeStatus.channelError:
+            case RealtimeSubscribeStatus.timedOut:
+            case RealtimeSubscribeStatus.closed:
+              needsResync = true;
           }
         });
   }
@@ -119,14 +161,30 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
 
   @override
   void dispose() {
+    _loadState.removeListener(_syncActionState);
+    _searchController.removeListener(_onSearchChanged);
     _roomScrollController.dispose();
     _loadState.dispose();
     _roomActionState.dispose();
     _searchController.dispose();
+    _snapshotNotifier.dispose();
+    _actionsDisabledNotifier.dispose();
     _refresh.dispose();
     _adminSub?.cancel();
-    if (_realtimeChannel != null) {
-      _supabase.removeChannel(_realtimeChannel!);
+    final channel = _realtimeChannel;
+    if (channel != null) {
+      unawaited(
+        _supabase.removeChannel(channel).then<void>((_) {}).catchError((
+          Object error,
+          StackTrace stack,
+        ) {
+          reportAppError(
+            error,
+            source: 'Admin room matrix realtime cleanup',
+            stackTrace: stack,
+          );
+        }),
+      );
     }
     super.dispose();
   }
@@ -135,101 +193,30 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
 
   Future<void> _loadData() async {
     if (!mounted) return;
+    final revision = ++_loadRevision;
     _loadState.begin();
     final ambiguityAtStart = _roomAmbiguityRevision;
     try {
-      final res = await _supabase
-          .from('profiles')
-          .select(
-            'id, name, avatar_url, phone, guardian_name, guardian_phone, role, institution, deposit_paid, room_no, bed_no',
-          )
-          .inFilter('role', ['student', 'professional'])
-          .timeout(const Duration(seconds: 15));
-
-      if (!mounted) return;
-      final residents = List<Map<String, dynamic>>.from(res);
-      final occupants = <String, Map<String, dynamic>>{};
-
-      for (var r in residents) {
-        if (r['room_no'] != null && r['bed_no'] != null) {
-          final room = r['room_no'].toString().trim().toUpperCase();
-          final bed = r['bed_no'].toString().trim();
-          occupants['${room}_$bed'] = r;
-
-          final numericAlias = legacyBedNumber(bed) ?? bedNumberDigits(bed);
-          if (numericAlias != null) {
-            occupants.putIfAbsent('${room}_$numericAlias', () => r);
-          }
-        }
-      }
+      final snapshot = await _repository.fetchMatrix();
+      if (!mounted || revision != _loadRevision) return;
       setState(() {
-        _residents = residents;
         if (ambiguityAtStart == _roomAmbiguityRevision) {
           _requiresRoomRefresh = false;
         }
-        _occupantsByBed
-          ..clear()
-          ..addAll(occupants);
+        _snapshot = snapshot;
       });
+      _snapshotNotifier.value = snapshot;
       // Vacant beds remain useful even when there are no registered residents.
       _loadState.succeed();
+      _syncActionState();
     } catch (e) {
       reportAppError(e, source: 'Room residents');
-      if (mounted) _loadState.fail(e);
-    }
-  }
-
-  // Helper to get occupant of a specific room and bed
-  Map<String, dynamic>? _getOccupant(String roomNo, String bedNo) {
-    final rKey = roomNo.trim().toUpperCase();
-    final bKey = bedNo.trim();
-    if (_occupantsByBed.containsKey('${rKey}_$bKey')) {
-      return _occupantsByBed['${rKey}_$bKey'];
-    }
-    // Fallback: check legacy letter equivalent (e.g. '1' -> 'A')
-    final num = int.tryParse(bKey);
-    if (num != null && num >= 1 && num <= 26) {
-      final letter = String.fromCharCode(64 + num);
-      if (_occupantsByBed.containsKey('${rKey}_$letter')) {
-        return _occupantsByBed['${rKey}_$letter'];
+      if (mounted && revision == _loadRevision) {
+        _loadState.fail(e);
+        _syncActionState();
       }
     }
-    return null;
   }
-
-  List<Map<String, dynamic>> get _unassignedResidents {
-    return _residents
-        .where((r) => r['room_no'] == null || r['bed_no'] == null)
-        .toList();
-  }
-
-  // Collect all currently vacant beds across the entire hostel
-  List<Map<String, dynamic>> _getAllVacantBeds() {
-    final List<Map<String, dynamic>> vacant = [];
-    for (var floor in _floorsTemplate) {
-      final floorName = floor['floor_name'] as String;
-      final rooms = floor['rooms'] as List;
-      for (var room in rooms) {
-        final roomNo = room['room_number'] as String;
-        final capacity = room['capacity'] as int;
-        final roomType = room['type'] as String;
-        for (int i = 1; i <= capacity; i++) {
-          final bedNo = '$i';
-          if (_getOccupant(roomNo, bedNo) == null) {
-            vacant.add({
-              'room_number': roomNo,
-              'bed_number': bedNo,
-              'floor_name': floorName,
-              'room_type': roomType,
-            });
-          }
-        }
-      }
-    }
-    return vacant;
-  }
-
-  // --- ACTIONS ---
 
   void _handleRoomFailure(Object error, String fallback) {
     if (!mounted) return;
@@ -239,24 +226,35 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
         _requiresRoomRefresh = true;
         _roomAmbiguityRevision++;
       });
+      _syncActionState();
     }
     showActionFailure(context, error, fallback: fallback);
   }
 
   Future<void> _runRoomAction(Future<void> Function() action) async {
-    if (!mounted || _roomActionsDisabled) {
-      return;
-    }
+    if (!mounted || _roomActionsDisabled) return;
     setState(() => _isChoosingRoom = true);
+    _syncActionState();
     try {
       await action();
     } finally {
-      if (mounted) setState(() => _isChoosingRoom = false);
+      if (mounted) {
+        setState(() => _isChoosingRoom = false);
+        _syncActionState();
+      }
     }
   }
 
-  Future<void> _assignResident(String roomNo, String bedNo) =>
-      _runRoomAction(() => _assignResidentImpl(roomNo, bedNo));
+  Future<void> _assignResident(
+    String roomNo,
+    String bedIdentifier,
+    String bedNumber,
+  ) => _runRoomAction(
+    () => _assignResidentImpl(roomNo, bedIdentifier, bedNumber),
+  );
+
+  Future<void> _assignSpecificResidentToBed(Map<String, dynamic> resident) =>
+      _runRoomAction(() => _assignSpecificResidentToBedImpl(resident));
 
   Future<void> _unassignResident(
     Map<String, dynamic> occupant,
@@ -270,363 +268,159 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
     String bedNo,
   ) => _runRoomAction(() => _transferResidentImpl(occupant, roomNo, bedNo));
 
-  Future<void> _assignResidentImpl(String roomNo, String bedNo) async {
+  Future<void> _assignResidentImpl(
+    String roomNo,
+    String bedIdentifier,
+    String bedNumber,
+  ) async {
     if (!mounted || _isUpdatingRoom) return;
-    final unassigned = _unassignedResidents;
-
-    if (unassigned.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'No unassigned residents available. All registered residents have rooms.',
+    if (_snapshot.unassignedResidents.isEmpty) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text(
+              'No unassigned residents available. All registered residents have rooms.',
+            ),
           ),
-        ),
-      );
+        );
       return;
     }
 
-    String searchFilter = '';
-
-    final selectedResident = await showMotionBottomSheet<Map<String, dynamic>>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (sheetContext) {
-        return StatefulBuilder(
-          builder: (context, setModalState) {
-            final filtered = unassigned.where((r) {
-              if (searchFilter.isEmpty) return true;
-              final name = (r['name'] ?? '').toString().toLowerCase();
-              final phone = (r['phone'] ?? '').toString().toLowerCase();
-              final inst = (r['institution'] ?? '').toString().toLowerCase();
-              final q = searchFilter.toLowerCase();
-              return name.contains(q) || phone.contains(q) || inst.contains(q);
-            }).toList();
-
-            return Container(
-              height: MediaQuery.of(sheetContext).size.height * 0.75,
-              padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
-              decoration: BoxDecoration(
-                color: ThemeColors.cardColor,
-                borderRadius: const BorderRadius.vertical(
-                  top: Radius.circular(24),
-                ),
-                border: Border.all(color: ThemeColors.borderCard),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Center(
-                    child: Container(
-                      width: 44,
-                      height: 5,
-                      decoration: BoxDecoration(
-                        color: ThemeColors.ink500.withValues(alpha: 0.3),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Assign Resident',
-                              style: TextStyle(
-                                fontSize: 20,
-                                fontWeight: FontWeight.bold,
-                                color: ThemeColors.ink900,
-                              ),
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              'Target: Room $roomNo • Bed $bedNo',
-                              style: TextStyle(
-                                fontSize: 13,
-                                color: ThemeColors.brand700,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 4,
-                        ),
-                        decoration: BoxDecoration(
-                          color: ThemeColors.mint100,
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: Text(
-                          '${unassigned.length} waiting',
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.bold,
-                            color: ThemeColors.brand700,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
-                  TextField(
-                    onChanged: (val) => setModalState(() => searchFilter = val),
-                    style: TextStyle(color: ThemeColors.ink900, fontSize: 14),
-                    decoration: InputDecoration(
-                      hintText: 'Search by student name or phone...',
-                      hintStyle: TextStyle(
-                        color: ThemeColors.ink500,
-                        fontSize: 13,
-                      ),
-                      prefixIcon: Icon(
-                        Icons.search_rounded,
-                        color: ThemeColors.ink500,
-                        size: 20,
-                      ),
-                      filled: true,
-                      fillColor: ThemeColors.surface,
-                      contentPadding: const EdgeInsets.symmetric(vertical: 12),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                        borderSide: BorderSide(
-                          color: ThemeColors.surfaceContainer,
-                        ),
-                      ),
-                      enabledBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                        borderSide: BorderSide(
-                          color: ThemeColors.surfaceContainer,
-                        ),
-                      ),
-                      focusedBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                        borderSide: BorderSide(
-                          color: ThemeColors.brand700,
-                          width: 1.5,
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  Expanded(
-                    child: filtered.isEmpty
-                        ? Center(
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  Icons.person_search_rounded,
-                                  size: 48,
-                                  color: ThemeColors.ink500.withValues(
-                                    alpha: 0.5,
-                                  ),
-                                ),
-                                const SizedBox(height: 8),
-                                Text(
-                                  'No matching unassigned residents',
-                                  style: TextStyle(
-                                    color: ThemeColors.ink500,
-                                    fontSize: 14,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          )
-                        : ListView.separated(
-                            itemCount: filtered.length,
-                            separatorBuilder: (_, _) => Divider(
-                              height: 1,
-                              color: ThemeColors.surfaceContainer.withValues(
-                                alpha: 0.5,
-                              ),
-                            ),
-                            itemBuilder: (context, index) {
-                              final res = filtered[index];
-                              final resName =
-                                  res['name']?.toString() ?? 'Resident';
-                              final resAvatar = res['avatar_url']?.toString();
-                              final phone =
-                                  res['phone']?.toString() ?? 'No phone';
-                              final inst = res['institution']?.toString();
-
-                              return MotionEntrance(
-                                index: index,
-                                child: ListTile(
-                                  contentPadding: const EdgeInsets.symmetric(
-                                    horizontal: 4,
-                                    vertical: 4,
-                                  ),
-                                  leading: AppAvatar(
-                                    radius: 20,
-                                    imageUrl: resAvatar,
-                                    name: resName,
-                                    backgroundColor: ThemeColors.mint100,
-                                    foregroundColor: ThemeColors.brand700,
-                                    fontSize: 15,
-                                  ),
-                                  title: Text(
-                                    resName,
-                                    style: TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                      fontSize: 14,
-                                      color: ThemeColors.ink900,
-                                    ),
-                                  ),
-                                  subtitle: Row(
-                                    children: [
-                                      Text(
-                                        phone,
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          color: ThemeColors.ink500,
-                                        ),
-                                      ),
-                                      if (inst != null && inst.isNotEmpty) ...[
-                                        Text(
-                                          ' • ',
-                                          style: TextStyle(
-                                            color: ThemeColors.ink500,
-                                          ),
-                                        ),
-                                        Flexible(
-                                          child: Text(
-                                            inst,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: TextStyle(
-                                              fontSize: 11,
-                                              color: ThemeColors.brand700,
-                                              fontWeight: FontWeight.w500,
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                    ],
-                                  ),
-                                  trailing: MotionPress(
-                                    child: ElevatedButton(
-                                      onPressed: () =>
-                                          Navigator.pop(sheetContext, res),
-                                      style: ElevatedButton.styleFrom(
-                                        backgroundColor: ThemeColors.brand700,
-                                        foregroundColor: Theme.of(context)
-                                            .colorScheme
-                                            .onPrimary,
-                                        elevation: 0,
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 14,
-                                          vertical: 8,
-                                        ),
-                                        shape: RoundedRectangleBorder(
-                                          borderRadius: BorderRadius.circular(
-                                            10,
-                                          ),
-                                        ),
-                                      ),
-                                      child: const Text(
-                                        'Assign',
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.bold,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              );
-                            },
-                          ),
-                  ),
-                ],
-              ),
-            );
-          },
-        );
-      },
+    final selectedResident = await showAssignResidentForBedSheet(
+      context,
+      roomNumber: roomNo,
+      bedNumber: bedNumber,
+      snapshotListenable: _snapshotNotifier,
+      actionsDisabledListenable: _actionsDisabledNotifier,
     );
+    if (selectedResident == null || !mounted || _isUpdatingRoom) return;
 
-    if (selectedResident != null && mounted) {
-      if (_isUpdatingRoom) return;
-      setState(() => _isUpdatingRoom = true);
-      _roomActionState.begin();
-      try {
-        final resId = selectedResident['id'];
+    final resId = (selectedResident['id'] ?? '').toString().trim();
+    final resName = nonEmptyTrimmed(selectedResident['name']) ?? 'Resident';
+    if (resId.isEmpty) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(content: Text('Invalid resident record selected.')),
+        );
+      return;
+    }
 
-        final existing = _getOccupant(roomNo, bedNo);
-        if (existing != null) {
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text(
-                  'Error: Bed already occupied by ${existing['name']}',
-                ),
-              ),
-            );
-          }
-          return;
-        }
-
-        final data = await _supabase
-            .from('profiles')
-            .update({'room_no': roomNo, 'bed_no': bedNo})
-            .eq('id', resId)
-            .select('id')
-            .timeout(const Duration(seconds: 15));
-
-        if (data.isEmpty) {
-          throw Exception(
-            'Update failed. Permission denied or profile not found.',
-          );
-        }
-
-        try {
-          final roomRow = await _supabase
-              .from('rooms')
-              .select('id')
-              .eq('room_number', roomNo)
-              .maybeSingle()
-              .timeout(const Duration(seconds: 15));
-          if (roomRow != null) {
-            final roomId = roomRow['id'];
-            await _supabase
-                .from('beds')
-                .update({'is_occupied': true, 'resident_id': resId})
-                .eq('room_id', roomId)
-                .eq('bed_identifier', bedNo)
-                .timeout(const Duration(seconds: 15));
-          }
-        } catch (_) {}
-
-        _roomActionState.succeed();
-        await _fetchData();
-        try {
-          await AdminActionsBus.instance.broadcast('room_updated');
-        } catch (e) {
-          reportAppError(e, source: 'Room update notification');
-        }
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              backgroundColor: ThemeColors.brand700,
-              content: Text(
-                '${selectedResident['name']} successfully assigned to Room $roomNo • Bed $bedNo',
-              ),
+    final existing = _snapshot.occupantFor(roomNo, bedNumber);
+    if (existing != null) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              'Error: Bed already occupied by ${existing['name'] ?? 'another resident'}',
             ),
-          );
-        }
-      } catch (e) {
-        if (mounted) {
-          _handleRoomFailure(e, 'Could not assign this bed.');
-        }
-      } finally {
-        if (mounted) setState(() => _isUpdatingRoom = false);
+          ),
+        );
+      return;
+    }
+
+    await _executeAssignBed(
+      residentId: resId,
+      residentName: resName,
+      roomNumber: roomNo,
+      bedIdentifier: bedIdentifier,
+      bedDisplayNumber: bedNumber,
+    );
+  }
+
+  Future<void> _assignSpecificResidentToBedImpl(
+    Map<String, dynamic> resident,
+  ) async {
+    if (!mounted || _isUpdatingRoom) return;
+    final resId = (resident['id'] ?? '').toString().trim();
+    final resName = nonEmptyTrimmed(resident['name']) ?? 'Resident';
+    if (resId.isEmpty) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(content: Text('Invalid resident record selected.')),
+        );
+      return;
+    }
+
+    if (_snapshot.allVacantBeds().isEmpty) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text('No vacant beds available in the hostel.'),
+          ),
+        );
+      return;
+    }
+
+    final selectedSlot = await showAssignBedForResidentSheet(
+      context,
+      resident: resident,
+      snapshotListenable: _snapshotNotifier,
+      actionsDisabledListenable: _actionsDisabledNotifier,
+    );
+    if (selectedSlot == null || !mounted || _isUpdatingRoom) return;
+
+    await _executeAssignBed(
+      residentId: resId,
+      residentName: resName,
+      roomNumber: selectedSlot.roomNumber,
+      bedIdentifier: selectedSlot.bedIdentifier,
+      bedDisplayNumber: selectedSlot.bedNumber,
+    );
+  }
+
+  Future<void> _executeAssignBed({
+    required String residentId,
+    required String residentName,
+    required String roomNumber,
+    required String bedIdentifier,
+    required String bedDisplayNumber,
+  }) async {
+    setState(() => _isUpdatingRoom = true);
+    _syncActionState();
+    _roomActionState.begin();
+    final palette = AppPalette.of(context);
+    try {
+      await _repository.assignBed(
+        residentId: residentId,
+        roomNumber: roomNumber,
+        bedIdentifier: bedIdentifier,
+      );
+      _roomActionState.succeed();
+      await _fetchData();
+      if (!mounted) return;
+      setState(() {
+        _isUpdatingRoom = false;
+        _isChoosingRoom = false;
+      });
+      _syncActionState();
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            backgroundColor: palette.brand700,
+            content: Text(
+              '$residentName successfully assigned to Room $roomNumber \u2022 Bed $bedDisplayNumber',
+            ),
+          ),
+        );
+      unawaited(
+        _repository.broadcastRoomUpdated().catchError((Object e, StackTrace s) {
+          reportAppError(e, source: 'Room update notification', stackTrace: s);
+        }),
+      );
+    } catch (e) {
+      if (mounted) {
+        _handleRoomFailure(e, 'Could not assign this bed.');
+      }
+    } finally {
+      if (mounted && _isUpdatingRoom) {
+        setState(() => _isUpdatingRoom = false);
+        _syncActionState();
       }
     }
   }
@@ -637,134 +431,60 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
     String bedNo,
   ) async {
     if (!mounted || _isUpdatingRoom) return;
-    final confirm = await showMotionDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: ThemeColors.surface0,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: Row(
-          children: [
-            Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: ThemeColors.statusDanger.withValues(alpha: 0.1),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Icon(
-                Icons.person_remove_rounded,
-                color: ThemeColors.statusDanger,
-                size: 22,
-              ),
-            ),
-            const SizedBox(width: 12),
-            Text(
-              'Vacate Bed?',
-              style: TextStyle(
-                color: ThemeColors.ink900,
-                fontSize: 18,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-          ],
-        ),
-        content: Text(
-          'Remove ${occupant['name'] ?? 'resident'} from Room $roomNo • Bed $bedNo?\n\nThis will mark the bed as vacant and make it available for another resident.',
-          style: TextStyle(color: ThemeColors.ink700, fontSize: 14),
-        ),
-        actions: [
-          MotionPress(
-            child: TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: Text(
-                'Cancel',
-                style: TextStyle(
-                  color: ThemeColors.ink500,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-            ),
-          ),
-          MotionPress(
-            child: ElevatedButton(
-              onPressed: () => Navigator.pop(context, true),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.statusDanger,
-                foregroundColor: Colors.white,
-                elevation: 0,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(10),
-                ),
-              ),
-              child: const Text(
-                'Vacate Bed',
-                style: TextStyle(fontWeight: FontWeight.bold),
-              ),
-            ),
-          ),
-        ],
-      ),
+    final residentName = nonEmptyTrimmed(occupant['name']) ?? 'resident';
+    final occupantId = (occupant['id'] ?? '').toString().trim();
+    if (occupantId.isEmpty) return;
+
+    final confirm = await showConfirmVacateDialog(
+      context,
+      residentName: residentName,
+      roomNumber: roomNo,
+      bedNumber: bedNo,
     );
+    if (confirm != true || !mounted || _isUpdatingRoom) return;
 
-    if (confirm == true && mounted) {
-      if (_isUpdatingRoom) return;
-      setState(() => _isUpdatingRoom = true);
-      _roomActionState.begin();
-      try {
-        final occupantId = occupant['id'];
+    final expectedRoom = nonEmptyTrimmed(occupant['room_no']) ?? roomNo;
+    final expectedBed = nonEmptyTrimmed(occupant['bed_no']) ?? bedNo;
 
-        final data = await _supabase
-            .from('profiles')
-            .update({'room_no': null, 'bed_no': null})
-            .eq('id', occupantId)
-            .select('id')
-            .timeout(const Duration(seconds: 15));
-
-        if (data.isEmpty) {
-          throw Exception(
-            'Update failed. Permission denied or profile not found.',
-          );
-        }
-
-        try {
-          final roomRow = await _supabase
-              .from('rooms')
-              .select('id')
-              .eq('room_number', roomNo)
-              .maybeSingle()
-              .timeout(const Duration(seconds: 15));
-          if (roomRow != null) {
-            final roomId = roomRow['id'];
-            await _supabase
-                .from('beds')
-                .update({'is_occupied': false, 'resident_id': null})
-                .eq('room_id', roomId)
-                .eq('bed_identifier', bedNo)
-                .timeout(const Duration(seconds: 15));
-          }
-        } catch (_) {}
-
-        _roomActionState.succeed();
-        await _fetchData();
-        try {
-          await AdminActionsBus.instance.broadcast('room_updated');
-        } catch (e) {
-          reportAppError(e, source: 'Room update notification');
-        }
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                '${occupant['name']} removed from Room $roomNo • Bed $bedNo',
-              ),
+    setState(() => _isUpdatingRoom = true);
+    _syncActionState();
+    _roomActionState.begin();
+    try {
+      await _repository.vacateBed(
+        residentId: occupantId,
+        expectedRoom: expectedRoom,
+        expectedBed: expectedBed,
+      );
+      _roomActionState.succeed();
+      await _fetchData();
+      if (!mounted) return;
+      setState(() {
+        _isUpdatingRoom = false;
+        _isChoosingRoom = false;
+      });
+      _syncActionState();
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              '$residentName removed from Room $roomNo \u2022 Bed $bedNo',
             ),
-          );
-        }
-      } catch (e) {
-        if (mounted) {
-          _handleRoomFailure(e, 'Could not vacate this bed.');
-        }
-      } finally {
-        if (mounted) setState(() => _isUpdatingRoom = false);
+          ),
+        );
+      unawaited(
+        _repository.broadcastRoomUpdated().catchError((Object e, StackTrace s) {
+          reportAppError(e, source: 'Room update notification', stackTrace: s);
+        }),
+      );
+    } catch (e) {
+      if (mounted) {
+        _handleRoomFailure(e, 'Could not vacate this bed.');
+      }
+    } finally {
+      if (mounted && _isUpdatingRoom) {
+        setState(() => _isUpdatingRoom = false);
+        _syncActionState();
       }
     }
   }
@@ -775,1121 +495,188 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
     String currentBed,
   ) async {
     if (!mounted || _isUpdatingRoom) return;
-    final vacantBeds = _getAllVacantBeds();
+    final occupantId = (occupant['id'] ?? '').toString().trim();
+    final residentName = nonEmptyTrimmed(occupant['name']) ?? 'Resident';
+    if (occupantId.isEmpty) return;
 
-    if (vacantBeds.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Hostel is at 100% capacity! No vacant beds available to transfer.',
+    if (_snapshot.allVacantBeds().isEmpty) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Hostel is at 100% capacity! No vacant beds available to transfer.',
+            ),
           ),
-        ),
-      );
+        );
       return;
     }
 
-    final targetBed = await showMotionBottomSheet<Map<String, dynamic>>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (sheetContext) {
-        return Container(
-          height: MediaQuery.of(sheetContext).size.height * 0.7,
-          padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
-          decoration: BoxDecoration(
-            color: ThemeColors.cardColor,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-            border: Border.all(color: ThemeColors.borderCard),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Center(
-                child: Container(
-                  width: 44,
-                  height: 5,
-                  decoration: BoxDecoration(
-                    color: ThemeColors.ink500.withValues(alpha: 0.3),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Transfer Resident',
-                          style: TextStyle(
-                            fontSize: 20,
-                            fontWeight: FontWeight.bold,
-                            color: ThemeColors.ink900,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          'Moving: ${occupant['name']} (Currently in $currentRoom • Bed $currentBed)',
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: ThemeColors.brand700,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 4,
-                    ),
-                    decoration: BoxDecoration(
-                      color: ThemeColors.mint100,
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Text(
-                      '${vacantBeds.length} vacant',
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.bold,
-                        color: ThemeColors.brand700,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 16),
-              Text(
-                'SELECT DESTINATION BED',
-                style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.bold,
-                  letterSpacing: 0.8,
-                  color: ThemeColors.ink500,
-                ),
-              ),
-              const SizedBox(height: 10),
-              Expanded(
-                child: ListView.separated(
-                  itemCount: vacantBeds.length,
-                  separatorBuilder: (_, _) => Divider(
-                    height: 1,
-                    color: ThemeColors.surfaceContainer.withValues(alpha: 0.5),
-                  ),
-                  itemBuilder: (context, index) {
-                    final item = vacantBeds[index];
-                    final targetRoomNo = item['room_number'] as String;
-                    final targetBedNo = item['bed_number'] as String;
-                    final floorName = item['floor_name'] as String;
-                    final roomType = item['room_type'] as String;
+    final targetBed = await showTransferBedSheet(
+      context,
+      occupant: occupant,
+      currentRoom: currentRoom,
+      currentBed: currentBed,
+      snapshotListenable: _snapshotNotifier,
+      actionsDisabledListenable: _actionsDisabledNotifier,
+    );
+    if (targetBed == null || !mounted) return;
 
-                    return MotionEntrance(
-                      index: index,
-                      child: ListTile(
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 4,
-                          vertical: 2,
-                        ),
-                        leading: Container(
-                          padding: const EdgeInsets.all(10),
-                          decoration: BoxDecoration(
-                            color: ThemeColors.mint100,
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: Icon(
-                            Icons.meeting_room_rounded,
-                            color: ThemeColors.brand700,
-                            size: 20,
-                          ),
-                        ),
-                        title: Text(
-                          'Room $targetRoomNo • Bed $targetBedNo',
-                          style: TextStyle(
-                            fontWeight: FontWeight.bold,
-                            fontSize: 14,
-                            color: ThemeColors.ink900,
-                          ),
-                        ),
-                        subtitle: Text(
-                          '$floorName • $roomType',
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: ThemeColors.ink500,
-                          ),
-                        ),
-                        trailing: MotionPress(
-                          child: ElevatedButton(
-                            onPressed: () => Navigator.pop(sheetContext, item),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: ThemeColors.brand700,
-                              foregroundColor: Theme.of(context)
-                                  .colorScheme
-                                  .onPrimary,
-                              elevation: 0,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 14,
-                                vertical: 8,
-                              ),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(10),
-                              ),
-                            ),
-                            child: const Text(
-                              'Select',
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    );
-                  },
-                ),
-              ),
-            ],
+    final confirm = await showConfirmTransferDialog(
+      context,
+      residentName: residentName,
+      fromRoom: currentRoom,
+      fromBed: currentBed,
+      toRoom: targetBed.roomNumber,
+      toBed: targetBed.bedNumber,
+    );
+    if (confirm != true || !mounted || _isUpdatingRoom) return;
+
+    final fromRoom = nonEmptyTrimmed(occupant['room_no']) ?? currentRoom;
+    final fromBed = nonEmptyTrimmed(occupant['bed_no']) ?? currentBed;
+
+    setState(() => _isUpdatingRoom = true);
+    _syncActionState();
+    _roomActionState.begin();
+    final palette = AppPalette.of(context);
+    try {
+      await _repository.transferBed(
+        residentId: occupantId,
+        fromRoom: fromRoom,
+        fromBed: fromBed,
+        toRoom: targetBed.roomNumber,
+        toBed: targetBed.bedIdentifier,
+      );
+      _roomActionState.succeed();
+      await _fetchData();
+      if (!mounted) return;
+      setState(() {
+        _isUpdatingRoom = false;
+        _isChoosingRoom = false;
+      });
+      _syncActionState();
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            backgroundColor: palette.brand700,
+            content: Text(
+              '$residentName transferred to Room ${targetBed.roomNumber} \u2022 Bed ${targetBed.bedNumber}',
+            ),
           ),
         );
-      },
-    );
-
-    if (targetBed != null && mounted) {
-      final toRoom = targetBed['room_number'] as String;
-      final toBed = targetBed['bed_number'] as String;
-
-      final confirm = await showMotionDialog<bool>(
-        context: context,
-        builder: (context) => AlertDialog(
-          backgroundColor: ThemeColors.surface0,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(20),
-          ),
-          title: Text(
-            'Confirm Transfer',
-            style: TextStyle(
-              color: ThemeColors.ink900,
-              fontWeight: FontWeight.bold,
-            ),
-          ),
-          content: Text(
-            'Transfer ${occupant['name']} from Room $currentRoom Bed $currentBed to Room $toRoom Bed $toBed?',
-            style: TextStyle(color: ThemeColors.ink700, fontSize: 14),
-          ),
-          actions: [
-            MotionPress(
-              child: TextButton(
-                onPressed: () => Navigator.pop(context, false),
-                child: Text(
-                  'Cancel',
-                  style: TextStyle(color: ThemeColors.ink500),
-                ),
-              ),
-            ),
-            MotionPress(
-              child: ElevatedButton(
-                onPressed: () => Navigator.pop(context, true),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: ThemeColors.brand700,
-                  foregroundColor: Theme.of(context).colorScheme.onPrimary,
-                ),
-                child: const Text('Confirm Transfer'),
-              ),
-            ),
-          ],
-        ),
+      unawaited(
+        _repository.broadcastRoomUpdated().catchError((Object e, StackTrace s) {
+          reportAppError(e, source: 'Room update notification', stackTrace: s);
+        }),
       );
-
-      if (confirm == true && mounted) {
-        if (_isUpdatingRoom) return;
-        setState(() => _isUpdatingRoom = true);
-        _roomActionState.begin();
-        try {
-          final resId = occupant['id'];
-
-          final data = await _supabase
-              .from('profiles')
-              .update({'room_no': toRoom, 'bed_no': toBed})
-              .eq('id', resId)
-              .select('id')
-              .timeout(const Duration(seconds: 15));
-
-          if (data.isEmpty) {
-            throw Exception(
-              'Update failed. Profile not found or permission denied.',
-            );
-          }
-
-          try {
-            final oldRoomRow = await _supabase
-                .from('rooms')
-                .select('id')
-                .eq('room_number', currentRoom)
-                .maybeSingle()
-                .timeout(const Duration(seconds: 15));
-            if (oldRoomRow != null) {
-              await _supabase
-                  .from('beds')
-                  .update({'is_occupied': false, 'resident_id': null})
-                  .eq('room_id', oldRoomRow['id'])
-                  .eq('bed_identifier', currentBed)
-                  .timeout(const Duration(seconds: 15));
-            }
-            final newRoomRow = await _supabase
-                .from('rooms')
-                .select('id')
-                .eq('room_number', toRoom)
-                .maybeSingle()
-                .timeout(const Duration(seconds: 15));
-            if (newRoomRow != null) {
-              await _supabase
-                  .from('beds')
-                  .update({'is_occupied': true, 'resident_id': resId})
-                  .eq('room_id', newRoomRow['id'])
-                  .eq('bed_identifier', toBed)
-                  .timeout(const Duration(seconds: 15));
-            }
-          } catch (_) {}
-
-          _roomActionState.succeed();
-          await _fetchData();
-          try {
-            await AdminActionsBus.instance.broadcast('room_updated');
-          } catch (e) {
-            reportAppError(e, source: 'Room update notification');
-          }
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                backgroundColor: ThemeColors.brand700,
-                content: Text(
-                  '${occupant['name']} transferred to Room $toRoom • Bed $toBed',
-                ),
-              ),
-            );
-          }
-        } catch (e) {
-          if (mounted) {
-            _handleRoomFailure(e, 'Could not transfer this resident.');
-          }
-        } finally {
-          if (mounted) setState(() => _isUpdatingRoom = false);
-        }
+    } catch (e) {
+      if (mounted) {
+        _handleRoomFailure(e, 'Could not transfer this resident.');
+      }
+    } finally {
+      if (mounted && _isUpdatingRoom) {
+        setState(() => _isUpdatingRoom = false);
+        _syncActionState();
       }
     }
   }
 
-  // --- MODALS ---
-
-  void _showResidentManagementSheet(
+  Future<void> _openResidentManagement(
     Map<String, dynamic> occupant,
     String roomNo,
     String bedNo,
-  ) {
-    final name = occupant['name']?.toString() ?? 'Resident';
-    final avatar = occupant['avatar_url']?.toString();
-    final phone = occupant['phone']?.toString() ?? 'Not provided';
-    final guardianName = occupant['guardian_name']?.toString();
-    final guardianPhone = occupant['guardian_phone']?.toString();
-    final inst = occupant['institution']?.toString();
-    final depositPaid = occupant['deposit_paid'] == true;
-
-    showMotionBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (context) {
-        return Container(
-          padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
-          decoration: BoxDecoration(
-            color: ThemeColors.cardColor,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-            border: Border.all(color: ThemeColors.borderCard),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Center(
-                child: Container(
-                  width: 44,
-                  height: 5,
-                  decoration: BoxDecoration(
-                    color: ThemeColors.ink500.withValues(alpha: 0.3),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 20),
-              Row(
-                children: [
-                  AppAvatar(
-                    radius: 28,
-                    imageUrl: avatar,
-                    name: name,
-                    backgroundColor: ThemeColors.mint100,
-                    foregroundColor: ThemeColors.brand700,
-                    fontSize: 22,
-                  ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          name,
-                          style: TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.bold,
-                            color: ThemeColors.ink900,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        Row(
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 3,
-                              ),
-                              decoration: BoxDecoration(
-                                color: ThemeColors.mint100,
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                              child: Text(
-                                'Room $roomNo • Bed $bedNo',
-                                style: TextStyle(
-                                  color: ThemeColors.brand700,
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ),
-                            if (inst != null && inst.isNotEmpty) ...[
-                              const SizedBox(width: 6),
-                              Flexible(
-                                child: Text(
-                                  inst,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    color: ThemeColors.ink500,
-                                    fontSize: 12,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 20),
-              Container(
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: ThemeColors.surface,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: ThemeColors.borderCard),
-                ),
-                child: Column(
-                  children: [
-                    Row(
-                      children: [
-                        Icon(
-                          Icons.phone_rounded,
-                          size: 18,
-                          color: ThemeColors.ink500,
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Text(
-                            phone,
-                            style: TextStyle(
-                              color: ThemeColors.ink900,
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                        if (phone != 'Not provided') ...[
-                          MotionPress(
-                            child: IconButton(
-                              icon: Icon(
-                                Icons.call,
-                                size: 18,
-                                color: ThemeColors.brand700,
-                              ),
-                              onPressed: () => _makePhoneCall(phone),
-                              tooltip: 'Call Resident',
-                              visualDensity: VisualDensity.compact,
-                            ),
-                          ),
-                          MotionPress(
-                            child: IconButton(
-                              icon: const Icon(
-                                Icons.chat,
-                                size: 18,
-                                color: Colors.green,
-                              ),
-                              onPressed: () => _launchWhatsApp(phone, name),
-                              tooltip: 'WhatsApp',
-                              visualDensity: VisualDensity.compact,
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                    if (guardianPhone != null && guardianPhone.isNotEmpty) ...[
-                      Divider(color: ThemeColors.surfaceContainer, height: 16),
-                      Row(
-                        children: [
-                          Icon(
-                            Icons.family_restroom_rounded,
-                            size: 18,
-                            color: ThemeColors.ink500,
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'Guardian: ${guardianName ?? 'Parent'}',
-                                  style: TextStyle(
-                                    color: ThemeColors.ink900,
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                ),
-                                Text(
-                                  guardianPhone,
-                                  style: TextStyle(
-                                    color: ThemeColors.ink500,
-                                    fontSize: 11,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          MotionPress(
-                            child: IconButton(
-                              icon: Icon(
-                                Icons.call,
-                                size: 18,
-                                color: ThemeColors.brand700,
-                              ),
-                              onPressed: () => _makePhoneCall(guardianPhone),
-                              tooltip: 'Call Guardian',
-                              visualDensity: VisualDensity.compact,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                    Divider(color: ThemeColors.surfaceContainer, height: 16),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          'Security Deposit Status',
-                          style: TextStyle(
-                            color: ThemeColors.ink700,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 3,
-                          ),
-                          decoration: BoxDecoration(
-                            color: depositPaid
-                                ? ThemeColors.mint100
-                                : ThemeColors.warningBg,
-                            borderRadius: BorderRadius.circular(6),
-                          ),
-                          child: Text(
-                            depositPaid ? 'PAID' : 'PENDING',
-                            style: TextStyle(
-                              fontSize: 10,
-                              fontWeight: FontWeight.bold,
-                              color: depositPaid
-                                  ? ThemeColors.brand700
-                                  : ThemeColors.statusWarning,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 20),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: () {
-                        Navigator.pop(context);
-                        _transferResident(occupant, roomNo, bedNo);
-                      },
-                      icon: Icon(
-                        Icons.swap_horiz_rounded,
-                        size: 18,
-                        color: ThemeColors.brand700,
-                      ),
-                      label: Text(
-                        'Transfer Bed',
-                        style: TextStyle(
-                          color: ThemeColors.brand700,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      style: OutlinedButton.styleFrom(
-                        side: BorderSide(color: ThemeColors.brand700),
-                        padding: const EdgeInsets.symmetric(vertical: 12),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: ElevatedButton.icon(
-                      onPressed: () {
-                        Navigator.pop(context);
-                        _unassignResident(occupant, roomNo, bedNo);
-                      },
-                      icon: const Icon(Icons.person_remove_rounded, size: 18),
-                      label: const Text(
-                        'Vacate Bed',
-                        style: TextStyle(fontWeight: FontWeight.bold),
-                      ),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: AppColors.statusDanger,
-                        foregroundColor: Colors.white,
-                        elevation: 0,
-                        padding: const EdgeInsets.symmetric(vertical: 12),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        );
-      },
+  ) async {
+    final action = await showResidentManagementSheet(
+      context,
+      occupant: occupant,
+      roomNumber: roomNo,
+      bedNumber: bedNo,
+      snapshotListenable: _snapshotNotifier,
+      actionsDisabledListenable: _actionsDisabledNotifier,
+      onCall: _makePhoneCall,
+      onWhatsApp: _launchWhatsApp,
     );
-  }
-
-  void _showRoomDetailsSheet(
-    Map<String, dynamic> room,
-    Map<String, dynamic> floor,
-  ) {
-    final roomNo = room['room_number'] as String;
-    final capacity = room['capacity'] as int;
-    final roomType = room['type'] as String;
-    final floorName = floor['floor_name'] as String;
-
-    final List<Map<String, dynamic>> roomOccupants = [];
-    int vacantCount = 0;
-
-    for (int i = 1; i <= capacity; i++) {
-      final bedNo = '$i';
-      final occ = _getOccupant(roomNo, bedNo);
-      if (occ != null) {
-        roomOccupants.add({...occ, 'bed_number': bedNo});
-      } else {
-        vacantCount++;
-      }
+    if (!mounted || action == null) return;
+    switch (action) {
+      case ResidentSheetAction.transfer:
+        await _transferResident(occupant, roomNo, bedNo);
+      case ResidentSheetAction.vacate:
+        await _unassignResident(occupant, roomNo, bedNo);
     }
-
-    showMotionBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (context) {
-        return Container(
-          height: MediaQuery.of(context).size.height * 0.7,
-          padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
-          decoration: BoxDecoration(
-            color: ThemeColors.cardColor,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-            border: Border.all(color: ThemeColors.borderCard),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Center(
-                child: Container(
-                  width: 44,
-                  height: 5,
-                  decoration: BoxDecoration(
-                    color: ThemeColors.ink500.withValues(alpha: 0.3),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Room $roomNo Overview',
-                          style: TextStyle(
-                            fontSize: 20,
-                            fontWeight: FontWeight.bold,
-                            color: ThemeColors.ink900,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          '$floorName • $roomType ($capacity Beds)',
-                          style: TextStyle(
-                            fontSize: 13,
-                            color: ThemeColors.ink500,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 5,
-                    ),
-                    decoration: BoxDecoration(
-                      color: vacantCount == 0
-                          ? ThemeColors.surfaceContainer
-                          : ThemeColors.mint100,
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Text(
-                      vacantCount == 0
-                          ? 'FULLY OCCUPIED'
-                          : '$vacantCount VACANT',
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.bold,
-                        color: vacantCount == 0
-                            ? ThemeColors.ink500
-                            : ThemeColors.brand700,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 16),
-              Text(
-                'ROOMMATES & BED ALLOCATION',
-                style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.bold,
-                  letterSpacing: 0.8,
-                  color: ThemeColors.ink500,
-                ),
-              ),
-              const SizedBox(height: 10),
-              Expanded(
-                child: ListView.separated(
-                  itemCount: capacity,
-                  separatorBuilder: (_, _) => Divider(
-                    height: 1,
-                    color: ThemeColors.surfaceContainer.withValues(alpha: 0.5),
-                  ),
-                  itemBuilder: (context, index) {
-                    final bedNo = '${index + 1}';
-                    final occ = _getOccupant(roomNo, bedNo);
-
-                    if (occ != null) {
-                      final name = occ['name']?.toString() ?? 'Resident';
-                      final phone = occ['phone']?.toString() ?? 'No phone';
-                      final avatar = occ['avatar_url']?.toString();
-
-                      return MotionEntrance(
-                        index: index,
-                        child: ListTile(
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 4,
-                            vertical: 2,
-                          ),
-                          leading: AppAvatar(
-                            radius: 18,
-                            imageUrl: avatar,
-                            name: name,
-                            backgroundColor: ThemeColors.mint100,
-                            foregroundColor: ThemeColors.brand700,
-                            fontSize: 13,
-                          ),
-                          title: Row(
-                            children: [
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
-                                  vertical: 2,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: ThemeColors.mint100,
-                                  borderRadius: BorderRadius.circular(6),
-                                ),
-                                child: Text(
-                                  'Bed $bedNo',
-                                  style: TextStyle(
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.bold,
-                                    color: ThemeColors.brand700,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  name,
-                                  style: TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 13,
-                                    color: ThemeColors.ink900,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          subtitle: Text(
-                            phone,
-                            style: TextStyle(
-                              fontSize: 11,
-                              color: ThemeColors.ink500,
-                            ),
-                          ),
-                          trailing: MotionPress(
-                            child: IconButton(
-                              icon: Icon(
-                                Icons.more_vert_rounded,
-                                color: ThemeColors.ink500,
-                                size: 20,
-                              ),
-                              onPressed: () {
-                                Navigator.pop(context);
-                                _showResidentManagementSheet(
-                                  occ,
-                                  roomNo,
-                                  bedNo,
-                                );
-                              },
-                            ),
-                          ),
-                        ),
-                      );
-                    } else {
-                      return ListTile(
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 4,
-                          vertical: 2,
-                        ),
-                        leading: Container(
-                          padding: const EdgeInsets.all(8),
-                          decoration: BoxDecoration(
-                            color: ThemeColors.surface,
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: Icon(
-                            Icons.single_bed_outlined,
-                            color: ThemeColors.ink500,
-                            size: 18,
-                          ),
-                        ),
-                        title: Row(
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 2,
-                              ),
-                              decoration: BoxDecoration(
-                                color: ThemeColors.surfaceContainer,
-                                borderRadius: BorderRadius.circular(6),
-                              ),
-                              child: Text(
-                                'Bed $bedNo',
-                                style: TextStyle(
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.bold,
-                                  color: ThemeColors.ink500,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                'Vacant Spot',
-                                style: TextStyle(
-                                  color: ThemeColors.ink500,
-                                  fontSize: 13,
-                                  fontStyle: FontStyle.italic,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        trailing: TextButton.icon(
-                          onPressed: () {
-                            Navigator.pop(context);
-                            _assignResident(roomNo, bedNo);
-                          },
-                          icon: Icon(
-                            Icons.add,
-                            size: 14,
-                            color: ThemeColors.brand700,
-                          ),
-                          label: Text(
-                            'Assign',
-                            style: TextStyle(
-                              color: ThemeColors.brand700,
-                              fontSize: 12,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ),
-                      );
-                    }
-                  },
-                ),
-              ),
-            ],
-          ),
-        );
-      },
-    );
   }
 
-  void _showUnassignedResidentsSheet() {
-    final unassigned = _unassignedResidents;
-
-    showMotionBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (context) {
-        return Container(
-          height: MediaQuery.of(context).size.height * 0.75,
-          padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
-          decoration: BoxDecoration(
-            color: ThemeColors.cardColor,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-            border: Border.all(color: ThemeColors.borderCard),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Center(
-                child: Container(
-                  width: 44,
-                  height: 5,
-                  decoration: BoxDecoration(
-                    color: ThemeColors.ink500.withValues(alpha: 0.3),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Unassigned Residents',
-                          style: TextStyle(
-                            fontSize: 20,
-                            fontWeight: FontWeight.bold,
-                            color: ThemeColors.ink900,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          '${unassigned.length} residents awaiting room allocation',
-                          style: TextStyle(
-                            fontSize: 13,
-                            color: ThemeColors.ink500,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 4,
-                    ),
-                    decoration: BoxDecoration(
-                      color: ThemeColors.warningBg,
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Text(
-                      'ACTION NEEDED',
-                      style: TextStyle(
-                        fontSize: 10,
-                        fontWeight: FontWeight.bold,
-                        color: ThemeColors.statusWarning,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 16),
-              Expanded(
-                child: unassigned.isEmpty
-                    ? Center(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Icons.check_circle_outline_rounded,
-                              size: 48,
-                              color: ThemeColors.brand700,
-                            ),
-                            const SizedBox(height: 8),
-                            Text(
-                              'All residents have rooms assigned!',
-                              style: TextStyle(
-                                fontWeight: FontWeight.bold,
-                                color: ThemeColors.ink900,
-                              ),
-                            ),
-                          ],
-                        ),
-                      )
-                    : ListView.separated(
-                        itemCount: unassigned.length,
-                        separatorBuilder: (_, _) => Divider(
-                          height: 1,
-                          color: ThemeColors.surfaceContainer.withValues(
-                            alpha: 0.5,
-                          ),
-                        ),
-                        itemBuilder: (context, index) {
-                          final res = unassigned[index];
-                          final name = res['name']?.toString() ?? 'Resident';
-                          final phone = res['phone']?.toString() ?? 'No phone';
-                          final avatar = res['avatar_url']?.toString();
-                          final inst = res['institution']?.toString();
-
-                          return MotionEntrance(
-                            index: index,
-                            child: ListTile(
-                              contentPadding: const EdgeInsets.symmetric(
-                                horizontal: 4,
-                                vertical: 4,
-                              ),
-                              leading: AppAvatar(
-                                radius: 20,
-                                imageUrl: avatar,
-                                name: name,
-                                backgroundColor: ThemeColors.mint100,
-                                foregroundColor: ThemeColors.brand700,
-                              ),
-                              title: Text(
-                                name,
-                                style: TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 14,
-                                  color: ThemeColors.ink900,
-                                ),
-                              ),
-                              subtitle: Text(
-                                '$phone${inst != null && inst.isNotEmpty ? ' • $inst' : ''}',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: ThemeColors.ink500,
-                                ),
-                              ),
-                              trailing: MotionPress(
-                                child: ElevatedButton(
-                                  onPressed: () {
-                                    Navigator.pop(context);
-                                    final vacant = _getAllVacantBeds();
-                                    if (vacant.isNotEmpty) {
-                                      _assignResident(
-                                        vacant.first['room_number'],
-                                        vacant.first['bed_number'],
-                                      );
-                                    } else {
-                                      ScaffoldMessenger.of(context)
-                                          .showSnackBar(
-                                            const SnackBar(
-                                              content: Text(
-                                                'No vacant beds available in the hostel.',
-                                              ),
-                                            ),
-                                          );
-                                    }
-                                  },
-                                  style: ElevatedButton.styleFrom(
-                                    backgroundColor: ThemeColors.brand700,
-                                    foregroundColor: Theme.of(context)
-                                        .colorScheme
-                                        .onPrimary,
-                                    elevation: 0,
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 14,
-                                      vertical: 8,
-                                    ),
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(10),
-                                    ),
-                                  ),
-                                  child: const Text(
-                                    'Assign Room',
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.bold,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-              ),
-            ],
-          ),
-        );
-      },
+  Future<void> _openRoomDetails(String roomNumber) async {
+    final action = await showRoomDetailsSheet(
+      context,
+      roomNumber: roomNumber,
+      snapshotListenable: _snapshotNotifier,
+      actionsDisabledListenable: _actionsDisabledNotifier,
     );
+    if (!mounted || action == null) return;
+    switch (action) {
+      case ManageRoomOccupantAction():
+        await _openResidentManagement(
+          action.occupant,
+          action.roomNumber,
+          action.bedNumber,
+        );
+      case AssignRoomBedAction():
+        await _assignResident(
+          action.roomNumber,
+          action.bedIdentifier,
+          action.bedNumber,
+        );
+    }
   }
 
-  // --- EXTERNAL UTILITIES ---
+  Future<void> _openUnassignedResidents() async {
+    final selectedResident = await showUnassignedResidentsSheet(
+      context,
+      snapshotListenable: _snapshotNotifier,
+      actionsDisabledListenable: _actionsDisabledNotifier,
+    );
+    if (!mounted || selectedResident == null) return;
+    if (selectedResident['_no_vacant_beds'] == true) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text('No vacant beds available in the hostel.'),
+          ),
+        );
+      return;
+    }
+    await _assignSpecificResidentToBed(selectedResident);
+  }
 
   Future<void> _makePhoneCall(String phone) async {
-    final cleanPhone = phone.replaceAll(RegExp(r'[^0-9+]'), '');
-    final uri = Uri.parse('tel:$cleanPhone');
-    await _launchExternal(uri);
+    final cleanPhone = formatDialPhone(phone);
+    if (cleanPhone.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            const SnackBar(content: Text('No valid phone number provided.')),
+          );
+      }
+      return;
+    }
+    await _launchExternal(Uri.parse('tel:$cleanPhone'));
   }
 
   Future<void> _launchWhatsApp(String phone, String name) async {
-    var digits = phone.replaceAll(RegExp(r'[^0-9]'), '');
+    var digits = extractPhoneDigits(phone);
+    if (digits.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            const SnackBar(content: Text('No valid phone number provided.')),
+          );
+      }
+      return;
+    }
     if (digits.length == 10) digits = '91$digits';
     final uri = Uri.parse(
       'https://wa.me/$digits?text=${Uri.encodeComponent("Hello $name, regarding your room at Sabari's Nest:")}',
@@ -1907,27 +694,90 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
       // Missing platform handlers and rejected platform calls share one retry path.
     }
     if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Could not open this app. Please try again.'),
-        ),
-      );
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text('Could not open this app. Please try again.'),
+          ),
+        );
     }
   }
 
-  // --- BUILD WIDGETS ---
+  List<_MatrixListItem> _buildVisibleItems() {
+    final queryLower = _searchQuery.toLowerCase();
+    final items = <_MatrixListItem>[];
+
+    for (final floor in _snapshot.floors) {
+      if (_selectedFloorFilter != null &&
+          floor.floorNumber != _selectedFloorFilter) {
+        continue;
+      }
+
+      final visibleRooms = <RoomDefinition>[];
+      for (final room in floor.rooms) {
+        var vacant = 0;
+        var hasMatchingOccupant = false;
+        for (final bed in room.beds) {
+          final occ = _snapshot.occupantFor(room.roomNumber, bed.bedNumber);
+          if (occ == null) {
+            vacant++;
+          } else if (queryLower.isNotEmpty) {
+            final name = (occ['name'] ?? '').toString().toLowerCase();
+            final phone = (occ['phone'] ?? '').toString().toLowerCase();
+            final inst = (occ['institution'] ?? '').toString().toLowerCase();
+            final bedRaw = (occ['bed_no'] ?? '').toString().toLowerCase();
+            final bedNorm = normalizedBedNumber(bed.bedNumber).toLowerCase();
+            if (name.contains(queryLower) ||
+                phone.contains(queryLower) ||
+                inst.contains(queryLower) ||
+                bedRaw.contains(queryLower) ||
+                bedNorm.contains(queryLower)) {
+              hasMatchingOccupant = true;
+            }
+          }
+        }
+
+        if (_occupancyFilter == 'available' && vacant == 0) continue;
+        if (_occupancyFilter == 'full' && vacant > 0) continue;
+
+        if (queryLower.isNotEmpty) {
+          final matchesRoomNo = room.roomNumber.toLowerCase().contains(
+            queryLower,
+          );
+          final matchesType = room.roomType.toLowerCase().contains(queryLower);
+          if (!matchesRoomNo && !matchesType && !hasMatchingOccupant) {
+            continue;
+          }
+        }
+        visibleRooms.add(room);
+      }
+
+      if (visibleRooms.isEmpty) continue;
+      items.add(_FloorHeaderItem(floor));
+      for (var i = 0; i < visibleRooms.length; i++) {
+        items.add(_RoomCardItem(visibleRooms[i], i));
+      }
+    }
+
+    return items;
+  }
 
   @override
   Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    final visibleItems = _buildVisibleItems();
+    final unassignedCount = _snapshot.unassignedResidents.length;
+
     return Scaffold(
-      backgroundColor: ThemeColors.surface,
+      backgroundColor: palette.surface,
       body: LoadStateView(
         state: _loadState,
         onRetry: _fetchData,
-        loadingLabel: 'Loading rooms…',
+        loadingLabel: 'Loading rooms\u2026',
         loadingSkeleton: const AppLoadingSkeleton.rooms(),
         child: RefreshIndicator(
-          color: ThemeColors.brand700,
+          color: palette.brand700,
           onRefresh: _fetchData,
           child: CustomScrollView(
             controller: _roomScrollController,
@@ -1945,9 +795,10 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
                               padding: const EdgeInsets.all(12),
                               child: Column(
                                 children: [
-                                  const Text(
+                                  Text(
                                     'Refresh rooms to confirm the last result before making another change.',
                                     textAlign: TextAlign.center,
+                                    style: TextStyle(color: palette.ink700),
                                   ),
                                   MotionPress(
                                     child: TextButton(
@@ -1971,28 +822,41 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
                                 child: Text(
                                   _roomActionState.isSlow
                                       ? 'Room changes are taking longer than expected. Please wait before trying again.'
-                                      : 'Saving room changes…',
+                                      : 'Saving room changes\u2026',
+                                  style: TextStyle(color: palette.brand700),
                                 ),
                               ),
                             )
                           : const SizedBox.shrink(),
                     ),
-                    MotionEntrance(index: 0, child: _buildHeader()),
+                    MotionEntrance(
+                      index: 0,
+                      child: RoomMatrixHeader(onSync: _fetchData),
+                    ),
                     const SizedBox(height: 18),
-                    MotionEntrance(index: 1, child: _buildOverviewCards()),
+                    MotionEntrance(
+                      index: 1,
+                      child: RoomOccupancyOverviewCard(snapshot: _snapshot),
+                    ),
                     MotionSwitcher(
                       animateSize: true,
                       retainOutgoing: false,
-                      child: _residents.isEmpty
+                      child: _snapshot.residents.isEmpty
                           ? const AppEmptyState(
                               title: 'No residents yet.',
                               message: 'Vacant beds are available below.',
                             )
                           : const SizedBox.shrink(),
                     ),
-                    if (_unassignedResidents.isNotEmpty) ...[
+                    if (unassignedCount > 0) ...[
                       const SizedBox(height: 14),
-                      MotionEntrance(index: 2, child: _buildUnassignedBanner()),
+                      MotionEntrance(
+                        index: 2,
+                        child: UnassignedResidentsBanner(
+                          count: unassignedCount,
+                          onTap: _openUnassignedResidents,
+                        ),
+                      ),
                     ],
                     const SizedBox(height: 18),
                   ],
@@ -2000,1160 +864,144 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
               ),
               PinnedHeaderSliver(
                 child: ColoredBox(
-                  color: ThemeColors.surface,
+                  color: palette.surface,
                   child: Padding(
                     padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
-                    child: _buildFilterAndSearchBar(),
+                    child: RoomFilterBar(
+                      searchController: _searchController,
+                      searchQuery: _searchQuery,
+                      floors: _snapshot.floors,
+                      selectedFloorFilter: _selectedFloorFilter,
+                      occupancyFilter: _occupancyFilter,
+                      onClearSearch: () {
+                        _searchController.clear();
+                        setState(() => _searchQuery = '');
+                      },
+                      onFloorChanged: (val) =>
+                          setState(() => _selectedFloorFilter = val),
+                      onOccupancyChanged: (val) =>
+                          setState(() => _occupancyFilter = val),
+                    ),
                   ),
                 ),
               ),
-              SliverPadding(
-                padding: const EdgeInsets.fromLTRB(20, 8, 20, 120),
-                sliver: SliverToBoxAdapter(child: _buildFilteredFloors()),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildHeader() {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Room Matrix',
-                style: TextStyle(
-                  fontSize: 24,
-                  fontWeight: FontWeight.bold,
-                  color: ThemeColors.ink900,
-                  letterSpacing: -0.5,
-                ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                'Live occupancy & bed allocations',
-                style: TextStyle(fontSize: 13, color: ThemeColors.ink500),
-              ),
-            ],
-          ),
-        ),
-        BouncingButton(
-          onTap: _fetchData,
-          child: Container(
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: ThemeColors.cardColor,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: ThemeColors.borderCard),
-            ),
-            child: Icon(
-              Icons.sync_rounded,
-              color: ThemeColors.brand700,
-              size: 20,
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildOverviewCards() {
-    int totalCapacity = 0;
-    int occupiedBeds = 0;
-
-    for (var floor in _floorsTemplate) {
-      for (var room in floor['rooms']) {
-        final cap = (room['capacity'] as int);
-        totalCapacity += cap;
-        final roomNo = room['room_number'] as String;
-        for (int i = 1; i <= cap; i++) {
-          if (_getOccupant(roomNo, '$i') != null) {
-            occupiedBeds++;
-          }
-        }
-      }
-    }
-
-    final vacantBeds = (totalCapacity - occupiedBeds).clamp(0, totalCapacity);
-    final occupancyPercent = totalCapacity > 0
-        ? ((occupiedBeds / totalCapacity) * 100).toInt()
-        : 0;
-
-    return Container(
-      padding: const EdgeInsets.all(18),
-      decoration: BoxDecoration(
-        color: ThemeColors.cardColor,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: ThemeColors.borderCard),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.03),
-            blurRadius: 10,
-            offset: const Offset(0, 3),
-          ),
-        ],
-      ),
-      child: Column(
-        children: [
-          Row(
-            children: [
-              SizedBox(
-                width: 58,
-                height: 58,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    TweenAnimationBuilder<double>(
-                      tween: Tween<double>(
-                        begin: totalCapacity > 0
-                            ? occupiedBeds / totalCapacity
-                            : 0.0,
-                        end: totalCapacity > 0
-                            ? occupiedBeds / totalCapacity
-                            : 0.0,
-                      ),
-                      duration: AppMotion.durationOf(
-                        context,
-                        AppMotion.standard,
-                      ),
-                      curve: AppMotion.enter,
-                      builder: (context, value, child) => MotionProgress(
-                        child: CircularProgressIndicator(
-                          value: value,
-                          strokeWidth: 6,
-                          backgroundColor: ThemeColors.borderCard,
-                          color: ThemeColors.brand700,
+              if (visibleItems.isEmpty)
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 120),
+                  sliver: SliverToBoxAdapter(
+                    child: _EmptyFilterState(
+                      onResetFilters: () {
+                        _searchController.clear();
+                        setState(() {
+                          _searchQuery = '';
+                          _selectedFloorFilter = null;
+                          _occupancyFilter = 'all';
+                        });
+                      },
+                    ),
+                  ),
+                )
+              else
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 120),
+                  sliver: SliverList.builder(
+                    itemCount: visibleItems.length,
+                    itemBuilder: (context, index) {
+                      final item = visibleItems[index];
+                      return switch (item) {
+                        _FloorHeaderItem() => FloorHeaderTile(
+                          key: ValueKey('floor-${item.floor.floorNumber}'),
+                          floor: item.floor,
+                          snapshot: _snapshot,
                         ),
-                      ),
-                    ),
-                    Center(
-                      child: Text(
-                        '$occupancyPercent%',
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.bold,
-                          color: ThemeColors.brand700,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 16),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Hostel Occupancy',
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.bold,
-                        color: ThemeColors.ink900,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      '$occupiedBeds of $totalCapacity total beds currently occupied',
-                      style: TextStyle(fontSize: 12, color: ThemeColors.ink500),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          Divider(height: 1, color: ThemeColors.surfaceContainer),
-          const SizedBox(height: 14),
-          Row(
-            children: [
-              _buildMiniMetric(
-                'Occupied',
-                '$occupiedBeds Beds',
-                ThemeColors.brand700,
-                Icons.bed_rounded,
-              ),
-              Container(
-                height: 28,
-                width: 1,
-                color: ThemeColors.surfaceContainer,
-              ),
-              _buildMiniMetric(
-                'Available',
-                '$vacantBeds Beds',
-                ThemeColors.statusWarning,
-                Icons.event_seat_rounded,
-              ),
-              Container(
-                height: 28,
-                width: 1,
-                color: ThemeColors.surfaceContainer,
-              ),
-              _buildMiniMetric(
-                'Total Rooms',
-                '8 Rooms',
-                ThemeColors.ink700,
-                Icons.apartment_rounded,
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildMiniMetric(
-    String label,
-    String value,
-    Color color,
-    IconData icon,
-  ) {
-    return Expanded(
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(icon, size: 16, color: color),
-          const SizedBox(width: 6),
-          Flexible(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                MotionSwitcher(
-                  retainOutgoing: false,
-                  child: Text(
-                    key: ValueKey(value),
-                    value,
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.bold,
-                      color: ThemeColors.ink900,
-                    ),
-                  ),
-                ),
-                Text(
-                  label,
-                  style: TextStyle(fontSize: 10, color: ThemeColors.ink500),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildUnassignedBanner() {
-    final count = _unassignedResidents.length;
-
-    return BouncingButton(
-      onTap: _showUnassignedResidentsSheet,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-        decoration: BoxDecoration(
-          color: ThemeColors.warningBg,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(
-            color: ThemeColors.statusWarning.withValues(alpha: 0.3),
-          ),
-        ),
-        child: Row(
-          children: [
-            Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: ThemeColors.statusWarning.withValues(alpha: 0.15),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Icon(
-                Icons.person_add_alt_1_rounded,
-                color: ThemeColors.statusWarning,
-                size: 20,
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    '$count Registered Resident${count > 1 ? 's' : ''} Awaiting Room',
-                    style: TextStyle(
-                      fontWeight: FontWeight.bold,
-                      fontSize: 13,
-                      color: ThemeColors.statusWarning,
-                    ),
-                  ),
-                  Text(
-                    'Tap to review and allocate beds',
-                    style: TextStyle(fontSize: 11, color: ThemeColors.ink500),
-                  ),
-                ],
-              ),
-            ),
-            Icon(Icons.chevron_right_rounded, color: ThemeColors.statusWarning),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildFilterAndSearchBar() {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Container(
-          decoration: BoxDecoration(
-            color: ThemeColors.cardColor,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: ThemeColors.borderCard),
-          ),
-          child: TextField(
-            controller: _searchController,
-            style: TextStyle(color: ThemeColors.ink900, fontSize: 14),
-            decoration: InputDecoration(
-              hintText: 'Search resident, phone, or room (e.g. F1, Visagan)...',
-              hintStyle: TextStyle(color: ThemeColors.ink500, fontSize: 13),
-              prefixIcon: Icon(
-                Icons.search_rounded,
-                color: ThemeColors.ink500,
-                size: 20,
-              ),
-              suffixIcon: _searchQuery.isNotEmpty
-                  ? MotionPress(
-                      child: IconButton(
-                        icon: Icon(
-                          Icons.close_rounded,
-                          size: 18,
-                          color: ThemeColors.ink500,
-                        ),
-                        onPressed: () {
-                          _searchController.clear();
-                          setState(() => _searchQuery = '');
-                        },
-                      ),
-                    )
-                  : null,
-              border: InputBorder.none,
-              contentPadding: const EdgeInsets.symmetric(vertical: 14),
-            ),
-          ),
-        ),
-        const SizedBox(height: 12),
-        _buildFilterDropdowns(),
-      ],
-    );
-  }
-
-  Widget _buildFilterDropdowns() {
-    return Row(
-      children: [
-        Expanded(child: _buildFloorDropdown()),
-        const SizedBox(width: 10),
-        Expanded(child: _buildOccupancyDropdown()),
-      ],
-    );
-  }
-
-  Widget _buildFloorDropdown() {
-    final isFiltered = _selectedFloorFilter != null;
-    return Container(
-      height: 44,
-      padding: const EdgeInsets.symmetric(horizontal: 12),
-      decoration: BoxDecoration(
-        color: ThemeColors.cardColor,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: isFiltered
-              ? ThemeColors.brand700
-              : ThemeColors.surfaceContainer,
-          width: isFiltered ? 1.5 : 1.0,
-        ),
-      ),
-      child: DropdownButtonHideUnderline(
-        child: DropdownButton<int?>(
-          value: _selectedFloorFilter,
-          isExpanded: true,
-          dropdownColor: ThemeColors.cardColor,
-          borderRadius: BorderRadius.circular(12),
-          icon: Icon(
-            Icons.keyboard_arrow_down_rounded,
-            color: ThemeColors.ink500,
-            size: 20,
-          ),
-          style: TextStyle(
-            color: ThemeColors.ink900,
-            fontSize: 13,
-            fontWeight: isFiltered ? FontWeight.bold : FontWeight.w600,
-          ),
-          items: [
-            DropdownMenuItem<int?>(
-              value: null,
-              child: Row(
-                children: [
-                  Icon(
-                    Icons.layers_rounded,
-                    size: 16,
-                    color: ThemeColors.brand700,
-                  ),
-                  const SizedBox(width: 8),
-                  const Expanded(
-                    child: Text('All Floors', overflow: TextOverflow.ellipsis),
-                  ),
-                ],
-              ),
-            ),
-            ..._floorsTemplate.map((floor) {
-              final floorNum = floor['floor_number'] as int;
-              final floorName =
-                  floor['floor_name']?.toString() ?? 'Floor $floorNum';
-              return DropdownMenuItem<int?>(
-                value: floorNum,
-                child: Row(
-                  children: [
-                    Icon(
-                      Icons.stairs_rounded,
-                      size: 16,
-                      color: ThemeColors.brand700,
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(floorName, overflow: TextOverflow.ellipsis),
-                    ),
-                  ],
-                ),
-              );
-            }),
-          ],
-          onChanged: (val) => setState(() => _selectedFloorFilter = val),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildOccupancyDropdown() {
-    final isFiltered = _occupancyFilter != 'all';
-    return Container(
-      height: 44,
-      padding: const EdgeInsets.symmetric(horizontal: 12),
-      decoration: BoxDecoration(
-        color: ThemeColors.cardColor,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: isFiltered
-              ? ThemeColors.brand700
-              : ThemeColors.surfaceContainer,
-          width: isFiltered ? 1.5 : 1.0,
-        ),
-      ),
-      child: DropdownButtonHideUnderline(
-        child: DropdownButton<String>(
-          value: _occupancyFilter,
-          isExpanded: true,
-          dropdownColor: ThemeColors.cardColor,
-          borderRadius: BorderRadius.circular(12),
-          icon: Icon(
-            Icons.keyboard_arrow_down_rounded,
-            color: ThemeColors.ink500,
-            size: 20,
-          ),
-          style: TextStyle(
-            color: ThemeColors.ink900,
-            fontSize: 13,
-            fontWeight: isFiltered ? FontWeight.bold : FontWeight.w600,
-          ),
-          items: [
-            DropdownMenuItem(
-              value: 'all',
-              child: Row(
-                children: [
-                  Icon(
-                    Icons.meeting_room_rounded,
-                    size: 16,
-                    color: ThemeColors.brand700,
-                  ),
-                  const SizedBox(width: 8),
-                  const Expanded(
-                    child: Text('All Rooms', overflow: TextOverflow.ellipsis),
-                  ),
-                ],
-              ),
-            ),
-            DropdownMenuItem(
-              value: 'available',
-              child: Row(
-                children: [
-                  Container(
-                    width: 8,
-                    height: 8,
-                    decoration: BoxDecoration(
-                      color: ThemeColors.brand700,
-                      shape: BoxShape.circle,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  const Expanded(
-                    child: Text(
-                      'Available Beds',
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            DropdownMenuItem(
-              value: 'full',
-              child: Row(
-                children: [
-                  Container(
-                    width: 8,
-                    height: 8,
-                    decoration: BoxDecoration(
-                      color: ThemeColors.ink500,
-                      shape: BoxShape.circle,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  const Expanded(
-                    child: Text('Full Rooms', overflow: TextOverflow.ellipsis),
-                  ),
-                ],
-              ),
-            ),
-          ],
-          onChanged: (val) {
-            if (val != null) setState(() => _occupancyFilter = val);
-          },
-        ),
-      ),
-    );
-  }
-
-  Widget _buildFilteredFloors() {
-    final floorsToRender = _floorsTemplate.where((floor) {
-      if (_selectedFloorFilter != null &&
-          floor['floor_number'] != _selectedFloorFilter) {
-        return false;
-      }
-      return true;
-    }).toList();
-
-    int totalVisibleRooms = 0;
-
-    final renderedSections = floorsToRender.map((floor) {
-      final rooms = (floor['rooms'] as List).where((room) {
-        final roomNo = room['room_number'] as String;
-        final capacity = room['capacity'] as int;
-
-        int vacant = 0;
-        bool hasMatchingOccupant = false;
-
-        for (int i = 1; i <= capacity; i++) {
-          final occ = _getOccupant(roomNo, '$i');
-          if (occ == null) {
-            vacant++;
-          } else if (_searchQuery.isNotEmpty) {
-            final name = (occ['name'] ?? '').toString().toLowerCase();
-            final phone = (occ['phone'] ?? '').toString().toLowerCase();
-            final inst = (occ['institution'] ?? '').toString().toLowerCase();
-            final q = _searchQuery.toLowerCase();
-            if (name.contains(q) || phone.contains(q) || inst.contains(q)) {
-              hasMatchingOccupant = true;
-            }
-          }
-        }
-
-        // Apply Occupancy Filter
-        if (_occupancyFilter == 'available' && vacant == 0) return false;
-        if (_occupancyFilter == 'full' && vacant > 0) return false;
-
-        // Apply Search Filter
-        if (_searchQuery.isNotEmpty) {
-          final q = _searchQuery.toLowerCase();
-          final matchesRoomNo = roomNo.toLowerCase().contains(q);
-          final matchesType = (room['type'] as String).toLowerCase().contains(
-            q,
-          );
-          if (!matchesRoomNo && !matchesType && !hasMatchingOccupant) {
-            return false;
-          }
-        }
-
-        return true;
-      }).toList();
-
-      totalVisibleRooms += rooms.length;
-
-      if (rooms.isEmpty) return const SizedBox.shrink();
-
-      return _buildFloorSection(floor, rooms);
-    }).toList();
-
-    if (totalVisibleRooms == 0) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 40),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                Icons.search_off_rounded,
-                size: 54,
-                color: ThemeColors.ink500.withValues(alpha: 0.5),
-              ),
-              const SizedBox(height: 12),
-              Text(
-                'No rooms or occupants match your filters',
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold,
-                  color: ThemeColors.ink900,
-                ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                'Try clearing your search query or selecting "All Floors"',
-                style: TextStyle(fontSize: 13, color: ThemeColors.ink500),
-              ),
-              const SizedBox(height: 16),
-              MotionPress(
-                child: OutlinedButton(
-                  onPressed: () {
-                    _searchController.clear();
-                    setState(() {
-                      _searchQuery = '';
-                      _selectedFloorFilter = null;
-                      _occupancyFilter = 'all';
-                    });
-                  },
-                  style: OutlinedButton.styleFrom(
-                    side: BorderSide(color: ThemeColors.brand700),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                  ),
-                  child: Text(
-                    'Reset Filters',
-                    style: TextStyle(
-                      color: ThemeColors.brand700,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-
-    return Column(children: renderedSections);
-  }
-
-  Widget _buildFloorSection(Map<String, dynamic> floor, List<dynamic> rooms) {
-    final floorName = floor['floor_name'] as String;
-
-    int floorTotalBeds = 0;
-    int floorOccupiedBeds = 0;
-
-    for (var r in (floor['rooms'] as List)) {
-      final cap = r['capacity'] as int;
-      floorTotalBeds += cap;
-      final roomNo = r['room_number'] as String;
-      for (int i = 1; i <= cap; i++) {
-        if (_getOccupant(roomNo, '$i') != null) {
-          floorOccupiedBeds++;
-        }
-      }
-    }
-
-    final floorPercent = floorTotalBeds > 0
-        ? ((floorOccupiedBeds / floorTotalBeds) * 100).toInt()
-        : 0;
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: 8),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Expanded(
-                child: Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(6),
-                      decoration: BoxDecoration(
-                        color: ThemeColors.mint100,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Icon(
-                        Icons.stairs_rounded,
-                        color: ThemeColors.brand700,
-                        size: 18,
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Flexible(
-                      child: Text(
-                        floorName,
-                        style: TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.bold,
-                          color: ThemeColors.ink900,
-                        ),
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 8),
-              ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxWidth: MediaQuery.sizeOf(context).width * 0.6,
-                ),
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 4,
-                    ),
-                    decoration: BoxDecoration(
-                      color: ThemeColors.cardColor,
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: ThemeColors.borderCard),
-                    ),
-                    child: Text(
-                      '$floorOccupiedBeds / $floorTotalBeds Beds ($floorPercent%)',
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                        color: ThemeColors.ink700,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 8),
-        ...rooms.indexed.map(
-          (entry) => MotionEntrance(
-            key: ValueKey(entry.$2['room_number']),
-            index: entry.$1,
-            child: _buildRoomCard(entry.$2 as Map<String, dynamic>, floor),
-          ),
-        ),
-        const SizedBox(height: 16),
-      ],
-    );
-  }
-
-  Widget _buildRoomCard(Map<String, dynamic> room, Map<String, dynamic> floor) {
-    final roomNo = room['room_number'] as String;
-    final capacity = room['capacity'] as int;
-    final roomType = room['type'] as String;
-
-    int vacantCount = 0;
-    for (int i = 1; i <= capacity; i++) {
-      if (_getOccupant(roomNo, '$i') == null) vacantCount++;
-    }
-
-    final occupiedCount = capacity - vacantCount;
-    final isFull = vacantCount == 0;
-    final fillRatio = capacity > 0 ? (occupiedCount / capacity) : 0.0;
-
-    return Container(
-      margin: const EdgeInsets.only(bottom: 16),
-      decoration: BoxDecoration(
-        color: ThemeColors.cardColor,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: ThemeColors.borderCard),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.02),
-            blurRadius: 8,
-            offset: const Offset(0, 2),
-          ),
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Container(
-            padding: const EdgeInsets.fromLTRB(16, 14, 12, 14),
-            decoration: BoxDecoration(
-              border: Border(
-                bottom: BorderSide(
-                  color: ThemeColors.surfaceContainer.withValues(alpha: 0.8),
-                ),
-              ),
-            ),
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final heading = Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(8),
-                      decoration: BoxDecoration(
-                        color: isFull
-                            ? ThemeColors.surfaceContainer
-                            : ThemeColors.mint100,
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Icon(
-                        Icons.meeting_room_rounded,
-                        color: isFull
-                            ? ThemeColors.ink500
-                            : ThemeColors.brand700,
-                        size: 20,
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Room $roomNo',
-                            style: TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.bold,
-                              color: ThemeColors.ink900,
+                        _RoomCardItem() => MotionEntrance(
+                          key: ValueKey('room-${item.room.roomNumber}'),
+                          index: item.indexInFloor,
+                          child: RoomMatrixCard(
+                            room: item.room,
+                            snapshot: _snapshot,
+                            actionsDisabled: _roomActionsDisabled,
+                            onRoomDetailsTap: () =>
+                                _openRoomDetails(item.room.roomNumber),
+                            onVacantBedTap: (bed) => _assignResident(
+                              item.room.roomNumber,
+                              bed.rawIdentifier,
+                              bed.bedNumber,
                             ),
-                            overflow: TextOverflow.ellipsis,
+                            onOccupiedBedTap: (bed, occupant) =>
+                                _openResidentManagement(
+                                  occupant,
+                                  item.room.roomNumber,
+                                  bed.bedNumber,
+                                ),
                           ),
-                          Text(
-                            '$roomType \u2022 $occupiedCount/$capacity Occupied',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: ThemeColors.ink500,
-                            ),
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                );
-                final actions = Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: isFull
-                            ? ThemeColors.surfaceContainer
-                            : ThemeColors.mint100,
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Text(
-                        isFull ? 'FULL' : '$vacantCount VACANT',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.bold,
-                          color: isFull
-                              ? ThemeColors.ink500
-                              : ThemeColors.brand700,
                         ),
-                      ),
-                    ),
-                    const SizedBox(width: 2),
-                    MotionPress(
-                      child: IconButton(
-                        icon: Icon(
-                          Icons.info_outline_rounded,
-                          size: 18,
-                          color: ThemeColors.ink500,
-                        ),
-                        tooltip: 'Room Details',
-                        onPressed: () => _showRoomDetailsSheet(room, floor),
-                        visualDensity: VisualDensity.compact,
-                      ),
-                    ),
-                  ],
-                );
-                final compact =
-                    constraints.maxWidth < 360 ||
-                    MediaQuery.textScalerOf(context).scale(12) > 16;
-
-                if (compact) {
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [heading, const SizedBox(height: 8), actions],
-                  );
-                }
-
-                return Row(
-                  children: [
-                    Expanded(child: heading),
-                    const SizedBox(width: 8),
-                    actions,
-                  ],
-                );
-              },
-            ),
-          ),
-          ClipRRect(
-            borderRadius: BorderRadius.zero,
-            child: TweenAnimationBuilder<double>(
-              tween: Tween<double>(begin: fillRatio, end: fillRatio),
-              duration: AppMotion.durationOf(context, AppMotion.standard),
-              curve: AppMotion.enter,
-              builder: (context, value, child) => MotionProgress(
-                child: LinearProgressIndicator(
-                  value: value,
-                  minHeight: 3.5,
-                  backgroundColor: ThemeColors.surfaceContainer.withValues(
-                    alpha: 0.3,
+                      };
+                    },
                   ),
-                  color: isFull ? ThemeColors.ink500 : ThemeColors.brand700,
                 ),
-              ),
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.all(14),
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final standardColumns = constraints.maxWidth > 550 ? 3 : 2;
-                final textScale =
-                    MediaQuery.textScalerOf(context).scale(12) / 12;
-                final columns = (constraints.maxWidth / (140 * textScale))
-                    .floor()
-                    .clamp(1, standardColumns);
-                final itemWidth =
-                    (constraints.maxWidth - (columns - 1) * 10) / columns;
-                return Wrap(
-                  spacing: 10,
-                  runSpacing: 10,
-                  children: List.generate(capacity, (index) {
-                    final bedNo = '${index + 1}';
-                    final occupant = _getOccupant(roomNo, bedNo);
-                    return SizedBox(
-                      width: itemWidth,
-                      height:
-                          96 +
-                          (MediaQuery.textScalerOf(context).scale(12) - 12)
-                                  .clamp(0, double.infinity) *
-                              4,
-                      child: _buildBedTile(roomNo, bedNo, occupant),
-                    );
-                  }),
-                );
-              },
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildBedTile(
-    String roomNo,
-    String bedNo,
-    Map<String, dynamic>? occupant,
-  ) {
-    final isVacant = occupant == null;
-
-    if (isVacant) {
-      return BouncingButton(
-        onTap: _roomActionsDisabled
-            ? null
-            : () => _assignResident(roomNo, bedNo),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-          decoration: BoxDecoration(
-            color: ThemeColors.surface,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(
-              color: ThemeColors.surfaceContainer,
-              style: BorderStyle.solid,
-            ),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 2,
-                    ),
-                    decoration: BoxDecoration(
-                      color: ThemeColors.surfaceContainer,
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: Text(
-                      'Bed $bedNo',
-                      style: TextStyle(
-                        fontSize: 10,
-                        fontWeight: FontWeight.bold,
-                        color: ThemeColors.ink500,
-                      ),
-                    ),
-                  ),
-                  Container(
-                    width: 7,
-                    height: 7,
-                    decoration: BoxDecoration(
-                      color: ThemeColors.statusWarning,
-                      shape: BoxShape.circle,
-                    ),
-                  ),
-                ],
-              ),
-              Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(6),
-                    decoration: BoxDecoration(
-                      color: ThemeColors.mint100,
-                      shape: BoxShape.circle,
-                    ),
-                    child: Icon(
-                      Icons.add,
-                      size: 14,
-                      color: ThemeColors.brand700,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Vacant',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold,
-                            color: ThemeColors.brand700,
-                          ),
-                        ),
-                        Text(
-                          'Tap to assign',
-                          style: TextStyle(
-                            fontSize: 10,
-                            color: ThemeColors.ink500,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
             ],
           ),
         ),
-      );
-    }
+      ),
+    );
+  }
+}
 
-    final name = occupant['name']?.toString() ?? 'Resident';
-    final avatar = occupant['avatar_url']?.toString();
-    final phone = occupant['phone']?.toString() ?? '';
+class _EmptyFilterState extends StatelessWidget {
+  const _EmptyFilterState({required this.onResetFilters});
 
-    return BouncingButton(
-      onTap: _roomActionsDisabled
-          ? null
-          : () => _showResidentManagementSheet(occupant, roomNo, bedNo),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-        decoration: BoxDecoration(
-          color: ThemeColors.mint100.withValues(alpha: 0.15),
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(
-            color: ThemeColors.brand700.withValues(alpha: 0.3),
-          ),
-        ),
+  final VoidCallback onResetFilters;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 40),
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          mainAxisSize: MainAxisSize.min,
           children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 6,
-                    vertical: 2,
-                  ),
-                  decoration: BoxDecoration(
-                    color: ThemeColors.mint100,
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: Text(
-                    'Bed $bedNo',
-                    style: TextStyle(
-                      fontSize: 10,
-                      fontWeight: FontWeight.bold,
-                      color: ThemeColors.brand700,
-                    ),
-                  ),
-                ),
-                Container(
-                  width: 7,
-                  height: 7,
-                  decoration: BoxDecoration(
-                    color: ThemeColors.brand700,
-                    shape: BoxShape.circle,
-                  ),
-                ),
-              ],
+            Icon(
+              Icons.search_off_rounded,
+              size: 54,
+              color: palette.ink500.withValues(alpha: 0.5),
             ),
-            Row(
-              children: [
-                AppAvatar(
-                  radius: 14,
-                  imageUrl: avatar,
-                  name: name,
-                  backgroundColor: ThemeColors.mint100,
-                  foregroundColor: ThemeColors.brand700,
-                  fontSize: 11,
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.bold,
-                          color: ThemeColors.ink900,
-                        ),
-                      ),
-                      if (phone.isNotEmpty)
-                        Text(
-                          phone,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 10,
-                            color: ThemeColors.ink500,
-                          ),
-                        ),
-                    ],
+            const SizedBox(height: 12),
+            Text(
+              'No rooms or occupants match your filters',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.bold,
+                color: palette.ink900,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Try clearing your search query or selecting "All Floors"',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 13, color: palette.ink500),
+            ),
+            const SizedBox(height: 16),
+            MotionPress(
+              child: OutlinedButton(
+                onPressed: onResetFilters,
+                style: OutlinedButton.styleFrom(
+                  side: BorderSide(color: palette.brand700),
+                  minimumSize: const Size(48, 48),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
                   ),
                 ),
-              ],
+                child: Text(
+                  'Reset Filters',
+                  style: TextStyle(
+                    color: palette.brand700,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
             ),
           ],
         ),

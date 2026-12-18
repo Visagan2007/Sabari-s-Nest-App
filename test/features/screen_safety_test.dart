@@ -181,7 +181,9 @@ void main() {
   test(
     'withdrawal checks resident ownership and pending state in the write',
     () async {
+      var calls = 0;
       final transport = MockClient((request) async {
+        calls++;
         expect(request.method, 'PATCH');
         expect(request.url.path, '/rest/v1/outpasses');
         expect(request.url.queryParameters['id'], 'eq.pass-1');
@@ -213,14 +215,17 @@ void main() {
         passId: 'pass-1',
         residentId: 'resident-1',
       );
+      expect(calls, 1);
     },
   );
 
   test(
     'a stale or denied withdrawal cannot report success without a row',
     () async {
-      final transport = MockClient(
-        (request) async => http.Response(
+      var calls = 0;
+      final transport = MockClient((request) async {
+        calls++;
+        return http.Response(
           jsonEncode({
             'message': 'No pending row',
             'code': 'PGRST116',
@@ -230,8 +235,8 @@ void main() {
           406,
           headers: {'content-type': 'application/json'},
           request: request,
-        ),
-      );
+        );
+      });
       final client = SupabaseClient(
         'https://example.supabase.co',
         'sb_publishable_test',
@@ -250,6 +255,7 @@ void main() {
         ),
         throwsA(isA<PostgrestException>()),
       );
+      expect(calls, 1);
     },
   );
 }

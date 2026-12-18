@@ -1,4 +1,4 @@
--- Run after audit_fixture.sql and the migration in an EMPTY local database.
+-- Run after audit_fixture.sql and combined_schema_backup.sql (or an upgraded local DB) in an EMPTY local database.
 -- Every assertion runs with an actual PostgREST role and a synthetic JWT UID.
 BEGIN;
 CREATE SCHEMA audit_tests;
@@ -18,20 +18,101 @@ END $$;
 GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA audit_tests TO authenticated,anon;
 
 INSERT INTO auth.users(id,raw_user_meta_data) VALUES
-('00000000-0000-0000-0000-000000000001','{"name":"Resident A","role":"admin"}'),
+('00000000-0000-0000-0000-000000000001','{"name":"Resident A","role":"admin","is_approved":true}'),
 ('00000000-0000-0000-0000-000000000002','{"name":"Resident B","role":"professional"}'),
 ('00000000-0000-0000-0000-000000000003','{"name":"Warden","role":"student"}'),
 ('00000000-0000-0000-0000-000000000004','{"name":"Other Room","role":"student"}'),
 ('00000000-0000-0000-0000-000000000005','{"name":"Admin","role":"student"}');
-SELECT audit_tests.assert((SELECT role='student' FROM public.profiles WHERE id='00000000-0000-0000-0000-000000000001'),'signup cannot promote metadata admin');
-SELECT audit_tests.assert((SELECT role='professional' FROM public.profiles WHERE id='00000000-0000-0000-0000-000000000002'),'professional signup preserved');
-UPDATE public.profiles SET room_no='F1',bed_no='1' WHERE id='00000000-0000-0000-0000-000000000001';
-UPDATE public.profiles SET room_no='F1',bed_no='2' WHERE id='00000000-0000-0000-0000-000000000002';
-UPDATE public.profiles SET room_no='S1',bed_no='1' WHERE id='00000000-0000-0000-0000-000000000004';
-UPDATE public.profiles SET role='warden' WHERE id='00000000-0000-0000-0000-000000000003';
-UPDATE public.profiles SET role='admin' WHERE id='00000000-0000-0000-0000-000000000005';
+SELECT audit_tests.assert((SELECT role='student' AND is_approved=false FROM public.profiles WHERE id='00000000-0000-0000-0000-000000000001'),'signup cannot promote metadata admin or self approve');
+SELECT audit_tests.assert((SELECT role='professional' AND is_approved=false FROM public.profiles WHERE id='00000000-0000-0000-0000-000000000002'),'professional signup preserved as unapproved');
+
+-- Seed staff roles and approved residents for baseline regression scenarios.
+UPDATE public.profiles SET is_approved=true WHERE id IN ('00000000-0000-0000-0000-000000000002','00000000-0000-0000-0000-000000000004');
+UPDATE public.profiles SET role='warden', is_approved=true WHERE id='00000000-0000-0000-0000-000000000003';
+UPDATE public.profiles SET role='admin', is_approved=true WHERE id='00000000-0000-0000-0000-000000000005';
+
+-- Temporarily seed unapproved Resident A with room/notification/meal rows to test approval gating.
+UPDATE public.profiles SET room_no='F1', bed_no='1' WHERE id='00000000-0000-0000-0000-000000000001';
+UPDATE public.profiles SET room_no='F1', bed_no='2' WHERE id='00000000-0000-0000-0000-000000000002';
+INSERT INTO public.notifications(user_id,title,message) VALUES ('00000000-0000-0000-0000-000000000001','Pre-approval','Hidden');
+INSERT INTO public.mess_opt_ins(resident_id,opt_in_date,meal_type) VALUES ('00000000-0000-0000-0000-000000000001',(now() AT TIME ZONE 'Asia/Kolkata')::date+1,'lunch');
 
 SET LOCAL ROLE authenticated;
+SET LOCAL request.jwt.claim.sub = '00000000-0000-0000-0000-000000000001';
+SELECT audit_tests.assert((SELECT count(*)=0 FROM public.get_my_roommates()),'unapproved resident cannot view roommates');
+SELECT audit_tests.reject('INSERT INTO public.tickets(student_id,title) VALUES(auth.uid(),''Unapproved'')','42501','unapproved resident cannot create tickets');
+SELECT audit_tests.reject('INSERT INTO public.complaints(student_id,title) VALUES(auth.uid(),''Unapproved'')','42501','unapproved resident cannot create complaints');
+SELECT audit_tests.reject('INSERT INTO public.outpasses(student_id,destination,departure_time,return_time) VALUES(auth.uid(),''Market'',now()+interval ''1 hour'',now()+interval ''2 hours'')','42501','unapproved resident cannot create outpasses');
+SELECT audit_tests.reject('INSERT INTO public.mess_opt_ins(resident_id,opt_in_date,meal_type) VALUES(auth.uid(),(now() AT TIME ZONE ''Asia/Kolkata'')::date+1,''breakfast'')','42501','unapproved resident cannot insert mess opt-in');
+WITH deleted_meals AS (DELETE FROM public.mess_opt_ins WHERE resident_id=auth.uid() RETURNING id)
+SELECT audit_tests.assert((SELECT count(*)=0 FROM deleted_meals),'unapproved resident cannot delete mess opt-in');
+SELECT audit_tests.assert((SELECT count(*)=0 FROM public.notifications),'unapproved resident cannot read notifications');
+SELECT audit_tests.reject('INSERT INTO public.notifications(user_id,title,message) VALUES(auth.uid(),''Blocked'',''Unapproved'')','42501','unapproved resident cannot insert notifications');
+WITH updated_notes AS (UPDATE public.notifications SET is_read=true WHERE user_id=auth.uid() RETURNING id)
+SELECT audit_tests.assert((SELECT count(*)=0 FROM updated_notes),'unapproved resident cannot update notifications');
+
+RESET ROLE;
+DELETE FROM public.notifications WHERE user_id='00000000-0000-0000-0000-000000000001';
+DELETE FROM public.mess_opt_ins WHERE resident_id='00000000-0000-0000-0000-000000000001';
+UPDATE public.profiles SET room_no=NULL, bed_no=NULL WHERE id IN ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000002');
+
+-- Atomic bed RPC authorization, approval gating, normalization, transfer, and vacancy checks.
+SET LOCAL ROLE authenticated;
+SET LOCAL request.jwt.claim.sub = '00000000-0000-0000-0000-000000000003';
+SELECT audit_tests.reject('SELECT public.assign_bed(''00000000-0000-0000-0000-000000000001'',''F1'',''1'')','42501','assign_bed rejects unapproved resident');
+SELECT audit_tests.reject('SELECT public.assign_bed(''00000000-0000-0000-0000-000000000003'',''F1'',''1'')','42501','assign_bed rejects staff account');
+UPDATE public.profiles SET is_approved=true WHERE id='00000000-0000-0000-0000-000000000001';
+
+SET LOCAL request.jwt.claim.sub = '00000000-0000-0000-0000-000000000001';
+SELECT audit_tests.reject('SELECT public.assign_bed(auth.uid(),''F1'',''1'')','42501','resident cannot call assign_bed');
+SELECT audit_tests.reject('SELECT public.vacate_bed(auth.uid(),''F1'',''1'')','42501','resident cannot call vacate_bed');
+SELECT audit_tests.reject('SELECT public.transfer_bed(auth.uid(),''F1'',''1'',''F1'',''2'')','42501','resident cannot call transfer_bed');
+SELECT audit_tests.reject('UPDATE public.beds SET is_occupied=true','42501','resident cannot directly write public.beds');
+
+SET LOCAL request.jwt.claim.sub = '00000000-0000-0000-0000-000000000003';
+SELECT public.assign_bed('00000000-0000-0000-0000-000000000001',' f1 ','01');
+SELECT audit_tests.assert(
+  EXISTS(SELECT 1 FROM public.profiles WHERE id='00000000-0000-0000-0000-000000000001' AND room_no='F1' AND bed_no='1')
+  AND EXISTS(SELECT 1 FROM public.beds b JOIN public.rooms r ON r.id=b.room_id
+             WHERE r.room_number='F1' AND b.bed_identifier='1' AND b.is_occupied=true AND b.resident_id='00000000-0000-0000-0000-000000000001'),
+  'assign_bed normalizes room/bed and updates profiles and beds atomically'
+);
+SELECT audit_tests.reject('SELECT public.assign_bed(''00000000-0000-0000-0000-000000000002'',''F1'',''A'')','23505','assign_bed rejects occupied canonical bed alias');
+SELECT public.assign_bed('00000000-0000-0000-0000-000000000002','F1','2');
+SELECT audit_tests.reject('SELECT public.assign_bed(''00000000-0000-0000-0000-000000000002'',''F1'',''3'')','23505','assign_bed rejects already-assigned resident');
+SELECT public.assign_bed('00000000-0000-0000-0000-000000000004','S1','1');
+
+SELECT audit_tests.reject('SELECT public.transfer_bed(''00000000-0000-0000-0000-000000000004'',''S1'',''1'',''F1'',''1'')','23505','transfer_bed rejects occupied destination bed');
+SELECT audit_tests.assert(
+  EXISTS(SELECT 1 FROM public.profiles WHERE id='00000000-0000-0000-0000-000000000004' AND room_no='S1' AND bed_no='1')
+  AND EXISTS(SELECT 1 FROM public.beds b JOIN public.rooms r ON r.id=b.room_id
+             WHERE r.room_number='S1' AND b.bed_identifier='1' AND b.is_occupied=true AND b.resident_id='00000000-0000-0000-0000-000000000004')
+  AND EXISTS(SELECT 1 FROM public.beds b JOIN public.rooms r ON r.id=b.room_id
+             WHERE r.room_number='F1' AND b.bed_identifier='1' AND b.is_occupied=true AND b.resident_id='00000000-0000-0000-0000-000000000001'),
+  'failed transfer_bed preserves source and destination occupancy'
+);
+SELECT audit_tests.reject('SELECT public.transfer_bed(''00000000-0000-0000-0000-000000000004'',''S1'',''2'',''S1'',''3'')','P0001','transfer_bed rejects source bed mismatch');
+SELECT audit_tests.reject('SELECT public.transfer_bed(''00000000-0000-0000-0000-000000000004'',''S1'',''1'',''S1'',''A'')','22023','transfer_bed rejects canonical identical source and destination');
+SELECT public.transfer_bed('00000000-0000-0000-0000-000000000004','S1','1','S2','2');
+SELECT audit_tests.assert(
+  EXISTS(SELECT 1 FROM public.profiles WHERE id='00000000-0000-0000-0000-000000000004' AND room_no='S2' AND bed_no='2')
+  AND EXISTS(SELECT 1 FROM public.beds b JOIN public.rooms r ON r.id=b.room_id
+             WHERE r.room_number='S1' AND b.bed_identifier='1' AND b.is_occupied=false AND b.resident_id IS NULL)
+  AND EXISTS(SELECT 1 FROM public.beds b JOIN public.rooms r ON r.id=b.room_id
+             WHERE r.room_number='S2' AND b.bed_identifier='2' AND b.is_occupied=true AND b.resident_id='00000000-0000-0000-0000-000000000004'),
+  'transfer_bed moves resident and flips both beds atomically'
+);
+
+SELECT audit_tests.reject('SELECT public.vacate_bed(''00000000-0000-0000-0000-000000000004'',''S2'',''1'')','P0001','vacate_bed rejects expected bed mismatch');
+SELECT public.vacate_bed('00000000-0000-0000-0000-000000000004','S2','2');
+SELECT audit_tests.assert(
+  EXISTS(SELECT 1 FROM public.profiles WHERE id='00000000-0000-0000-0000-000000000004' AND room_no IS NULL AND bed_no IS NULL)
+  AND EXISTS(SELECT 1 FROM public.beds b JOIN public.rooms r ON r.id=b.room_id
+             WHERE r.room_number='S2' AND b.bed_identifier='2' AND b.is_occupied=false AND b.resident_id IS NULL),
+  'vacate_bed clears profile and bed atomically'
+);
+SELECT public.assign_bed('00000000-0000-0000-0000-000000000004','S1','1');
+
 SET LOCAL request.jwt.claim.sub = '00000000-0000-0000-0000-000000000001';
 SELECT audit_tests.assert(NOT public.is_staff(),'resident is not staff');
 SELECT audit_tests.assert((SELECT count(*)=1 FROM public.profiles),'profile privacy');
@@ -44,14 +125,22 @@ SELECT audit_tests.assert((SELECT name='Updated' FROM public.profiles),'resident
 SELECT audit_tests.reject('SELECT public.delete_user_by_id(''00000000-0000-0000-0000-000000000002'')','42501','resident cannot delete users');
 SELECT audit_tests.reject('SELECT public.expire_all_due_outpasses()','42501','resident cannot call expiry maintenance RPC');
 SELECT audit_tests.reject('SELECT public.generate_monthly_rent_invoices()','42501','resident cannot generate invoices');
+SELECT audit_tests.reject('SELECT public.generate_monthly_rent()','42501','resident cannot call legacy rent RPC');
+
+INSERT INTO public.notifications(user_id,title,message) VALUES (auth.uid(),'Approved','Visible');
+SELECT audit_tests.assert((SELECT count(*)=1 FROM public.notifications),'approved resident can insert and read notifications');
+INSERT INTO public.complaints(student_id,title,description) VALUES (auth.uid(),'Approved complaint','Valid');
+SELECT audit_tests.assert((SELECT count(*)=1 FROM public.complaints),'approved resident can file complaints');
 
 INSERT INTO public.tickets(id,student_id,title) VALUES
-('10000000-0000-0000-0000-000000000001',auth.uid(),'Test');
+('10000000-0000-0000-0000-000000000001',auth.uid(),'Test'),
+('10000000-0000-0000-0000-000000000002',auth.uid(),'Assigned later');
 SELECT audit_tests.reject('INSERT INTO public.tickets(student_id,status) VALUES(auth.uid(),''Resolved'')','42501','resident cannot create resolved tickets');
-SELECT audit_tests.reject('UPDATE public.tickets SET assigned_to=auth.uid()','42501','resident cannot self assign tickets');
-SELECT audit_tests.reject('UPDATE public.tickets SET status=''Resolved''','42501','resident cannot forge ticket resolution');
-UPDATE public.tickets SET status='Closed';
-SELECT audit_tests.assert((SELECT status='Closed' FROM public.tickets),'resident ticket closure works');
+SELECT audit_tests.reject('UPDATE public.tickets SET assigned_to=auth.uid() WHERE id=''10000000-0000-0000-0000-000000000001''','42501','resident cannot self assign tickets');
+SELECT audit_tests.reject('UPDATE public.tickets SET status=''Resolved'' WHERE id=''10000000-0000-0000-0000-000000000001''','42501','resident cannot forge ticket resolution');
+UPDATE public.tickets SET status='Closed' WHERE id='10000000-0000-0000-0000-000000000001';
+SELECT audit_tests.assert((SELECT status='Closed' FROM public.tickets WHERE id='10000000-0000-0000-0000-000000000001'),'resident ticket closure works');
+SELECT audit_tests.reject('UPDATE public.tickets SET status=''Closed'' WHERE id=''10000000-0000-0000-0000-000000000001''','42501','resident cannot re-close non-open ticket');
 INSERT INTO public.ticket_comments(ticket_id,user_id,message) VALUES
 ('10000000-0000-0000-0000-000000000001',auth.uid(),'My comment');
 SELECT audit_tests.reject('INSERT INTO public.ticket_comments(ticket_id,user_id,is_internal) VALUES(''10000000-0000-0000-0000-000000000001'',auth.uid(),true)','42501','resident cannot forge internal notes');
@@ -66,14 +155,14 @@ SELECT audit_tests.reject('INSERT INTO public.ticket_comments(ticket_id,user_id,
 SELECT audit_tests.reject('INSERT INTO public.ticket_activity(ticket_id,actor_id,action) VALUES(''10000000-0000-0000-0000-000000000001'',auth.uid(),''Forged'')','42501','other ticket activity blocked');
 
 SET LOCAL request.jwt.claim.sub = '00000000-0000-0000-0000-000000000001';
-INSERT INTO public.outpasses(id,student_id,departure_time,return_time) VALUES
-('20000000-0000-0000-0000-000000000001',auth.uid(),now()+interval '1 hour',now()+interval '2 hours');
-SELECT audit_tests.reject('INSERT INTO public.outpasses(student_id,departure_time,return_time) VALUES(auth.uid(),now()+interval ''1 hour'',now()+interval ''2 hours'')','23505','duplicate active pass blocked');
+INSERT INTO public.outpasses(id,student_id,destination,departure_time,return_time) VALUES
+('20000000-0000-0000-0000-000000000001',auth.uid(),'Library',now()+interval '1 hour',now()+interval '2 hours');
+SELECT audit_tests.reject('INSERT INTO public.outpasses(student_id,destination,departure_time,return_time) VALUES(auth.uid(),''Library'',now()+interval ''1 hour'',now()+interval ''2 hours'')','23505','duplicate active pass blocked');
 SELECT audit_tests.reject('UPDATE public.outpasses SET status=''approved'',approved_by=auth.uid()','42501','resident self approval blocked');
 UPDATE public.outpasses SET status='rejected';
 SELECT audit_tests.assert((SELECT status='rejected' FROM public.outpasses),'resident pending withdrawal works');
-SELECT audit_tests.reject('INSERT INTO public.outpasses(student_id,status,departure_time,return_time) VALUES(auth.uid(),''approved'',now()+interval ''1 hour'',now()+interval ''2 hours'')','42501','preapproved pass insert blocked');
-SELECT audit_tests.reject('INSERT INTO public.outpasses(student_id,departure_time,return_time) VALUES(auth.uid(),now(),now())','42501','zero duration request blocked');
+SELECT audit_tests.reject('INSERT INTO public.outpasses(student_id,destination,status,departure_time,return_time) VALUES(auth.uid(),''Library'',''approved'',now()+interval ''1 hour'',now()+interval ''2 hours'')','42501','preapproved pass insert blocked');
+SELECT audit_tests.reject('INSERT INTO public.outpasses(student_id,destination,departure_time,return_time) VALUES(auth.uid(),''Library'',now(),now())','42501','zero duration request blocked');
 
 -- Avatar INSERT and UPDATE are both required for upsert.
 INSERT INTO storage.objects(bucket_id,name) VALUES('avatars',auth.uid()::text||'_avatar.png');
@@ -100,12 +189,18 @@ SELECT audit_tests.assert((SELECT count(*)=5 FROM public.profiles),'staff direct
 SELECT audit_tests.reject('UPDATE public.profiles SET role=''admin'' WHERE id=auth.uid()','42501','warden cannot grant admin roles');
 UPDATE public.profiles SET deposit_paid=true WHERE id='00000000-0000-0000-0000-000000000001';
 UPDATE public.tickets SET status='Resolved' WHERE id='10000000-0000-0000-0000-000000000001';
-SELECT audit_tests.assert((SELECT status='Resolved' FROM public.tickets LIMIT 1),'staff ticket resolution works');
-SELECT audit_tests.assert((SELECT resolved_at IS NOT NULL FROM public.tickets LIMIT 1),'ticket resolution records its timestamp');
+UPDATE public.tickets SET status='Assigned', assigned_to='00000000-0000-0000-0000-000000000003' WHERE id='10000000-0000-0000-0000-000000000002';
+SELECT audit_tests.assert((SELECT status='Resolved' FROM public.tickets WHERE id='10000000-0000-0000-0000-000000000001'),'staff ticket resolution works');
+SELECT audit_tests.assert((SELECT resolved_at IS NOT NULL FROM public.tickets WHERE id='10000000-0000-0000-0000-000000000001'),'ticket resolution records its timestamp');
 SELECT audit_tests.reject('SELECT public.delete_user_by_id(''00000000-0000-0000-0000-000000000003'')','42501','staff self deletion blocked');
 SELECT audit_tests.reject('SELECT public.delete_user_by_id(''00000000-0000-0000-0000-000000000005'')','42501','privileged account deletion blocked');
 SELECT audit_tests.reject('INSERT INTO public.rent_ledger(resident_id,month_year,amount_due) VALUES(''00000000-0000-0000-0000-000000000001'',''Bad'',-1)','23514','negative invoice blocked');
 
+SET LOCAL request.jwt.claim.sub = '00000000-0000-0000-0000-000000000001';
+SELECT audit_tests.reject('UPDATE public.tickets SET status=''Closed'' WHERE id=''10000000-0000-0000-0000-000000000002''','42501','resident cannot close assigned ticket');
+SELECT audit_tests.reject('UPDATE public.tickets SET status=''Closed'' WHERE id=''10000000-0000-0000-0000-000000000001''','42501','resident cannot close resolved ticket');
+
+SET LOCAL request.jwt.claim.sub = '00000000-0000-0000-0000-000000000003';
 INSERT INTO public.rent_ledger(resident_id,month_year,amount_due,amount_paid,status) VALUES
 ('00000000-0000-0000-0000-000000000001','Older',100.50,20.25,NULL),
 ('00000000-0000-0000-0000-000000000001','Paid',1000,75,'paid'),
@@ -139,13 +234,13 @@ SELECT audit_tests.reject('UPDATE public.profiles SET bed_no=''A'' WHERE id=''00
 RESET ROLE;
 -- Create a previously stale request without the expiry trigger for this test.
 ALTER TABLE public.outpasses DISABLE TRIGGER trg_outpass_auto_expire;
-INSERT INTO public.outpasses(student_id,status,departure_time,return_time)
-VALUES('00000000-0000-0000-0000-000000000001','pending',now()-interval '2 hours',now()-interval '1 hour');
+INSERT INTO public.outpasses(student_id,destination,status,departure_time,return_time)
+VALUES('00000000-0000-0000-0000-000000000001','Market','pending',now()-interval '2 hours',now()-interval '1 hour');
 ALTER TABLE public.outpasses ENABLE TRIGGER trg_outpass_auto_expire;
 SET LOCAL ROLE authenticated;
 SET LOCAL request.jwt.claim.sub = '00000000-0000-0000-0000-000000000001';
-INSERT INTO public.outpasses(student_id,departure_time,return_time)
-VALUES(auth.uid(),now()+interval '1 hour',now()+interval '2 hours');
+INSERT INTO public.outpasses(student_id,destination,departure_time,return_time)
+VALUES(auth.uid(),'Market',now()+interval '1 hour',now()+interval '2 hours');
 SELECT audit_tests.assert((SELECT count(*)=1 FROM public.outpasses WHERE status='expired'),'insert expires stale pending pass atomically');
 SET LOCAL request.jwt.claim.sub = '00000000-0000-0000-0000-000000000003';
 SELECT audit_tests.assert(public.generate_monthly_rent_invoices()=3,'set based generation');
@@ -154,4 +249,49 @@ SET LOCAL TIME ZONE 'Asia/Kolkata';
 SELECT audit_tests.assert(private.can_edit_meal((now() AT TIME ZONE 'Asia/Kolkata')::date+1,'dinner'),'IST connection same meal cutoff');
 SELECT public.delete_user_by_id('00000000-0000-0000-0000-000000000004');
 SELECT audit_tests.assert(NOT EXISTS(SELECT 1 FROM public.profiles WHERE id='00000000-0000-0000-0000-000000000004'),'staff resident deletion works');
+SELECT audit_tests.assert(
+  EXISTS(SELECT 1 FROM public.beds b JOIN public.rooms r ON r.id=b.room_id
+         WHERE r.room_number='S1' AND b.bed_identifier='1' AND b.is_occupied=false AND b.resident_id IS NULL),
+  'delete_user_by_id clears assigned bed in public.beds'
+);
+
+RESET ROLE;
+DELETE FROM auth.users WHERE id='00000000-0000-0000-0000-000000000002';
+SELECT audit_tests.assert(
+  EXISTS(SELECT 1 FROM public.beds b JOIN public.rooms r ON r.id=b.room_id
+         WHERE r.room_number='F1' AND b.bed_identifier='2' AND b.is_occupied=false AND b.resident_id IS NULL),
+  'direct auth user delete clears assigned bed via profile delete trigger'
+);
+UPDATE public.beds b
+SET resident_id=NULL
+FROM public.rooms r
+WHERE b.room_id=r.id AND r.room_number='F1' AND b.bed_identifier='1';
+SELECT audit_tests.assert(
+  EXISTS(SELECT 1 FROM public.beds b JOIN public.rooms r ON r.id=b.room_id
+         WHERE r.room_number='F1' AND b.bed_identifier='1' AND b.is_occupied=false AND b.resident_id IS NULL),
+  'clearing beds.resident_id syncs is_occupied=false via trigger'
+);
+
+-- Verify pg_cron schedule registration when pg_cron or cron.job is present.
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_cron')
+     OR to_regclass('cron.job') IS NOT NULL THEN
+    IF to_regclass('cron.job') IS NULL THEN
+      RAISE EXCEPTION 'FAIL: pg_cron extension installed without cron.job table';
+    END IF;
+    IF NOT EXISTS (
+      SELECT 1 FROM cron.job
+      WHERE jobname = 'expire-due-outpasses'
+        AND schedule = '*/15 * * * *'
+        AND command = 'SELECT public.expire_all_due_outpasses();'
+    ) THEN
+      RAISE EXCEPTION 'FAIL: pg_cron job expire-due-outpasses missing or misconfigured';
+    END IF;
+    RAISE NOTICE 'PASS: pg_cron job expire-due-outpasses registered';
+  ELSE
+    RAISE NOTICE 'SKIP: pg_cron not installed; cron.job schedule check skipped';
+  END IF;
+END $$;
+
 ROLLBACK;

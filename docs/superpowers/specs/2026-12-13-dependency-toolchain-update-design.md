@@ -1,5 +1,8 @@
 # Dependency & Toolchain Update Design (2026-12-13)
 
+> [!NOTE]
+> **Historical snapshot (2026-12-13):** Records the December 2026 toolchain upgrade baseline prior to later audit tasks.
+
 ## Intent & Why
 Bring Sabari's Nest's local Flutter/Dart SDK, pub dependencies, Android build toolchain, formatting, documentation, and Graphify knowledge graph up to the latest December 2026 stable releases without introducing regressions or breaking pre-release migrations.
 

@@ -38,4 +38,32 @@ class LiquidGlassSettings {
 
   /// Native Gaussian frost softens the scene before the glass rim bends it.
   final double blurSigma;
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is LiquidGlassSettings &&
+        other.edgeIntensity == edgeIntensity &&
+        other.rimIntensity == rimIntensity &&
+        other.baseIntensity == baseIntensity &&
+        other.cornerBoost == cornerBoost &&
+        other.edgeDistance == edgeDistance &&
+        other.rimDistance == rimDistance &&
+        other.baseDistance == baseDistance &&
+        other.rippleEffect == rippleEffect &&
+        other.blurSigma == blurSigma;
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    edgeIntensity,
+    rimIntensity,
+    baseIntensity,
+    cornerBoost,
+    edgeDistance,
+    rimDistance,
+    baseDistance,
+    rippleEffect,
+    blurSigma,
+  );
 }

@@ -1,5 +1,8 @@
 # Root `.gitignore` Update Implementation Plan
 
+> [!NOTE]
+> **Historical snapshot (2026-12-13):** Records the 2026-12-13 `.gitignore` update baseline (`272` tests / `127` formatted files at that point in time).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Update root `.gitignore` cleanly to remove contradictory `.vscode/` boilerplate and ignore all identified OS, editor, Flutter/Dart/Android/Windows/Apple, secret/config, Python, verification, and `.superpowers/` artifacts without masking any tracked or intended project files.
@@ -8,7 +11,7 @@
 
 **Tech Stack:** Git, Windows PowerShell `5.1`, Flutter `3.50.3` / `tooling/verify.ps1`, Graphify `0.9.129`.
 
-**Spec:** [2026-12-13-gitignore-update-design.md](../../specs/2026-12-13-gitignore-update-design.md)
+**Spec:** [2026-12-13-gitignore-update-design.md](../specs/2026-12-13-gitignore-update-design.md)
 
 ## Global Constraints
 - Modify only root `.gitignore` (leave `android/.gitignore`, `ios/.gitignore`, `macos/.gitignore`, `linux/.gitignore`, `windows/.gitignore`, and `supabase/.gitignore` unchanged).

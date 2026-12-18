@@ -39,32 +39,33 @@ void main() {
   vec2 point = FlutterFragCoord().xy;
   vec2 local = point - uBounds.xy;
   float activation = clamp(uRefraction, 0.0, 1.0);
-  float depth = -capsule(local, uBounds.zw);
+  vec2 boundsSize = max(uBounds.zw, vec2(1.0));
+  float depth = -capsule(local, boundsSize);
   float pixelRatio = max(uPixelRatio, 0.001);
   float lift = clamp(uLift, 0.0, 1.0);
   float bandWidth = min((6.0 + lift * 1.2) * pixelRatio,
-      min(uBounds.z, uBounds.w) * 0.26);
+      min(boundsSize.x, boundsSize.y) * 0.26);
   // Preserve the exact source throughout the body, outside the capsule, and
   // whenever dragging is inactive. Holding alone does not warp the scene.
-  if (activation <= 0.0 || depth <= 0.0 || depth >= bandWidth) {
+  if (uBounds.z <= 0.0 || uBounds.w <= 0.0 || activation <= 0.0
+      || depth <= 0.0 || depth >= bandWidth) {
     fragColor = sampleBackdrop(point);
-    return;
+  } else {
+    float depthFraction = depth / max(bandWidth, 0.001);
+    float profile = smoothstep(0.0, 0.68, depthFraction)
+        * (1.0 - smoothstep(0.68, 1.0, depthFraction));
+    float weight = profile * activation;
+    vec2 normal = capsuleNormal(local, boundsSize);
+    float directional = 1.0
+        + clamp(uMotion, -1.0, 1.0) * normal.x * 0.12;
+    vec2 source = point + normal * weight * directional
+        * bandWidth * (0.35 + lift * 0.018);
+    float dispersion = weight * min(0.12 * pixelRatio, bandWidth * 0.02);
+    vec4 green = sampleBackdrop(source);
+    vec4 red = sampleBackdrop(source + normal * dispersion);
+    vec4 blue = sampleBackdrop(source - normal * dispersion);
+    fragColor = vec4(
+        clamp(vec3(red.r, green.g, blue.b), vec3(0.0), vec3(green.a)),
+        green.a);
   }
-
-  float depthFraction = depth / max(bandWidth, 0.001);
-  float profile = smoothstep(0.0, 0.68, depthFraction)
-      * (1.0 - smoothstep(0.68, 1.0, depthFraction));
-  float weight = profile * activation;
-  vec2 normal = capsuleNormal(local, uBounds.zw);
-  float directional = 1.0
-      + clamp(uMotion, -1.0, 1.0) * normal.x * 0.12;
-  vec2 source = point + normal * weight * directional
-      * bandWidth * (0.35 + lift * 0.018);
-  float dispersion = weight * min(0.12 * pixelRatio, bandWidth * 0.02);
-  vec4 green = sampleBackdrop(source);
-  vec4 red = sampleBackdrop(source + normal * dispersion);
-  vec4 blue = sampleBackdrop(source - normal * dispersion);
-  fragColor = vec4(
-      clamp(vec3(red.r, green.g, blue.b), vec3(0.0), vec3(green.a)),
-      green.a);
 }

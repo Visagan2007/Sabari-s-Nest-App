@@ -1,7 +1,6 @@
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hostel_admin/core/theme/app_theme.dart';
@@ -9,6 +8,7 @@ import 'package:hostel_admin/shared/glass/frosted_glass_card.dart';
 import 'package:hostel_admin/shared/glass/liquid_glass_backdrop.dart';
 import 'package:hostel_admin/shared/glass/liquid_glass_navigation_bar.dart';
 import 'package:hostel_admin/shared/glass/liquid_glass_surface.dart';
+import 'package:material_ui/material_ui.dart';
 
 const _frameSize = Size(320, 160);
 const _glassBounds = Rect.fromLTWH(16, 40, 288, 80);
@@ -206,9 +206,6 @@ void main() {
             },
           ),
         ),
-      );
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 30)),
       );
       await tester.pumpAndSettle();
       expect(find.byType(LiquidGlassBackdrop), findsOneWidget);
@@ -487,8 +484,9 @@ void main() {
     isBlackAndWhiteTheme.value = true;
     try {
       expect(ThemeColors.surface, const Color(0xFF131514));
-      expect(ThemeColors.surface0, const Color(0xFF131514));
-      expect(ThemeColors.surfaceContainer, const Color(0xFF19221E));
+      expect(ThemeColors.cardColor, const Color(0xFF19221E));
+      expect(ThemeColors.surface0, AppPalette.dark.surface0);
+      expect(ThemeColors.surfaceContainer, AppPalette.dark.surfaceContainer);
       await tester.pumpWidget(
         const MaterialApp(
           home: Scaffold(body: FrostedGlassCard(child: Text('Resident card'))),
@@ -578,4 +576,430 @@ void main() {
     }
     expect(tester.takeException(), isNull);
   });
+
+  test(
+    'LiquidGlassSettings and LiquidGlassRipple implement value equality',
+    () {
+      const a = LiquidGlassSettings();
+      final runtimeSigma = double.parse('4.5');
+      final b = LiquidGlassSettings(blurSigma: runtimeSigma);
+      const c = LiquidGlassSettings(blurSigma: 6.0);
+      expect(a, equals(b));
+      expect(a.hashCode, equals(b.hashCode));
+      expect(a, isNot(equals(c)));
+
+      const r1 = LiquidGlassRipple(
+        origin: Offset(12, 24),
+        progress: 0.4,
+        strength: 0.8,
+      );
+      final runtimeProgress = double.parse('0.4');
+      final r2 = LiquidGlassRipple(
+        origin: const Offset(12, 24),
+        progress: runtimeProgress,
+        strength: 0.8,
+      );
+      const r3 = LiquidGlassRipple(
+        origin: Offset(12, 24),
+        progress: 0.5,
+        strength: 0.8,
+      );
+      expect(r1, equals(r2));
+      expect(r1.hashCode, equals(r2.hashCode));
+      expect(r1, isNot(equals(r3)));
+    },
+  );
+
+  testWidgets('FrostedGlassCard validates bounds and gates BackdropFilter', (
+    tester,
+  ) async {
+    expect(
+      () => FrostedGlassCard(blur: -1, child: const SizedBox()),
+      throwsAssertionError,
+    );
+    expect(
+      () => FrostedGlassCard(borderRadius: -1, child: const SizedBox()),
+      throwsAssertionError,
+    );
+
+    // Light mode default uses blur.
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(body: FrostedGlassCard(child: Text('Light blur'))),
+      ),
+    );
+    expect(find.byType(BackdropFilter), findsOneWidget);
+
+    // Zero blur skips BackdropFilter.
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: FrostedGlassCard(blur: 0, child: Text('Zero blur')),
+        ),
+      ),
+    );
+    expect(find.byType(BackdropFilter), findsNothing);
+
+    // Clip.none skips BackdropFilter.
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: FrostedGlassCard(
+            clipBehavior: Clip.none,
+            child: Text('Unclipped'),
+          ),
+        ),
+      ),
+    );
+    expect(find.byType(BackdropFilter), findsNothing);
+
+    // Opaque custom color skips BackdropFilter.
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: FrostedGlassCard(
+            color: Color(0xFF224466),
+            child: Text('Opaque'),
+          ),
+        ),
+      ),
+    );
+    expect(find.byType(BackdropFilter), findsNothing);
+
+    // ThemeData.dark() without AppPalette extension or global notifier flip
+    // still selects dark cardColor and skips BackdropFilter when opaque.
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(),
+        home: const Scaffold(body: FrostedGlassCard(child: Text('Dark theme'))),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(BackdropFilter), findsNothing);
+    final darkDecorated = tester
+        .widgetList<AnimatedContainer>(find.byType(AnimatedContainer))
+        .map((container) => container.decoration)
+        .whereType<BoxDecoration>()
+        .singleWhere((decoration) => decoration.color != null);
+    expect(darkDecorated.color, AppPalette.dark.cardColor);
+
+    // Translucent custom color in dark theme preserves BackdropFilter.
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
+        home: Scaffold(
+          body: FrostedGlassCard(
+            color: Colors.black.withValues(alpha: 0.4),
+            child: const Text('Translucent dark'),
+          ),
+        ),
+      ),
+    );
+    expect(find.byType(BackdropFilter), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'LiquidGlassBackdrop widget mounts and updates RenderLiquidGlassBackdrop',
+    (tester) async {
+      late ui.FragmentProgram program;
+      await tester.runAsync(() async {
+        program = await ui.FragmentProgram.fromAsset(
+          'shaders/liquid_glass.frag',
+        );
+      });
+      final shader = program.fragmentShader();
+      addTearDown(shader.dispose);
+      var fraction = 0.0;
+      late StateSetter updateFraction;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StatefulBuilder(
+            builder: (context, setState) {
+              updateFraction = setState;
+              return Center(
+                child: SizedBox.shrink(
+                  child: LiquidGlassBackdrop(
+                    shader: shader,
+                    pixelRatio: 2.0,
+                    lensFraction: fraction,
+                    destinationCount: 3,
+                    touch: const Offset(10, 10),
+                    press: 0.5,
+                    child: const SizedBox.shrink(),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      );
+      expect(
+        tester.allRenderObjects.whereType<RenderLiquidGlassBackdrop>(),
+        hasLength(1),
+      );
+      updateFraction(() => fraction = 1.0);
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'RenderLiquidGlassBackdrop validates args, diffs updates, and computes bounds',
+    (tester) async {
+      late ui.FragmentProgram program;
+      await tester.runAsync(() async {
+        program = await ui.FragmentProgram.fromAsset(
+          'shaders/liquid_glass.frag',
+        );
+      });
+      final shader = program.fragmentShader();
+      addTearDown(shader.dispose);
+
+      expect(
+        () => LiquidGlassBackdrop(
+          shader: shader,
+          pixelRatio: 0,
+          lensFraction: 0,
+          destinationCount: 3,
+          touch: Offset.zero,
+          press: 0,
+          child: const SizedBox(),
+        ),
+        throwsAssertionError,
+      );
+      expect(
+        () => LiquidGlassBackdrop(
+          shader: shader,
+          pixelRatio: 1,
+          lensFraction: 0,
+          destinationCount: 0,
+          touch: Offset.zero,
+          press: 0,
+          child: const SizedBox(),
+        ),
+        throwsAssertionError,
+      );
+
+      final render = _SpyRenderLiquidGlassBackdrop(
+        shader,
+        2.0,
+        0.5,
+        3,
+        Offset.zero,
+        0,
+        const LiquidGlassSettings(),
+        0,
+        [const LiquidGlassRipple(origin: Offset(10, 10), progress: 0.2)],
+      );
+      addTearDown(render.dispose);
+
+      expect(
+        () => render.update(
+          shader,
+          0,
+          0.5,
+          3,
+          Offset.zero,
+          0,
+          const LiquidGlassSettings(),
+        ),
+        throwsAssertionError,
+      );
+      expect(
+        () => render.update(
+          shader,
+          2.0,
+          0.5,
+          0,
+          Offset.zero,
+          0,
+          const LiquidGlassSettings(),
+        ),
+        throwsAssertionError,
+      );
+
+      render.markNeedsPaintCalls = 0;
+      // Equal settings and ripples (new list & value instances) must early-return.
+      final mutableRipples = [
+        const LiquidGlassRipple(origin: Offset(10, 10), progress: 0.2),
+      ];
+      final runtimeSigma = double.parse('4.5');
+      render.update(
+        shader,
+        2.0,
+        0.5,
+        3,
+        Offset.zero,
+        0,
+        LiquidGlassSettings(blurSigma: runtimeSigma),
+        ripples: mutableRipples,
+      );
+      expect(render.markNeedsPaintCalls, 0);
+
+      // Mutating the caller's previous list after a change must not corrupt state.
+      mutableRipples.clear();
+      render.update(
+        shader,
+        2.0,
+        0.75,
+        3,
+        Offset.zero,
+        0,
+        const LiquidGlassSettings(),
+        ripples: const [
+          LiquidGlassRipple(origin: Offset(10, 10), progress: 0.2),
+        ],
+      );
+      expect(render.markNeedsPaintCalls, 1);
+
+      render.layout(const BoxConstraints.tightFor(width: 200, height: 60));
+      final transform = Matrix4.translationValues(12, 34, 0)
+        ..scaleByDouble(0.5, 0.5, 1, 1);
+      final physicalBounds = render.computePhysicalBounds(transform);
+      expect(physicalBounds, const Rect.fromLTWH(24, 68, 200, 60));
+
+      // uPixelRatio (float 6) must match scaleRatio (2.0 * 0.5 = 1.0), not raw _pixelRatio (2.0).
+      final uniforms = <int, double>{};
+      final usedScaleRatio = render.applyShaderUniforms(
+        physicalBounds,
+        setFloat: (index, value) => uniforms[index] = value,
+      );
+      expect(usedScaleRatio, 1.0);
+      expect(uniforms[6], 1.0);
+
+      // Early returns on empty size and zero physical rect clear any retained backdrop layer.
+      final zeroTransformRender = _SpyRenderLiquidGlassBackdrop(
+        shader,
+        2.0,
+        0.5,
+        3,
+        Offset.zero,
+        0,
+        const LiquidGlassSettings(),
+      );
+      addTearDown(zeroTransformRender.dispose);
+      zeroTransformRender.layout(
+        const BoxConstraints.tightFor(width: 200, height: 60),
+      );
+      zeroTransformRender.seedBackdropLayerForTesting(BackdropFilterLayer());
+      expect(zeroTransformRender.hasBackdropLayer, isTrue);
+      // Empty size triggers the first early return and clears the layer handle.
+      zeroTransformRender.layout(
+        const BoxConstraints.tightFor(width: 0, height: 0),
+      );
+      zeroTransformRender.paint(
+        PaintingContext(ContainerLayer(), Rect.zero),
+        Offset.zero,
+      );
+      expect(zeroTransformRender.hasBackdropLayer, isFalse);
+
+      // Zero physical bounds (ancestor zero scale) triggers the second early return and clears layer.
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Center(
+            child: Transform.scale(
+              scale: 0,
+              child: SizedBox(
+                width: 200,
+                height: 60,
+                child: LiquidGlassBackdrop(
+                  shader: shader,
+                  pixelRatio: 2.0,
+                  lensFraction: 0.5,
+                  destinationCount: 3,
+                  touch: Offset.zero,
+                  press: 0,
+                  child: const SizedBox.expand(),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      final backdropRo = tester.renderObject<RenderLiquidGlassBackdrop>(
+        find.byType(LiquidGlassBackdrop),
+      );
+      backdropRo.seedBackdropLayerForTesting(BackdropFilterLayer());
+      backdropRo.paint(
+        PaintingContext(ContainerLayer(), Rect.zero),
+        Offset.zero,
+      );
+      expect(backdropRo.hasBackdropLayer, isFalse);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'LiquidGlassSurface high-contrast dark border ignores global flag',
+    (tester) async {
+      final previousTheme = isBlackAndWhiteTheme.value;
+      isBlackAndWhiteTheme.value = false;
+      addTearDown(() => isBlackAndWhiteTheme.value = previousTheme);
+      const key = ValueKey('hc-dark-surface');
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Center(
+            child: RepaintBoundary(
+              key: key,
+              child: SizedBox(
+                width: 120,
+                height: 60,
+                child: LiquidGlassSurface(
+                  isDark: true,
+                  highContrast: true,
+                  touch: Offset.zero,
+                  press: 0,
+                  child: SizedBox.expand(),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      final boundary = tester.renderObject<RenderRepaintBoundary>(
+        find.byKey(key),
+      );
+      final pixels = (await tester.runAsync(() async {
+        final image = await boundary.toImage();
+        try {
+          final data = (await image.toByteData(
+            format: ui.ImageByteFormat.rawRgba,
+          ))!;
+          return Uint8List.fromList(data.buffer.asUint8List());
+        } finally {
+          image.dispose();
+        }
+      }))!;
+      // Top border pixel at x=60, y=0 sits inside the 1.5px stroke around 0.8
+      // and should match light-on-dark ink700 (~197).
+      final offset = (0 * 120 + 60) * 4;
+      expect(pixels[offset], greaterThan(150));
+      expect(pixels[offset + 1], greaterThan(150));
+      expect(pixels[offset + 2], greaterThan(150));
+      expect(tester.takeException(), isNull);
+    },
+  );
+}
+
+class _SpyRenderLiquidGlassBackdrop extends RenderLiquidGlassBackdrop {
+  _SpyRenderLiquidGlassBackdrop(
+    super.shader,
+    super.pixelRatio,
+    super.fraction,
+    super.count,
+    super.touch,
+    super.press,
+    super.settings, [
+    super.drag,
+    super.ripples,
+  ]);
+
+  int markNeedsPaintCalls = 0;
+
+  @override
+  void markNeedsPaint() {
+    markNeedsPaintCalls++;
+    super.markNeedsPaint();
+  }
 }

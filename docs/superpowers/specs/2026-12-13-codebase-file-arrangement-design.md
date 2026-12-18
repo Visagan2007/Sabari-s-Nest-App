@@ -1,5 +1,8 @@
 # Codebase File Arrangement Design (2026-12-13)
 
+> [!NOTE]
+> **Historical snapshot (2026-12-13):** File counts (`89` `lib/` files, `38` `test/` files) and retired artifacts (`liquid_glass_capture.dart`, `fallback_ripple_preview_test.dart`) reflect the initial 2026-12-13 reorganization prior to later screen decompositions and ripple shader retirement.
+
 ## Intent & Why
 Sabari's Nest currently has 89 Dart files in `lib/` and 38 Dart files in `test/` where `lib/shared/` has become a 40-file flat catch-all (mixing startup/auth internals, core networking/state services, liquid-glass primitives, shared widgets, and feature-specific ticket files), `lib/features/` mixes mess and outpass files flatly, and `test/` holds all 38 test files in one flat directory. Reorganizing files into clean, responsibility-driven directories makes ownership obvious, enforces strict downward architectural dependencies, and prepares clean feature boundaries without disturbing working code.
 

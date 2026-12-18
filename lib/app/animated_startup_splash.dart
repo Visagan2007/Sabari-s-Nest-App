@@ -101,13 +101,18 @@ class _AnimatedStartupSplashState extends State<AnimatedStartupSplash>
                       child: Column(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          ExcludeSemantics(
-                            child: SizedBox.square(
-                              dimension: illustrationSize,
-                              child: _StartupLogo(animate: _animate),
+                          if (illustrationSize > 0) ...[
+                            ExcludeSemantics(
+                              child: SizedBox.square(
+                                dimension: illustrationSize,
+                                child: _StartupLogo(
+                                  animate: _animate,
+                                  size: illustrationSize,
+                                ),
+                              ),
                             ),
-                          ),
-                          SizedBox(height: compact ? 16 : 20),
+                            SizedBox(height: compact ? 16 : 20),
+                          ],
                           Text(
                             "Sabari's Nest",
                             textAlign: TextAlign.center,
@@ -188,9 +193,10 @@ class _AnimatedStartupSplashState extends State<AnimatedStartupSplash>
 }
 
 class _StartupLogo extends StatefulWidget {
-  const _StartupLogo({required this.animate});
+  const _StartupLogo({required this.animate, required this.size});
 
   final bool animate;
+  final double size;
 
   @override
   State<_StartupLogo> createState() => _StartupLogoState();
@@ -241,72 +247,103 @@ class _StartupLogoState extends State<_StartupLogo>
     return image;
   }
 
+  Widget _handleArtworkError(
+    BuildContext context,
+    Object error,
+    StackTrace? stackTrace,
+  ) {
+    if (!_scheduled && _entrance.value < 1) {
+      _scheduled = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _entrance.value = 1;
+      });
+    }
+    return const SizedBox.shrink();
+  }
+
   @override
-  Widget build(BuildContext context) => RepaintBoundary(
-    child: AnimatedBuilder(
-      animation: _entrance,
-      child: _crop(
-        Image.asset(
-          'assets/images/startup_logo.png',
-          key: const ValueKey('startup-logo'),
-          filterQuality: FilterQuality.medium,
-          excludeFromSemantics: true,
-        ),
-      ),
-      builder: (context, crest) {
-        final t = _entrance.value;
-        if (t == 1) return crest!;
-
-        final lift = const Interval(
-          0,
-          0.76,
-          curve: Curves.easeInOutCubic,
-        ).transform(t);
-        final lettering = const Interval(
-          0.63,
-          1,
-          curve: Curves.easeInOutCubic,
-        ).transform(t);
-        final settle = Curves.easeOutCubic.transform(t);
-
-        return Transform.translate(
-          offset: Offset(0, 12 * (1 - settle)),
-          child: Transform.scale(
-            scale: lerpDouble(0.94, 1, settle),
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                ShaderMask(
-                  blendMode: BlendMode.dstIn,
-                  shaderCallback: (bounds) => RadialGradient(
-                    center: Alignment(0, lerpDouble(0.36, -0.03, lift)!),
-                    radius: lerpDouble(0.19, 0.76, lift)!,
-                    colors: [
-                      Colors.white,
-                      Colors.white.withValues(
-                        alpha: lerpDouble(0.62, 1, settle),
-                      ),
-                      Colors.white.withValues(alpha: lerpDouble(0.16, 1, lift)),
-                    ],
-                    stops: const [0, 0.5, 1],
-                  ).createShader(bounds),
-                  child: _crop(
-                    Image.asset(
-                      'assets/images/startup_logo_artwork.png',
-                      frameBuilder: _startWhenDecoded,
-                      filterQuality: FilterQuality.medium,
-                      excludeFromSemantics: true,
-                    ),
-                  ),
-                ),
-                Opacity(opacity: lettering, child: crest),
-              ],
+  Widget build(BuildContext context) {
+    final cacheWidth = math.max(
+      1,
+      (widget.size * _cropScale * MediaQuery.devicePixelRatioOf(context))
+          .round(),
+    );
+    return RepaintBoundary(
+      child: AnimatedBuilder(
+        animation: _entrance,
+        child: _crop(
+          Image.asset(
+            'assets/images/startup_logo.png',
+            key: const ValueKey('startup-logo'),
+            cacheWidth: cacheWidth,
+            filterQuality: FilterQuality.medium,
+            excludeFromSemantics: true,
+            errorBuilder: (context, error, stackTrace) => Icon(
+              Icons.home_work_rounded,
+              size: widget.size * 0.48,
+              color: const Color(0xFF294F45),
             ),
           ),
-        );
-      },
-    ),
-  );
+        ),
+        builder: (context, crest) {
+          final t = _entrance.value;
+          if (t == 1) return crest!;
+
+          final lift = const Interval(
+            0,
+            0.76,
+            curve: Curves.easeInOutCubic,
+          ).transform(t);
+          final lettering = const Interval(
+            0.63,
+            1,
+            curve: Curves.easeInOutCubic,
+          ).transform(t);
+          final settle = Curves.easeOutCubic.transform(t);
+
+          return Transform.translate(
+            offset: Offset(0, 12 * (1 - settle)),
+            child: Transform.scale(
+              scale: lerpDouble(0.94, 1, settle),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  ShaderMask(
+                    blendMode: BlendMode.dstIn,
+                    shaderCallback: (bounds) => RadialGradient(
+                      center: Alignment(0, lerpDouble(0.36, -0.03, lift)!),
+                      radius: lerpDouble(0.19, 0.76, lift)!,
+                      colors: [
+                        Colors.white,
+                        Colors.white.withValues(
+                          alpha: lerpDouble(0.62, 1, settle),
+                        ),
+                        Colors.white.withValues(
+                          alpha: lerpDouble(0.16, 1, lift),
+                        ),
+                      ],
+                      stops: const [0, 0.5, 1],
+                    ).createShader(bounds),
+                    child: _crop(
+                      Image.asset(
+                        'assets/images/startup_logo_artwork.png',
+                        cacheWidth: cacheWidth,
+                        frameBuilder: _startWhenDecoded,
+                        errorBuilder: _handleArtworkError,
+                        filterQuality: FilterQuality.medium,
+                        excludeFromSemantics: true,
+                      ),
+                    ),
+                  ),
+                  Opacity(opacity: lettering, child: crest),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
 }
 
 class _LoadingDotsPainter extends CustomPainter {

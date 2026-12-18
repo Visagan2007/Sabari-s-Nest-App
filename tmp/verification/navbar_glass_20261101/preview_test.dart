@@ -1,13 +1,14 @@
 import 'dart:io';
 import 'dart:ui' as ui;
 
-import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hostel_admin/main.dart';
 import 'package:hostel_admin/shared/glass/liquid_glass_navigation_bar.dart';
+import 'package:material_ui/material_ui.dart';
 
+const _configuredOutputDir = String.fromEnvironment('OUTPUT_DIR');
 const _boundaryKey = ValueKey('navbar-preview');
 const _destinations = [
   LiquidGlassDestination(
@@ -82,17 +83,28 @@ void main() {
       debugDisableShadows = oldShadows;
     });
     await tester.runAsync(() async {
-      final loader = FontLoader('NavbarPreview');
-      loader.addFont(
-        File(r'C:\Windows\Fonts\segoeui.ttf')
-            .readAsBytes()
-            .then((bytes) => ByteData.sublistView(bytes)),
-      );
+      final loader = FontLoader('NavbarPreview')
+        ..addFont(rootBundle.load('assets/fonts/Roboto-Regular.ttf'));
       await loader.load();
-      final icons = FontLoader('MaterialIcons');
-      icons.addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'));
+      final icons = FontLoader('MaterialIcons')
+        ..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'));
       await icons.load();
     });
+    final configured = _configuredOutputDir.trim();
+    final useTempDir = configured.isEmpty;
+    final outDir = useTempDir
+        ? Directory.systemTemp.createTempSync('sabari_preview_')
+        : Directory(configured);
+    if (!outDir.existsSync()) {
+      outDir.createSync(recursive: true);
+    }
+    if (useTempDir) {
+      addTearDown(() {
+        if (outDir.existsSync()) {
+          outDir.deleteSync(recursive: true);
+        }
+      });
+    }
     Future<void> capture(String name) async {
       final boundary = tester.renderObject<RenderRepaintBoundary>(
         find.byKey(_boundaryKey),
@@ -101,7 +113,8 @@ void main() {
         final image = await boundary.toImage(pixelRatio: 2);
         try {
           final data = await image.toByteData(format: ui.ImageByteFormat.png);
-          await File('tmp/verification/navbar_glass_20261101/$name.png')
+          expect(data, isNotNull);
+          await File('${outDir.path}/$name.png')
               .writeAsBytes(data!.buffer.asUint8List());
         } finally {
           image.dispose();
@@ -219,7 +232,7 @@ void main() {
       await capture('${variant}_released');
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
+      expect(tester.takeException(), isNull);
     }
-    debugDisableShadows = oldShadows;
   });
 }

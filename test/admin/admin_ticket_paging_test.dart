@@ -67,13 +67,13 @@ void main() {
       );
     });
     Future<void> waitFor(bool Function() predicate) async {
-      for (var i = 0; i < 60; i++) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 10)),
-        );
+      final stopwatch = Stopwatch()..start();
+      while (!predicate()) {
+        if (stopwatch.elapsed > const Duration(seconds: 6)) break;
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
         await tester.pump(const Duration(milliseconds: 100));
-        if (predicate()) return;
       }
+      await tester.pump();
       expect(predicate(), isTrue);
     }
 

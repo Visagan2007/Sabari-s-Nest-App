@@ -5,6 +5,7 @@
         android:label="Sabari's Nest"
         android:name="${applicationName}"
         android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:usesCleartextTraffic="false"
         android:icon="@mipmap/launcher_icon">
         <activity
@@ -61,6 +62,11 @@
         <intent>
             <action android:name="android.intent.action.VIEW"/>
             <data android:scheme="paytmmp"/>
+        </intent>
+        <!-- Required for phone dialer queries (admin approvals) on Android 11+ (API 30+) -->
+        <intent>
+            <action android:name="android.intent.action.VIEW"/>
+            <data android:scheme="tel"/>
         </intent>
     </queries>
 </manifest>

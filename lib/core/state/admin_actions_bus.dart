@@ -46,18 +46,43 @@ AdminAction? parseAdminAction(Map<String, dynamic> envelope) {
 /// This bus joins the topic once, fans events out through a broadcast stream,
 /// and leaves only when the last listener cancels.
 class AdminActionsBus {
-  AdminActionsBus._();
+  AdminActionsBus._()
+    : _clientOverride = null,
+      _subscribeTimeout = const Duration(seconds: 4),
+      _rejoinDelay = const Duration(seconds: 2);
 
   static final AdminActionsBus instance = AdminActionsBus._();
 
+  @visibleForTesting
+  AdminActionsBus.forTesting({
+    SupabaseClient? client,
+    Duration? subscribeTimeout,
+    Duration? rejoinDelay,
+  }) : _clientOverride = client,
+       _subscribeTimeout = subscribeTimeout ?? const Duration(seconds: 4),
+       _rejoinDelay = rejoinDelay ?? const Duration(milliseconds: 50);
+
   static const String _topic = 'admin_actions';
+
+  /// Synthetic event emitted when the shared channel recovers after a drop.
+  static const String reconnectEvent = 'reconnected';
+
+  final SupabaseClient? _clientOverride;
+  final Duration _subscribeTimeout;
+  final Duration _rejoinDelay;
+
+  SupabaseClient get _client => _clientOverride ?? Supabase.instance.client;
 
   late final StreamController<AdminAction> _controller =
       StreamController<AdminAction>.broadcast(
         onListen: () {
           unawaited(
-            _join().catchError((Object error) {
-              reportAppError(error, source: 'Realtime subscription');
+            _join().catchError((Object error, StackTrace stack) {
+              reportAppError(
+                error,
+                source: 'Realtime subscription',
+                stackTrace: stack,
+              );
             }),
           );
         },
@@ -66,8 +91,12 @@ class AdminActionsBus {
 
   RealtimeChannel? _channel;
   Completer<void>? _subscribeCompleter;
-  int _senders = 0;
+  Future<void>? _joining;
   Future<void>? _leaving;
+  Timer? _rejoinTimer;
+  int _senders = 0;
+  bool _needsRecovery = false;
+  bool _disposed = false;
 
   /// Every admin action, regardless of event name.
   Stream<AdminAction> get stream => _controller.stream;
@@ -76,42 +105,138 @@ class AdminActionsBus {
   Stream<AdminAction> on(String event) =>
       stream.where((action) => action.event == event);
 
-  Future<void> _join() async {
-    await _leaving;
-    if (_channel != null || (!_controller.hasListener && _senders == 0)) return;
+  /// Emits when the shared realtime channel recovers after a drop or error.
+  Stream<void> get onReconnect => on(reconnectEvent).map((_) {});
+
+  Future<void> _join() {
+    if (_disposed) return Future.value();
+    final inFlight = _joining;
+    if (inFlight != null) return inFlight;
+    late final Future<void> future;
+    future = _doJoin().whenComplete(() {
+      if (identical(_joining, future)) {
+        _joining = null;
+      }
+    });
+    _joining = future;
+    return future;
+  }
+
+  Future<void> _doJoin() async {
+    _rejoinTimer?.cancel();
+    _rejoinTimer = null;
+    while (_leaving != null) {
+      await _leaving;
+    }
+    if (_disposed ||
+        _channel != null ||
+        (!_controller.hasListener && _senders == 0)) {
+      return;
+    }
     final completion = Completer<void>();
     _subscribeCompleter = completion;
-    _channel = Supabase.instance.client
-        .channel(_topic)
+    final channel = _client
+        .channel(_topic, opts: const RealtimeChannelConfig(self: true))
         .onBroadcast(event: '*', callback: _onBroadcast);
+    _channel = channel;
 
-    _channel!.subscribe((status, error) {
-      if (status == RealtimeSubscribeStatus.subscribed) {
-        if (!completion.isCompleted) {
-          completion.complete();
+    try {
+      channel.subscribe((status, error) {
+        if (!identical(_channel, channel)) {
+          if (!completion.isCompleted) {
+            completion.complete();
+          }
+          return;
         }
-      } else if (status == RealtimeSubscribeStatus.channelError ||
-          status == RealtimeSubscribeStatus.timedOut ||
-          status == RealtimeSubscribeStatus.closed) {
-        if (!completion.isCompleted) {
-          completion.complete();
+        switch (status) {
+          case RealtimeSubscribeStatus.subscribed:
+            if (!completion.isCompleted) {
+              completion.complete();
+            }
+            if (_needsRecovery && !_controller.isClosed) {
+              _needsRecovery = false;
+              _controller.add(
+                const AdminAction(reconnectEvent, <String, dynamic>{
+                  'user_id': '*',
+                }),
+              );
+            }
+          case RealtimeSubscribeStatus.channelError:
+          case RealtimeSubscribeStatus.timedOut:
+            if (_controller.hasListener) {
+              _needsRecovery = true;
+            }
+            if (error != null) {
+              reportAppError(error, source: 'Realtime subscription');
+            }
+            if (!completion.isCompleted) {
+              completion.complete();
+            }
+          case RealtimeSubscribeStatus.closed:
+            if (!completion.isCompleted) {
+              completion.complete();
+            }
+            _handleChannelClosed(channel);
         }
+      });
+    } catch (_) {
+      if (identical(_channel, channel)) {
+        _channel = null;
+        _subscribeCompleter = null;
       }
+      rethrow;
+    }
+  }
+
+  void _handleChannelClosed(RealtimeChannel channel) {
+    if (!identical(_channel, channel)) return;
+    _channel = null;
+    _subscribeCompleter = null;
+    if (_disposed || !_controller.hasListener) return;
+    _needsRecovery = true;
+    _scheduleRejoin();
+  }
+
+  void _scheduleRejoin() {
+    if (_disposed || !_controller.hasListener) return;
+    if (_rejoinTimer?.isActive ?? false) return;
+    _rejoinTimer = Timer(_rejoinDelay, () {
+      _rejoinTimer = null;
+      if (_disposed || !_controller.hasListener) return;
+      unawaited(
+        _join().catchError((Object error, StackTrace stack) {
+          reportAppError(error, source: 'Realtime rejoin', stackTrace: stack);
+        }),
+      );
     });
   }
 
   void _leave() {
     if (_controller.hasListener || _senders > 0) return;
+    _rejoinTimer?.cancel();
+    _rejoinTimer = null;
+    _needsRecovery = false;
     final channel = _channel;
     _channel = null;
     _subscribeCompleter = null;
     if (channel != null) {
-      _leaving = Supabase.instance.client
+      late final Future<void> leaving;
+      leaving = _client
           .removeChannel(channel)
           .then<void>((_) {})
-          .catchError((Object error) {
-            reportAppError(error, source: 'Realtime cleanup');
+          .catchError((Object error, StackTrace stack) {
+            reportAppError(
+              error,
+              source: 'Realtime cleanup',
+              stackTrace: stack,
+            );
+          })
+          .whenComplete(() {
+            if (identical(_leaving, leaving)) {
+              _leaving = null;
+            }
           });
+      _leaving = leaving;
     }
   }
 
@@ -121,27 +246,70 @@ class AdminActionsBus {
     String event, [
     Map<String, dynamic> payload = const {},
   ]) async {
+    if (_disposed) return;
     _senders++;
     try {
-      await _join();
+      try {
+        await _join();
+      } catch (e, stack) {
+        reportAppError(e, source: 'Realtime broadcast', stackTrace: stack);
+        return;
+      }
       final completer = _subscribeCompleter;
       if (completer != null && !completer.isCompleted) {
         try {
-          await completer.future.timeout(const Duration(seconds: 4));
+          await completer.future.timeout(_subscribeTimeout);
         } catch (_) {}
       }
       final channel = _channel;
       if (channel != null) {
         try {
-          await channel.sendBroadcastMessage(event: event, payload: payload);
-        } catch (e) {
-          reportAppError(e, source: 'Realtime broadcast');
+          final response = await channel.sendBroadcastMessage(
+            event: event,
+            payload: Map<String, dynamic>.of(payload),
+          );
+          if (response != ChannelResponse.ok) {
+            reportAppError(
+              StateError('Realtime broadcast $event returned ${response.name}'),
+              source: 'Realtime broadcast',
+            );
+          }
+        } catch (e, stack) {
+          reportAppError(e, source: 'Realtime broadcast', stackTrace: stack);
         }
+      } else {
+        reportAppError(
+          StateError('Realtime broadcast $event dropped: channel closed'),
+          source: 'Realtime broadcast',
+        );
       }
     } finally {
       _senders--;
       _leave();
     }
+  }
+
+  @visibleForTesting
+  Future<void> dispose() async {
+    if (_disposed) return;
+    _disposed = true;
+    _rejoinTimer?.cancel();
+    _rejoinTimer = null;
+    _needsRecovery = false;
+    final channel = _channel;
+    _channel = null;
+    _subscribeCompleter = null;
+    if (channel != null) {
+      try {
+        await _client.removeChannel(channel);
+      } catch (e, stack) {
+        reportAppError(e, source: 'Realtime cleanup', stackTrace: stack);
+      }
+    }
+    while (_leaving != null) {
+      await _leaving;
+    }
+    await _controller.close();
   }
 
   void _onBroadcast(Map<String, dynamic> envelope) {

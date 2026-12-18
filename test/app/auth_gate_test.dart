@@ -1,18 +1,25 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hostel_admin/admin/admin_dashboard.dart'
     deferred as admin_features;
+import 'package:hostel_admin/auth/auth_fluid_background.dart';
 import 'package:hostel_admin/auth/login_screen.dart';
 import 'package:hostel_admin/auth/pending_approval_screen.dart';
+import 'package:hostel_admin/auth/signup_screen.dart';
 import 'package:hostel_admin/main.dart';
 import 'package:hostel_admin/app/account_write_guard.dart';
 import 'package:hostel_admin/app/animated_startup_splash.dart';
-import 'package:hostel_admin/shared/widgets/app_state_widgets.dart';
+import 'package:hostel_admin/app/theme_preferences.dart';
+import 'package:hostel_admin/core/network/app_connectivity.dart';
+import 'package:hostel_admin/core/network/app_error_handler.dart';
 import 'package:hostel_admin/core/services/student_read_cache.dart';
+import 'package:hostel_admin/core/services/time_service.dart';
+import 'package:hostel_admin/shared/widgets/app_state_widgets.dart';
 import 'package:hostel_admin/student/student_dashboard.dart'
     deferred as student_features;
 import 'package:http/http.dart' as http;
@@ -80,10 +87,9 @@ Widget _harness({VoidCallback? onSessionExpired}) => MaterialApp(
 );
 
 Future<void> _waitFor(WidgetTester tester, Finder finder) async {
-  for (var attempt = 0; attempt < 100; attempt++) {
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 50)),
-    );
+  final deadline = Stopwatch()..start();
+  while (deadline.elapsed < const Duration(seconds: 10)) {
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
     await tester.pump(const Duration(milliseconds: 50));
     if (finder.evaluate().isNotEmpty) return;
   }
@@ -107,11 +113,16 @@ Future<MockClient> _initialize(
   Future<void>? logoutGate,
   int logoutStatus = 204,
   String? passwordUser,
+  FutureOr<http.Response?> Function(http.Request request)? onRequest,
 }) async {
   SharedPreferences.setMockInitialValues({});
   FlutterSecureStorage.setMockInitialValues({});
   final transport = MockClient((request) async {
     requests?.add(request);
+    if (onRequest != null) {
+      final custom = await onRequest(request);
+      if (custom != null) return custom;
+    }
     if (request.method == 'HEAD') {
       return http.Response(
         '',
@@ -198,6 +209,20 @@ Future<void> _close(WidgetTester tester, MockClient transport) async {
 }
 
 void main() {
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+    AccountWriteGuard.instance.verified = false;
+    TimeService.resetForTesting();
+    addTearDown(() {
+      AccountWriteGuard.instance.verified = false;
+      TimeService.resetForTesting();
+      TestWidgetsFlutterBinding.instance.handleAppLifecycleStateChanged(
+        AppLifecycleState.resumed,
+      );
+    });
+  });
+
   setUpAll(() async {
     // The VM caches a loading-unit Future in the zone of its first load. Keep
     // that shared Future outside the per-widget fake clocks, which are disposed
@@ -328,7 +353,12 @@ void main() {
 
         final logout = oldRole == 'admin'
             ? auth.signOut(scope: SignOutScope.local)
-            : tester.widget<PendingApprovalScreen>(pendingApproval).onSignOut();
+            : () async {
+                final signOutBtn = find.text('Sign Out');
+                await tester.ensureVisible(signOutBtn);
+                await tester.pump();
+                await tester.tap(signOutBtn);
+              }();
         await _waitFor(tester, find.byType(LoginScreen));
         expect(oldScreen, findsNothing);
         expect(auth.currentSession, isNull);
@@ -363,6 +393,7 @@ void main() {
 
         logoutGate.complete();
         await logout;
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
         await tester.pump();
         expect(newScreen, findsOneWidget);
         expect(oldScreen, findsNothing);
@@ -385,6 +416,7 @@ void main() {
     'an old account read cannot override a new account or later sign-out',
     (tester) async {
       final oldProfile = Completer<void>();
+      final oldProfileRequested = Completer<void>();
       final requests = <http.Request>[];
       final transport = await _initialize(
         tester,
@@ -395,15 +427,20 @@ void main() {
         initialUser: 'old-account',
         requests: requests,
         routingProfileGate: oldProfile.future,
+        onRequest: (request) {
+          if (request.url.queryParameters['id'] == 'eq.old-account' &&
+              !oldProfileRequested.isCompleted) {
+            oldProfileRequested.complete();
+          }
+          return null;
+        },
       );
       try {
         await tester.pumpWidget(_harness());
-        for (var attempt = 0; attempt < 30 && requests.isEmpty; attempt++) {
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 10)),
-          );
-          await tester.pump();
-        }
+        await tester.runAsync(
+          () => oldProfileRequested.future.timeout(const Duration(seconds: 5)),
+        );
+        await tester.pump();
         expect(
           requests.any(
             (request) => request.url.queryParameters['id'] == 'eq.old-account',
@@ -432,12 +469,8 @@ void main() {
         );
         await _waitFor(tester, find.byType(LoginScreen));
         oldProfile.complete();
-        for (var attempt = 0; attempt < 10; attempt++) {
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 10)),
-          );
-          await tester.pump(const Duration(milliseconds: 50));
-        }
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        await tester.pump(const Duration(milliseconds: 50));
         // The discarded read still owns its feature-download timeout. Drain that
         // bounded work even though sign-out has already removed its FutureBuilder.
         await tester.pump(const Duration(seconds: 16));
@@ -547,4 +580,616 @@ void main() {
       await _close(tester, transport);
     }
   });
+
+  testWidgets(
+    'PendingApprovalScreen stays mounted and shows feedback when manual refresh hits temporary error',
+    (tester) async {
+      const userId = 'pending-refresh';
+      var failProfile = false;
+      final transport = await _initialize(
+        tester,
+        profiles: {userId: _profile(userId, 'student', approved: false)},
+        initialUser: userId,
+        onRequest: (request) {
+          if (failProfile && request.url.path.endsWith('/profiles')) {
+            return http.Response(
+              jsonEncode({'message': 'Service unavailable'}),
+              503,
+              headers: {'content-type': 'application/json'},
+              request: request,
+            );
+          }
+          return null;
+        },
+      );
+      try {
+        await tester.pumpWidget(_harness());
+        await _waitFor(tester, find.byType(PendingApprovalScreen));
+
+        failProfile = true;
+        final checkButton = find.text('Check Approval Status');
+        await tester.ensureVisible(checkButton);
+        await tester.tap(checkButton);
+        await _waitFor(
+          tester,
+          find.textContaining('Service temporarily unavailable'),
+        );
+
+        expect(find.byType(PendingApprovalScreen), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await _close(tester, transport);
+      }
+    },
+  );
+
+  testWidgets(
+    'AppLifecycleState.resumed refreshes unapproved profile and opens dashboard when approved',
+    (tester) async {
+      const userId = 'pending-resume';
+      final profiles = {userId: _profile(userId, 'student', approved: false)};
+      final transport = await _initialize(
+        tester,
+        profiles: profiles,
+        initialUser: userId,
+      );
+      try {
+        await tester.pumpWidget(_harness());
+        await _waitFor(tester, find.byType(PendingApprovalScreen));
+
+        profiles[userId] = _profile(userId, 'student', approved: true);
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+
+        await _waitFor(tester, _screen('StudentDashboardScreen'));
+        expect(AccountWriteGuard.instance.verified, isTrue);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await _close(tester, transport);
+      }
+    },
+  );
+
+  testWidgets(
+    '401 profile failure retries automatically after token refresh recovers',
+    (tester) async {
+      const userId = 'expired-401';
+      var returnUnauthorized = true;
+      final transport = await _initialize(
+        tester,
+        profiles: {userId: _profile(userId, 'student')},
+        initialUser: userId,
+        initialSessionId: 'session-401',
+        onRequest: (request) {
+          if (returnUnauthorized && request.url.path.endsWith('/profiles')) {
+            return http.Response(
+              jsonEncode({'code': 'PGRST301', 'message': 'JWT expired'}),
+              401,
+              headers: {'content-type': 'application/json'},
+              request: request,
+            );
+          }
+          return null;
+        },
+      );
+      try {
+        // Seed an expired session without a refresh token so getSession()
+        // sends /profiles immediately (returning 401) and _tokenWasExpired is true.
+        final expiredPayload = _session(
+          userId,
+          sessionId: 'session-401',
+          expired: true,
+        )..remove('refresh_token');
+        await tester.runAsync(
+          () => Supabase.instance.client.auth.setInitialSession(
+            jsonEncode(expiredPayload),
+          ),
+        );
+
+        await tester.pumpWidget(_harness());
+        await _waitFor(tester, find.text('Session expired'));
+
+        returnUnauthorized = false;
+        await tester.runAsync(
+          () => Supabase.instance.client.auth.refreshSession(
+            'test-refresh-token',
+          ),
+        );
+
+        await _waitFor(tester, _screen('StudentDashboardScreen'));
+        expect(AccountWriteGuard.instance.verified, isTrue);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await _close(tester, transport);
+      }
+    },
+  );
+
+  testWidgets(
+    'AuthGate error Sign out button is protected by bottom SafeArea',
+    (tester) async {
+      const userId = 'error-safearea';
+      final transport = await _initialize(
+        tester,
+        profiles: {userId: _profile(userId, 'student')},
+        initialUser: userId,
+        onRequest: (request) {
+          if (request.url.path.endsWith('/profiles')) {
+            return http.Response(
+              jsonEncode({'message': 'Internal error'}),
+              500,
+              headers: {'content-type': 'application/json'},
+              request: request,
+            );
+          }
+          return null;
+        },
+      );
+      try {
+        await tester.pumpWidget(
+          MaterialApp(
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(
+                disableAnimations: true,
+                padding: const EdgeInsets.only(top: 20, bottom: 34),
+              ),
+              child: child!,
+            ),
+            home: const AuthGate(),
+          ),
+        );
+        await _waitFor(tester, find.text('Sign out'));
+
+        final signOutButton = find.widgetWithText(TextButton, 'Sign out');
+        expect(signOutButton, findsOneWidget);
+        final safeArea = find.ancestor(
+          of: signOutButton,
+          matching: find.byWidgetPredicate(
+            (w) => w is SafeArea && !w.top && w.bottom,
+          ),
+        );
+        expect(safeArea, findsOneWidget);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await _close(tester, transport);
+      }
+    },
+  );
+
+  testWidgets(
+    'AccountWriteGuard.verified stays false when deferred library load fails',
+    (tester) async {
+      const userId = 'deferred-fail';
+      final transport = await _initialize(
+        tester,
+        profiles: {userId: _profile(userId, 'student')},
+        initialUser: userId,
+      );
+      try {
+        await tester.pumpWidget(
+          MaterialApp(
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(disableAnimations: true),
+              child: child!,
+            ),
+            home: AuthGate(
+              loadStudentLibrary: () =>
+                  Future<void>.error(TimeoutException('Chunk load failed')),
+            ),
+          ),
+        );
+        await _waitFor(tester, find.text('Request timed out'));
+
+        expect(AccountWriteGuard.instance.verified, isFalse);
+        expect(_screen('StudentDashboardScreen'), findsNothing);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await _close(tester, transport);
+      }
+    },
+  );
+
+  testWidgets(
+    'HostelAdminApp clears session recovery on fresh tokenRefreshed/signedIn and unregisters theme listener on dispose',
+    (tester) async {
+      const userId = 'app-recovery';
+      var returnUnauthorized = true;
+      final transport = await _initialize(
+        tester,
+        profiles: {userId: _profile(userId, 'student')},
+        initialUser: userId,
+        initialSessionId: 'recovery-session',
+        onRequest: (request) {
+          if (returnUnauthorized && request.url.path.endsWith('/profiles')) {
+            return http.Response(
+              jsonEncode({'code': 'PGRST301', 'message': 'JWT expired'}),
+              401,
+              headers: {'content-type': 'application/json'},
+              request: request,
+            );
+          }
+          return null;
+        },
+      );
+      final savedModes = <ThemeMode>[];
+      final fakePrefs = _RecordingThemePreferences(savedModes);
+      final connectivity = AppConnectivity(
+        check: () async => [ConnectivityResult.wifi],
+        changes: const Stream.empty(),
+      );
+      addTearDown(connectivity.dispose);
+      final previousMode = appThemeMode.value;
+      appThemeMode.value = ThemeMode.light;
+      addTearDown(() => appThemeMode.value = previousMode);
+
+      try {
+        await tester.pumpWidget(
+          HostelAdminApp(
+            initializeServices: () async {},
+            onServicesReady: () {},
+            themePreferences: fakePrefs,
+            connectivity: connectivity,
+          ),
+        );
+        await _waitFor(tester, find.text('Session expired'));
+
+        // A fresh tokenRefreshed event recovers the session without signing out.
+        returnUnauthorized = false;
+        await tester.runAsync(
+          () => Supabase.instance.client.auth.refreshSession(),
+        );
+        await _waitFor(tester, _screen('StudentDashboardScreen'));
+        expect(AccountWriteGuard.instance.verified, isTrue);
+
+        // Trigger session recovery again and verify a fresh signedIn event clears it.
+        final actions = AppSessionActions.maybeOf(
+          tester.element(_screen('StudentDashboardScreen')),
+        )!;
+        actions.onSessionExpired!.call();
+        await tester.pump();
+        expect(find.text('Session expired'), findsOneWidget);
+        await tester.runAsync(
+          () => Supabase.instance.client.auth.signInWithPassword(
+            email: '$userId@example.com',
+            password: 'valid-password',
+          ),
+        );
+        await _waitFor(tester, _screen('StudentDashboardScreen'));
+        expect(AccountWriteGuard.instance.verified, isTrue);
+
+        // Theme changes save while mounted, then stop once HostelAdminApp disposes.
+        appThemeMode.value = ThemeMode.dark;
+        await tester.pump();
+        expect(savedModes, [ThemeMode.dark]);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+        appThemeMode.value = ThemeMode.light;
+        expect(savedModes, [ThemeMode.dark]);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await _close(tester, transport);
+      }
+    },
+  );
+
+  test('initializeAccountServices guards dispose before Supabase init and closes superseded retry transports', () async {
+    final diagnostics = <AppErrorDiagnostic>[];
+    appErrorTelemetry = diagnostics.add;
+    addTearDown(() => appErrorTelemetry = null);
+
+    var disposeCalls = 0;
+    var initialized = false;
+    final closedClients = <String>[];
+
+    // 1. Fails before Supabase.initialize runs (invalid URL) -> no dispose call.
+    await expectLater(
+      initializeAccountServices(
+        supabaseUrl: 'http://insecure.example.com',
+        supabaseAnonKey: 'key',
+        isSupabaseInitialized: () => initialized,
+        disposeSupabase: () async {
+          disposeCalls++;
+          initialized = false;
+        },
+        wrapTransport: (_) => _TrackedClient(() => closedClients.add('unused')),
+      ),
+      throwsStateError,
+    );
+    expect(disposeCalls, 0);
+    expect(diagnostics, isEmpty);
+
+    // 2. Fails inside initializeSupabase BEFORE singleton marks initialized -> no dispose, transport closed.
+    await expectLater(
+      initializeAccountServices(
+        supabaseUrl: 'https://example.supabase.co',
+        supabaseAnonKey: 'key',
+        isSupabaseInitialized: () => initialized,
+        disposeSupabase: () async {
+          disposeCalls++;
+          initialized = false;
+        },
+        wrapTransport: (_) =>
+            _TrackedClient(() => closedClients.add('attempt-1')),
+        initializeSupabase:
+            ({
+              required String url,
+              required String publishableKey,
+              required http.Client httpClient,
+              required LocalStorage? localStorage,
+            }) async {
+              throw StateError('Pre-init failure');
+            },
+      ),
+      throwsStateError,
+    );
+    expect(disposeCalls, 0);
+    expect(closedClients, ['attempt-1']);
+    expect(diagnostics, isEmpty);
+
+    // 3. Fails AFTER singleton marks initialized -> disposes and closes transport.
+    await expectLater(
+      initializeAccountServices(
+        supabaseUrl: 'https://example.supabase.co',
+        supabaseAnonKey: 'key',
+        isSupabaseInitialized: () => initialized,
+        disposeSupabase: () async {
+          disposeCalls++;
+          initialized = false;
+        },
+        wrapTransport: (_) =>
+            _TrackedClient(() => closedClients.add('attempt-2')),
+        initializeSupabase:
+            ({
+              required String url,
+              required String publishableKey,
+              required http.Client httpClient,
+              required LocalStorage? localStorage,
+            }) async {
+              initialized = true;
+              throw StateError('Storage init failure');
+            },
+      ),
+      throwsStateError,
+    );
+    expect(disposeCalls, 1);
+    expect(initialized, isFalse);
+    expect(closedClients, ['attempt-1', 'attempt-2']);
+
+    // 4. Retry succeeds, then a subsequent re-init closes superseded transport cleanly.
+    await initializeAccountServices(
+      supabaseUrl: 'https://example.supabase.co',
+      supabaseAnonKey: 'key',
+      isSupabaseInitialized: () => initialized,
+      disposeSupabase: () async {
+        disposeCalls++;
+        initialized = false;
+      },
+      wrapTransport: (_) =>
+          _TrackedClient(() => closedClients.add('attempt-3')),
+      initializeSupabase:
+          ({
+            required String url,
+            required String publishableKey,
+            required http.Client httpClient,
+            required LocalStorage? localStorage,
+          }) async {
+            initialized = true;
+          },
+    );
+    expect(initialized, isTrue);
+    expect(closedClients, ['attempt-1', 'attempt-2']);
+
+    await initializeAccountServices(
+      supabaseUrl: 'https://example.supabase.co',
+      supabaseAnonKey: 'key',
+      isSupabaseInitialized: () => initialized,
+      disposeSupabase: () async {
+        disposeCalls++;
+        initialized = false;
+      },
+      wrapTransport: (_) =>
+          _TrackedClient(() => closedClients.add('attempt-4')),
+      initializeSupabase:
+          ({
+            required String url,
+            required String publishableKey,
+            required http.Client httpClient,
+            required LocalStorage? localStorage,
+          }) async {
+            initialized = true;
+          },
+    );
+    expect(disposeCalls, 2);
+    expect(closedClients, ['attempt-1', 'attempt-2', 'attempt-3']);
+  });
+
+  testWidgets(
+    'queued _refreshUnverified still runs when in-flight read resolves unapproved without error',
+    (tester) async {
+      const userId = 'pending-queued-resume';
+      final firstProfileGate = Completer<void>();
+      final firstProfileStarted = Completer<void>();
+      final profiles = {userId: _profile(userId, 'student', approved: false)};
+      var profileCalls = 0;
+      final transport = await _initialize(
+        tester,
+        profiles: profiles,
+        initialUser: userId,
+        onRequest: (request) async {
+          if (request.url.path.endsWith('/profiles')) {
+            profileCalls++;
+            if (profileCalls == 1) {
+              if (!firstProfileStarted.isCompleted) {
+                firstProfileStarted.complete();
+              }
+              final snapshot = Map<String, dynamic>.from(profiles[userId]!);
+              await firstProfileGate.future;
+              return http.Response(
+                jsonEncode(snapshot),
+                200,
+                headers: {'content-type': 'application/json'},
+                request: request,
+              );
+            }
+          }
+          return null;
+        },
+      );
+      try {
+        await tester.pumpWidget(_harness());
+        await tester.pump();
+        await tester.runAsync(
+          () => firstProfileStarted.future.timeout(const Duration(seconds: 5)),
+        );
+        await tester.pump();
+        expect(profileCalls, 1);
+        expect(firstProfileGate.isCompleted, isFalse);
+
+        // Approval flips on server and app resumes while first read is still in flight.
+        profiles[userId] = _profile(userId, 'student', approved: true);
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+
+        // First read completes with stale is_approved: false (and _profileError == null).
+        firstProfileGate.complete();
+        await _waitFor(tester, _screen('StudentDashboardScreen'));
+        expect(profileCalls, greaterThanOrEqualTo(2));
+        expect(AccountWriteGuard.instance.verified, isTrue);
+        expect(tester.takeException(), isNull);
+      } finally {
+        if (!firstProfileGate.isCompleted) firstProfileGate.complete();
+        await _close(tester, transport);
+      }
+    },
+  );
+
+  testWidgets(
+    'tapping Sign Out on PendingApprovalScreen inside AuthGate returns to LoginScreen',
+    (tester) async {
+      const userId = 'pending-signout-tap';
+      final transport = await _initialize(
+        tester,
+        profiles: {userId: _profile(userId, 'student', approved: false)},
+        initialUser: userId,
+      );
+      try {
+        await tester.pumpWidget(_harness());
+        await _waitFor(tester, find.byType(PendingApprovalScreen));
+
+        final signOutButton = find.text('Sign Out');
+        await tester.ensureVisible(signOutButton);
+        await tester.tap(signOutButton);
+
+        await _waitFor(tester, find.byType(LoginScreen));
+        expect(find.byType(PendingApprovalScreen), findsNothing);
+        expect(AccountWriteGuard.instance.verified, isFalse);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await _close(tester, transport);
+      }
+    },
+  );
+
+  testWidgets(
+    'LoginScreen Sign Up opens SignupScreen and returns cleanly after verification dialog',
+    (tester) async {
+      final transport = await _initialize(
+        tester,
+        profiles: const {},
+        onRequest: (request) {
+          if (request.url.path.endsWith('/signup')) {
+            return http.Response(
+              jsonEncode({
+                'user': {'id': 'new-resident', 'email': 'new@example.com'},
+              }),
+              200,
+              headers: {'content-type': 'application/json'},
+              request: request,
+            );
+          }
+          return null;
+        },
+      );
+      try {
+        await tester.pumpWidget(_harness());
+        await tester.pumpAndSettle();
+        expect(find.byType(LoginScreen), findsOneWidget);
+
+        final signUpCta = find.widgetWithText(ElevatedButton, 'Sign Up');
+        await tester.ensureVisible(signUpCta);
+        await tester.tap(signUpCta);
+        await tester.pumpAndSettle();
+        expect(find.byType(SignupScreen), findsOneWidget);
+
+        for (final entry in <int, String>{
+          0: 'New Resident',
+          1: '9876543210',
+          2: 'new@example.com',
+          3: 'valid-password',
+        }.entries) {
+          await tester.enterText(
+            find.byType(TextField).at(entry.key),
+            entry.value,
+          );
+        }
+        await tester.pumpAndSettle();
+        final submit = find.byType(FluidSubmitButton);
+        await tester.ensureVisible(submit);
+        await tester.pumpAndSettle();
+        await tester.tap(submit);
+        await _waitFor(tester, find.text('Verify your email'));
+
+        await tester.tap(find.text('OK, I will check my email'));
+        await tester.pumpAndSettle();
+        expect(find.byType(SignupScreen), findsNothing);
+        expect(find.byType(LoginScreen), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await _close(tester, transport);
+      }
+    },
+  );
+}
+
+class _TrackedClient extends http.BaseClient {
+  _TrackedClient(this.onClose);
+
+  final VoidCallback onClose;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async =>
+      http.StreamedResponse(const Stream.empty(), 200);
+
+  @override
+  void close() => onClose();
+}
+
+class _RecordingThemePreferences extends ThemePreferences {
+  _RecordingThemePreferences(this.saved);
+
+  final List<ThemeMode> saved;
+
+  @override
+  Future<void> save(ThemeMode mode) async => saved.add(mode);
 }

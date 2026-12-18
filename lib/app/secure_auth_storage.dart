@@ -18,12 +18,18 @@ class SecureAuthStorage extends LocalStorage {
   static const _signedOutMarker = 'hostel_admin:signed_out';
   Future<void> _pending = Future<void>.value();
 
+  static String? _normalize(String? value) =>
+      value == null || value.isEmpty || value == _signedOutMarker
+      ? null
+      : value;
+
   @override
   Future<void> initialize() => _serialize(() async {
     await _secure.initialize();
     await _legacy.initialize();
-    if (await _secure.accessToken() == null) {
-      final existing = await _legacy.accessToken();
+    final current = await _secure.accessToken();
+    if (current != _signedOutMarker && _normalize(current) == null) {
+      final existing = _normalize(await _legacy.accessToken());
       if (existing != null) await _secure.persistSession(existing);
     }
     // Remove stale legacy values even when encrypted storage already exists.
@@ -31,11 +37,8 @@ class SecureAuthStorage extends LocalStorage {
   });
 
   @override
-  Future<String?> accessToken() async {
-    await _pending;
-    final session = await _secure.accessToken();
-    return session == _signedOutMarker ? null : session;
-  }
+  Future<String?> accessToken() =>
+      _serialize(() async => _normalize(await _secure.accessToken()));
 
   @override
   Future<bool> hasAccessToken() async => await accessToken() != null;
@@ -70,7 +73,7 @@ class SecureAuthStorage extends LocalStorage {
     if (failure != null) Error.throwWithStackTrace(failure, failureStack!);
   });
 
-  Future<void> _serialize(Future<void> Function() action) {
+  Future<T> _serialize<T>(Future<T> Function() action) {
     final operation = _pending.then((_) => action());
     // Keep the queue usable after an error; the caller still receives it.
     _pending = operation.then<void>(

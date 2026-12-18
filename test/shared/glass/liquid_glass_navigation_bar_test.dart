@@ -1,13 +1,13 @@
 import 'dart:ui' show Tristate;
 
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hostel_admin/core/theme/app_theme.dart';
-import 'package:hostel_admin/shared/glass/liquid_glass_navigation_bar.dart';
 import 'package:hostel_admin/shared/glass/liquid_glass_bubble.dart';
+import 'package:hostel_admin/shared/glass/liquid_glass_navigation_bar.dart';
 import 'package:hostel_admin/shared/glass/liquid_glass_surface.dart';
+import 'package:material_ui/material_ui.dart';
 
 const _destinations = [
   LiquidGlassDestination(
@@ -820,6 +820,272 @@ void main() {
         expect(size.width, greaterThanOrEqualTo(48));
         expect(size.height, greaterThanOrEqualTo(48));
       }
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'tabs preserve focusable, enabled, and mutually exclusive semantics',
+    (tester) async {
+      await tester.pumpWidget(_harness(taps: <int>[]));
+      final data = tester.getSemantics(_tab(3)).getSemanticsData();
+      expect(data.flagsCollection.isButton, isTrue);
+      expect(data.flagsCollection.isInMutuallyExclusiveGroup, isTrue);
+      expect(data.flagsCollection.isEnabled, Tristate.isTrue);
+      expect(data.flagsCollection.isFocused, Tristate.isFalse);
+      expect(data.hasAction(SemanticsAction.focus), isTrue);
+
+      final focus = Focus.of(tester.element(find.text('Tickets')));
+      focus.requestFocus();
+      await tester.pump();
+      final focusedData = tester.getSemantics(_tab(3)).getSemanticsData();
+      expect(focusedData.flagsCollection.isFocused, Tristate.isTrue);
+      expect(tester.takeException(), isNull);
+    },
+    semanticsEnabled: true,
+  );
+
+  testWidgets('RTL spring velocity flips bubble motion sign', (tester) async {
+    Future<double> motionFor(TextDirection direction) async {
+      await tester.pumpWidget(_harness(taps: <int>[], direction: direction));
+      await tester.tap(_tab(4));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 40));
+      return tester
+          .widget<LiquidGlassBubbleBackdrop>(
+            find.byType(LiquidGlassBubbleBackdrop),
+          )
+          .motion;
+    }
+
+    final ltrMotion = await motionFor(TextDirection.ltr);
+    await tester.pumpWidget(const SizedBox.shrink());
+    final rtlMotion = await motionFor(TextDirection.rtl);
+    expect(ltrMotion, greaterThan(0));
+    expect(rtlMotion, lessThan(0));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('cancelling a hold before drag releases drag glass and lock', (
+    tester,
+  ) async {
+    final taps = <int>[];
+    await tester.pumpWidget(_harness(taps: taps, initialIndex: 0));
+    await tester.pumpAndSettle();
+    final idle = _selectionPaintBounds(tester).size;
+
+    final hold = await tester.startGesture(tester.getCenter(_tab(0)));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(
+      _selectionPaintBounds(tester).size.width,
+      greaterThan(idle.width * 1.15),
+    );
+
+    await hold.cancel();
+    await tester.pumpAndSettle();
+    expect(_selectionPaintBounds(tester).size.width, closeTo(idle.width, 0.1));
+    expect(taps, isEmpty);
+
+    // Next gesture on inactive tab still cannot drag.
+    final inactive = await tester.startGesture(tester.getCenter(_tab(2)));
+    await inactive.moveTo(tester.getCenter(_tab(4)));
+    await tester.pumpAndSettle();
+    expect(_selectionPaintBounds(tester).size.width, closeTo(idle.width, 0.1));
+    await inactive.up();
+    await tester.pumpAndSettle();
+    expect(taps, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'secondary pointer up does not release an active multi-touch drag',
+    (tester) async {
+      final taps = <int>[];
+      await tester.pumpWidget(_harness(taps: taps, initialIndex: 0));
+      await tester.pumpAndSettle();
+      final idle = _selectionPaintBounds(tester).size;
+
+      final primary = await tester.startGesture(tester.getCenter(_tab(0)));
+      await primary.moveTo(tester.getCenter(_tab(2)));
+      await tester.pumpAndSettle();
+      expect(
+        _selectionPaintBounds(tester).size.width,
+        greaterThan(idle.width * 1.15),
+      );
+
+      final secondary = await tester.startGesture(tester.getCenter(_tab(4)));
+      await tester.pump(const Duration(milliseconds: 40));
+      await secondary.up();
+      await tester.pumpAndSettle();
+
+      expect(
+        _selectionPaintBounds(tester).size.width,
+        greaterThan(idle.width * 1.15),
+      );
+      expect(taps, isEmpty);
+
+      await primary.moveTo(tester.getCenter(_tab(4)));
+      await tester.pump();
+      await primary.up();
+      await tester.pumpAndSettle();
+
+      expect(taps, [4]);
+      expect(
+        _selectionPaintBounds(tester).size.width,
+        closeTo(idle.width, 0.1),
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('pill fill omits zero-sigma BackdropFilter at full drag', (
+    tester,
+  ) async {
+    await tester.pumpWidget(_harness(taps: <int>[], initialIndex: 0));
+    await tester.pumpAndSettle();
+    final pillFill = find.byKey(const ValueKey('liquid-glass-pill-fill'));
+    final pillBlur = find.descendant(
+      of: pillFill,
+      matching: find.byType(BackdropFilter),
+    );
+    expect(pillBlur, findsOneWidget);
+
+    final gesture = await tester.startGesture(tester.getCenter(_tab(0)));
+    await gesture.moveTo(tester.getCenter(_tab(2)));
+    await tester.pumpAndSettle();
+    expect(pillBlur, findsNothing);
+
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(pillBlur, findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'narrow layout at 2.5x text scale avoids overflow and truncation',
+    (tester) async {
+      tester.view.physicalSize = const Size(320, 640);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(_harness(taps: <int>[], textScale: 2.5));
+      await tester.pumpAndSettle();
+
+      for (var index = 0; index < _destinations.length; index++) {
+        final text = find.descendant(
+          of: _tab(index),
+          matching: find.byType(Text),
+        );
+        expect(text, findsOneWidget);
+        expect(tester.widget<Text>(text).overflow, isNull);
+        expect(
+          tester.getRect(_tab(index)).contains(tester.getCenter(text)),
+          isTrue,
+        );
+      }
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('ThemeData.dark() themes navigation bar without global flag', (
+    tester,
+  ) async {
+    final previousFlag = isBlackAndWhiteTheme.value;
+    addTearDown(() => isBlackAndWhiteTheme.value = previousFlag);
+    isBlackAndWhiteTheme.value = false;
+
+    for (final theme in [ThemeData.dark(), buildAppTheme(Brightness.dark)]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme,
+          home: Scaffold(
+            extendBody: true,
+            body: const SizedBox.expand(),
+            bottomNavigationBar: LiquidGlassNavigationBar(
+              currentIndex: 0,
+              onTap: (_) {},
+              destinations: _destinations,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final unselectedLabel = tester.widget<Text>(find.text('Tickets'));
+      expect(unselectedLabel.style?.color, const Color(0xFFE5E5EA));
+      final selectedLabel = tester.widget<Text>(find.text('Home'));
+      expect(selectedLabel.style?.color, AppPalette.dark.mint500);
+      expect(tester.takeException(), isNull);
+    }
+  });
+
+  testWidgets(
+    'validates destination bounds and clears active drag when destinations change',
+    (tester) async {
+      expect(
+        () => LiquidGlassNavigationBar(
+          currentIndex: 0,
+          onTap: (_) {},
+          destinations: [_destinations.first],
+        ),
+        throwsAssertionError,
+      );
+      expect(
+        () => LiquidGlassNavigationBar(
+          currentIndex: -1,
+          onTap: (_) {},
+          destinations: _destinations,
+        ),
+        throwsAssertionError,
+      );
+      expect(
+        () => LiquidGlassNavigationBar(
+          currentIndex: _destinations.length,
+          onTap: (_) {},
+          destinations: _destinations,
+        ),
+        throwsAssertionError,
+      );
+
+      var selected = 1;
+      var items = _destinations;
+      late StateSetter updateBar;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StatefulBuilder(
+            builder: (context, setState) {
+              updateBar = setState;
+              return Scaffold(
+                body: const SizedBox.expand(),
+                bottomNavigationBar: LiquidGlassNavigationBar(
+                  currentIndex: selected,
+                  onTap: (index) => setState(() => selected = index),
+                  destinations: items,
+                ),
+              );
+            },
+          ),
+        ),
+      );
+
+      final gesture = await tester.startGesture(tester.getCenter(_tab(1)));
+      await gesture.moveBy(const Offset(40, 0));
+      await tester.pump();
+
+      updateBar(() {
+        items = _destinations.take(2).toList();
+        selected = 0;
+      });
+      await tester.pump();
+      await gesture.up();
+      await tester.pumpAndSettle();
+
+      expect(find.text('Tickets'), findsNothing);
+      await tester.tap(_tab(1));
+      await tester.pumpAndSettle();
+      expect(selected, 1);
       expect(tester.takeException(), isNull);
     },
   );

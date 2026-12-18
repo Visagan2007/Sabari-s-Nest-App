@@ -1,151 +1,198 @@
 import 'dart:async';
 
-import 'package:material_ui/material_ui.dart';
-
-import '../../core/theme/motion.dart';
-
-import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:intl/intl.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
-import '../../core/theme/app_theme.dart';
-import '../../shared/widgets/bouncing_button.dart';
-import '../../core/services/time_service.dart';
+import '../../core/network/app_error_handler.dart';
 import '../../core/network/app_failure.dart';
-import '../../shared/widgets/app_state_widgets.dart';
-import '../../core/state/load_state.dart';
-import '../../shared/widgets/page_content.dart';
 import '../../core/network/external_uri.dart';
+import '../../core/services/time_service.dart';
+import '../../core/state/load_state.dart';
+import '../../core/state/refresh_coordinator.dart';
+import '../../core/theme/app_theme.dart';
+import '../../core/theme/motion.dart';
+import '../../shared/widgets/app_avatar.dart';
+import '../../shared/widgets/app_state_widgets.dart';
+import '../../shared/widgets/bouncing_button.dart';
+import '../../shared/widgets/page_content.dart';
 
 class MessManagementScreen extends StatefulWidget {
-  const MessManagementScreen({super.key});
+  const MessManagementScreen({super.key, @visibleForTesting this.client});
+
+  final SupabaseClient? client;
 
   @override
   State<MessManagementScreen> createState() => _MessManagementScreenState();
 }
 
-class _MessManagementScreenState extends State<MessManagementScreen>
-    with WidgetsBindingObserver {
-  final _supabase = Supabase.instance.client;
-  final _loadState = LoadStateController();
-  DateTime _selectedDate = TimeService.now();
-  int _totalResidents = 0;
+class _MessManagementScreenState extends State<MessManagementScreen> {
+  static final _isoDateFormat = DateFormat('yyyy-MM-dd');
+  static final _displayDateFormat = DateFormat('EEEE, MMM d, yyyy');
 
+  SupabaseClient get _supabase => widget.client ?? Supabase.instance.client;
+  final _loadState = LoadStateController();
+  late final _refresh = RefreshCoordinator(_loadData);
+
+  DateTime _selectedDate = _calendarDate(TimeService.now());
+  int _totalResidents = 0;
   int _breakfastOptIns = 0;
   int _lunchOptIns = 0;
   int _dinnerOptIns = 0;
 
   List<Map<String, dynamic>> _optInUsers = [];
   RealtimeChannel? _realtimeChannel;
-  Timer? _refreshDebounce;
-  Timer? _autoRefreshTimer;
+  bool _hasSubscribedOnce = false;
+  bool _resyncOnSubscribe = false;
+  bool _skipNextBegin = false;
   int _fetchVersion = 0;
+
+  static DateTime _calendarDate(DateTime value) =>
+      DateTime.utc(value.year, value.month, value.day);
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
-    _loadState.addListener(_onLoadChanged);
     _fetchData();
+    _setupRealtime();
+  }
 
-    // Auto-reload periodically so data is continuously up-to-date without manual interaction
-    _autoRefreshTimer = Timer.periodic(const Duration(seconds: 30), (_) {
-      if (mounted && !_loadState.isLoading) {
-        _fetchData();
-      }
-    });
-
-    // Listen to real-time changes instead of polling
+  void _setupRealtime() {
+    _hasSubscribedOnce = false;
+    _resyncOnSubscribe = false;
     _realtimeChannel = _supabase
         .channel('public:mess_opt_ins')
         .onPostgresChanges(
           event: PostgresChangeEvent.all,
           schema: 'public',
           table: 'mess_opt_ins',
-          callback: (payload) {
-            // Coalesce bursts of opt-in changes into a single silent refresh.
-            _refreshDebounce?.cancel();
-            _refreshDebounce = Timer(const Duration(milliseconds: 500), () {
-              if (mounted) _fetchData();
-            });
+          callback: (_) {
+            if (mounted) _refresh.schedule();
           },
         )
         .onPostgresChanges(
           event: PostgresChangeEvent.all,
           schema: 'public',
           table: 'profiles',
-          callback: (payload) {
-            _refreshDebounce?.cancel();
-            _refreshDebounce = Timer(const Duration(milliseconds: 500), () {
-              if (mounted) _fetchData();
-            });
+          callback: (_) {
+            if (mounted) _refresh.schedule();
           },
         )
-        .subscribe();
+        .subscribe((status, error) {
+          if (error != null) {
+            reportAppError(error, source: 'Mess management subscription');
+          }
+          if (!mounted) return;
+          switch (status) {
+            case RealtimeSubscribeStatus.subscribed:
+              if (_hasSubscribedOnce ||
+                  _resyncOnSubscribe ||
+                  _loadState.phase == LoadPhase.failed) {
+                _refresh.schedule();
+              }
+              _hasSubscribedOnce = true;
+              _resyncOnSubscribe = false;
+            case RealtimeSubscribeStatus.channelError:
+            case RealtimeSubscribeStatus.timedOut:
+            case RealtimeSubscribeStatus.closed:
+              _resyncOnSubscribe = true;
+          }
+        });
+  }
+
+  void _removeRealtimeChannel([SupabaseClient? client]) {
+    final channel = _realtimeChannel;
+    _realtimeChannel = null;
+    if (channel != null) {
+      unawaited(
+        (client ?? _supabase)
+            .removeChannel(channel)
+            .then<void>((_) {})
+            .catchError((Object error) {
+              reportAppError(
+                error,
+                source: 'Mess management subscription cleanup',
+              );
+            }),
+      );
+    }
   }
 
   @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && mounted) {
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _refresh.bindTo(context);
+  }
+
+  @override
+  void didUpdateWidget(MessManagementScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.client != widget.client) {
+      _removeRealtimeChannel(oldWidget.client ?? Supabase.instance.client);
+      _setupRealtime();
       _fetchData();
     }
   }
 
   @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-    _autoRefreshTimer?.cancel();
-    _refreshDebounce?.cancel();
+    _fetchVersion++;
+    _refresh.dispose();
     _loadState.dispose();
-    // Bug 2 Fix: Use removeChannel instead of unsubscribe to fully
-    // deregister from the Supabase client's channel registry
-    if (_realtimeChannel != null) {
-      _supabase.removeChannel(_realtimeChannel!);
-    }
+    _removeRealtimeChannel();
     super.dispose();
   }
 
-  Future<void> _fetchData() async {
+  Future<void> _fetchData() => _refresh.refresh();
+
+  Future<void> _loadData() async {
     if (!mounted) return;
     final version = ++_fetchVersion;
-    _loadState.begin();
+    final selectedDate = _selectedDate;
+    if (_skipNextBegin) {
+      _skipNextBegin = false;
+    } else {
+      _loadState.begin();
+    }
     final userId = _supabase.auth.currentUser?.id;
     try {
       if (userId == null) throw const AppSessionExpiredException();
-      final dateStr = DateFormat('yyyy-MM-dd').format(_selectedDate);
+      final dateStr = _isoDateFormat.format(selectedDate);
 
-      // M3 Fix: Run independent queries concurrently
       final results = await Future.wait([
-        _supabase
-            .from('profiles')
-            .select('id, name, role, avatar_url')
-            .inFilter('role', ['student', 'professional']),
+        _supabase.from('profiles').select('id, name, avatar_url').inFilter(
+          'role',
+          ['student', 'professional'],
+        ),
         _supabase
             .from('mess_opt_ins')
             .select('meal_type, resident_id')
             .eq('opt_in_date', dateStr),
       ]).timeout(const Duration(seconds: 15));
 
-      final residents = results[0] as List;
-      final optInsRes = results[1] as List;
-
       if (!mounted ||
           version != _fetchVersion ||
-          _supabase.auth.currentUser?.id != userId) {
+          _selectedDate != selectedDate) {
         return;
       }
+      if (_supabase.auth.currentUser?.id != userId) {
+        throw const AppSessionExpiredException();
+      }
+
+      final residents = results[0] as List;
+      final optInsRes = results[1] as List;
       final totalResidents = residents.length;
 
       final Map<String, dynamic> residentsById = {
-        for (var p in residents) p['id'].toString(): p,
+        for (final p in residents) p['id'].toString(): p,
       };
 
-      int bf = 0;
-      int ln = 0;
-      int dn = 0;
-
+      var bf = 0;
+      var ln = 0;
+      var dn = 0;
       final userMeals = <String, List<String>>{};
 
-      for (var opt in optInsRes) {
+      for (final opt in optInsRes) {
         if (opt['meal_type'] == 'breakfast') bf++;
         if (opt['meal_type'] == 'lunch') ln++;
         if (opt['meal_type'] == 'dinner') dn++;
@@ -159,7 +206,6 @@ class _MessManagementScreenState extends State<MessManagementScreen>
       final optInList = <Map<String, dynamic>>[];
       const mealOrder = {'BREAKFAST': 1, 'LUNCH': 2, 'DINNER': 3};
       for (final entry in userMeals.entries) {
-        // Sort meals: Breakfast, Lunch, Dinner
         final meals = entry.value;
         meals.sort((a, b) => (mealOrder[a] ?? 4).compareTo(mealOrder[b] ?? 4));
         final profile = residentsById[entry.key];
@@ -173,7 +219,21 @@ class _MessManagementScreenState extends State<MessManagementScreen>
         });
       }
 
-      if (!mounted) return;
+      optInList.sort((a, b) {
+        final aName = a['name'] as String;
+        final bName = b['name'] as String;
+        final byLower = aName.toLowerCase().compareTo(bName.toLowerCase());
+        if (byLower != 0) return byLower;
+        final byName = aName.compareTo(bName);
+        if (byName != 0) return byName;
+        return (a['id'] as String).compareTo(b['id'] as String);
+      });
+
+      if (!mounted ||
+          version != _fetchVersion ||
+          _selectedDate != selectedDate) {
+        return;
+      }
       setState(() {
         _totalResidents = totalResidents;
         _breakfastOptIns = bf;
@@ -184,72 +244,136 @@ class _MessManagementScreenState extends State<MessManagementScreen>
       // The summary remains meaningful when there are no opted-in residents.
       _loadState.succeed();
     } catch (e) {
-      if (mounted && version == _fetchVersion) {
+      if (mounted &&
+          version == _fetchVersion &&
+          _selectedDate == selectedDate) {
         _loadState.fail(e);
       }
     }
   }
 
-  void _onLoadChanged() {
-    if (!mounted) return;
-    if (_loadState.isStale &&
-        !_loadState.isLoading &&
-        _loadState.error == null) {
-      _fetchData();
-      return;
-    }
-    setState(() {});
-  }
-
   Future<void> _selectDate(BuildContext context) async {
+    final today = _calendarDate(TimeService.now());
+    final firstDate = today.subtract(const Duration(days: 30));
+    final lastDate = today.add(const Duration(days: 30));
+    final current = _calendarDate(_selectedDate);
+    final initialDate = current.isBefore(firstDate)
+        ? firstDate
+        : current.isAfter(lastDate)
+        ? lastDate
+        : current;
+
     final picked = await showDatePicker(
       context: context,
-      initialDate: _selectedDate,
-      firstDate: TimeService.now().subtract(const Duration(days: 30)),
-      lastDate: TimeService.now().add(const Duration(days: 30)),
-      builder: (context, child) {
+      initialDate: initialDate,
+      firstDate: firstDate,
+      lastDate: lastDate,
+      builder: (dialogContext, child) {
+        final palette = AppPalette.of(dialogContext);
+        final theme = Theme.of(dialogContext);
         return Theme(
-          data: Theme.of(context).copyWith(
-            colorScheme: ThemeColors.isDark
+          data: theme.copyWith(
+            colorScheme: palette.isDark
                 ? ColorScheme.dark(
-                    primary: ThemeColors.brand700,
-                    onPrimary: ThemeColors.onBrand,
-                    onSurface: Colors.white,
-                    surface: ThemeColors.surface0,
+                    primary: palette.brand700,
+                    onPrimary: palette.onBrand,
+                    onSurface: palette.ink900,
+                    surface: palette.surface0,
                   )
                 : ColorScheme.light(
-                    primary: ThemeColors.brand700,
-                    onPrimary: Colors.white,
-                    onSurface: ThemeColors.ink900,
+                    primary: palette.brand700,
+                    onPrimary: palette.onBrand,
+                    onSurface: palette.ink900,
+                    surface: palette.surface0,
                   ),
           ),
           child: child!,
         );
       },
     );
-    if (picked != null && picked != _selectedDate) {
-      if (!mounted) return;
-      _loadState.reset();
-      setState(() {
-        _selectedDate = picked;
-        _totalResidents = 0;
-        _breakfastOptIns = 0;
-        _lunchOptIns = 0;
-        _dinnerOptIns = 0;
-        _optInUsers = [];
-      });
-      await _fetchData();
+    if (picked == null || !mounted) return;
+    final normalized = _calendarDate(picked);
+    if (normalized.year == _selectedDate.year &&
+        normalized.month == _selectedDate.month &&
+        normalized.day == _selectedDate.day) {
+      return;
     }
+    _fetchVersion++;
+    _skipNextBegin = true;
+    _loadState.reset();
+    setState(() {
+      _selectedDate = normalized;
+      _totalResidents = 0;
+      _breakfastOptIns = 0;
+      _lunchOptIns = 0;
+      _dinnerOptIns = 0;
+      _optInUsers = [];
+    });
+    await _fetchData();
   }
 
-  Widget _buildCountCard(String meal, int optIns, IconData icon) {
+  Widget _buildCountCard(
+    BuildContext context,
+    AppPalette palette,
+    String meal,
+    int optIns,
+    IconData icon,
+  ) {
+    final largeText = MediaQuery.textScalerOf(context).scale(14) > 20;
+    final iconBadge = Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: palette.mint100,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Icon(icon, color: palette.brand700, size: 28),
+    );
+    final mealSummary = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          meal,
+          style: TextStyle(
+            fontSize: 16,
+            fontWeight: FontWeight.bold,
+            color: palette.ink900,
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          '$optIns Opt-ins',
+          style: TextStyle(
+            fontSize: 13,
+            color: palette.brand700,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ],
+    );
+    final countText = Text(
+      '$optIns',
+      style: TextStyle(
+        fontSize: 28,
+        fontWeight: FontWeight.bold,
+        color: palette.brand700,
+      ),
+    );
+    final prepareLabel = Text(
+      'to prepare',
+      style: TextStyle(
+        fontSize: 11,
+        color: palette.ink700,
+        fontWeight: FontWeight.w600,
+      ),
+    );
+
     return Container(
       padding: const EdgeInsets.all(20),
       margin: const EdgeInsets.only(bottom: 16),
       decoration: BoxDecoration(
-        color: ThemeColors.cardColor,
+        color: palette.cardColor,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: ThemeColors.borderCard),
+        border: Border.all(color: palette.borderCard),
         boxShadow: [
           BoxShadow(
             color: Colors.black.withValues(alpha: 0.03),
@@ -258,364 +382,376 @@ class _MessManagementScreenState extends State<MessManagementScreen>
           ),
         ],
       ),
-      child: Row(
-        children: [
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: ThemeColors.mint100,
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Icon(icon, color: ThemeColors.brand700, size: 28),
-          ),
-          const SizedBox(width: 16),
-          Expanded(
-            flex: 2,
-            child: Column(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final compact = largeText || constraints.maxWidth < 260;
+          if (compact) {
+            return Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  meal,
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
-                    color: ThemeColors.ink900,
-                  ),
+                Row(
+                  children: [
+                    iconBadge,
+                    const SizedBox(width: 16),
+                    Expanded(child: mealSummary),
+                  ],
                 ),
-                const SizedBox(height: 4),
-                Text(
-                  '$optIns Opt-ins',
-                  style: TextStyle(
-                    fontSize: 13,
-                    color: ThemeColors.brand700,
-                    fontWeight: FontWeight.w600,
-                  ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [countText, prepareLabel],
                 ),
               ],
+            );
+          }
+          return Row(
+            children: [
+              iconBadge,
+              const SizedBox(width: 16),
+              Expanded(child: mealSummary),
+              const SizedBox(width: 12),
+              Flexible(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [countText, prepareLabel],
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildOptInRow(
+    BuildContext context,
+    AppPalette palette,
+    Map<String, dynamic> user,
+  ) {
+    final name = user['name']?.toString() ?? 'Unknown Resident';
+    final avatarUrl = user['avatar_url'] as String?;
+    final meals = (user['meals'] as List<String>);
+    final largeText = MediaQuery.textScalerOf(context).scale(14) > 20;
+
+    final mealWrap = Wrap(
+      spacing: 8,
+      runSpacing: 6,
+      children: meals.map((meal) {
+        return Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          decoration: BoxDecoration(
+            color: palette.brand700.withValues(alpha: 0.1),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Text(
+            meal,
+            style: TextStyle(
+              color: palette.brand700,
+              fontSize: 11,
+              fontWeight: FontWeight.bold,
             ),
           ),
-          Expanded(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.end,
+        );
+      }).toList(),
+    );
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: palette.cardColor,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: palette.surfaceContainer),
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final stackMeals = largeText || constraints.maxWidth < 340;
+          final avatar = AppAvatar(
+            imageUrl: avatarUrl,
+            name: name,
+            backgroundColor: palette.surface50,
+            foregroundColor: palette.ink900,
+          );
+          final nameWidget = Text(
+            name,
+            style: TextStyle(
+              fontWeight: FontWeight.bold,
+              color: palette.ink900,
+            ),
+            overflow: TextOverflow.ellipsis,
+            maxLines: stackMeals ? 2 : 1,
+          );
+
+          if (stackMeals) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  '$optIns',
-                  style: TextStyle(
-                    fontSize: 28,
-                    fontWeight: FontWeight.bold,
-                    color: ThemeColors.brand700,
-                  ),
+                Row(
+                  children: [
+                    avatar,
+                    const SizedBox(width: 16),
+                    Expanded(child: nameWidget),
+                  ],
                 ),
-                Text(
-                  'to prepare',
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: ThemeColors.ink500,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
+                if (meals.isNotEmpty) ...[const SizedBox(height: 10), mealWrap],
               ],
-            ),
-          ),
-        ],
+            );
+          }
+
+          return Row(
+            children: [
+              avatar,
+              const SizedBox(width: 16),
+              Expanded(child: nameWidget),
+              const SizedBox(width: 12),
+              Flexible(child: mealWrap),
+            ],
+          );
+        },
       ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    final dateText = _displayDateFormat.format(_selectedDate);
+
     return Scaffold(
-      backgroundColor: ThemeColors.surface,
+      backgroundColor: palette.surface,
       appBar: AppBar(
         title: const Text(
           'Mess Management',
           style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
         ),
-        backgroundColor: ThemeColors.surface0,
-        foregroundColor: ThemeColors.ink900,
+        backgroundColor: palette.surface0,
+        foregroundColor: palette.ink900,
         elevation: 0,
         centerTitle: true,
       ),
       body: PageContent(
         child: LoadStateView(
           state: _loadState,
-          showCachedBanner: false,
           onRetry: _fetchData,
           loadingLabel: 'Loading meal attendance',
           errorFallback: 'Could not load meal attendance.',
           child: RefreshIndicator(
             onRefresh: _fetchData,
-            color: ThemeColors.brand700,
-            child: SingleChildScrollView(
+            color: palette.brand700,
+            child: CustomScrollView(
               physics: const AlwaysScrollableScrollPhysics(),
-              padding: const EdgeInsets.all(20),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  // Date Selector
-                  MotionEntrance(
-                    child: BouncingButton(
-                      onTap: () => _selectDate(context),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 16,
-                          vertical: 12,
-                        ),
-                        decoration: BoxDecoration(
-                          color: ThemeColors.surface0,
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(
-                            color: ThemeColors.brand700.withValues(alpha: 0.3),
-                          ),
-                        ),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              slivers: [
+                SliverPadding(
+                  padding: const EdgeInsets.all(20),
+                  sliver: SliverMainAxisGroup(
+                    slivers: [
+                      SliverToBoxAdapter(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Expanded(
-                              child: Row(
-                                children: [
-                                  Icon(
-                                    Icons.calendar_month,
-                                    color: ThemeColors.brand700,
-                                    size: 20,
+                            // Date Selector
+                            MotionEntrance(
+                              child: BouncingButton(
+                                semanticLabel: 'Select date, $dateText',
+                                excludeChildSemantics: true,
+                                onTap: () => _selectDate(context),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 16,
+                                    vertical: 12,
                                   ),
-                                  const SizedBox(width: 8),
-                                  Expanded(
-                                    child: Text(
-                                      DateFormat('EEEE, MMM d, yyyy')
-                                          .format(_selectedDate),
-                                      style: TextStyle(
-                                        fontSize: 15,
-                                        fontWeight: FontWeight.bold,
-                                        color: ThemeColors.ink900,
+                                  decoration: BoxDecoration(
+                                    color: palette.surface0,
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(
+                                      color: palette.brand700.withValues(
+                                        alpha: 0.3,
                                       ),
-                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                  child: Row(
+                                    mainAxisAlignment:
+                                        MainAxisAlignment.spaceBetween,
+                                    children: [
+                                      Expanded(
+                                        child: Row(
+                                          children: [
+                                            Icon(
+                                              Icons.calendar_month,
+                                              color: palette.brand700,
+                                              size: 20,
+                                            ),
+                                            const SizedBox(width: 8),
+                                            Expanded(
+                                              child: Text(
+                                                dateText,
+                                                style: TextStyle(
+                                                  fontSize: 15,
+                                                  fontWeight: FontWeight.bold,
+                                                  color: palette.ink900,
+                                                ),
+                                                overflow: TextOverflow.ellipsis,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                      Icon(
+                                        Icons.arrow_drop_down,
+                                        color: palette.ink700,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 24),
+
+                            // Stats Summary
+                            SizedBox(
+                              width: double.infinity,
+                              child: Wrap(
+                                alignment: WrapAlignment.spaceBetween,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                spacing: 8,
+                                runSpacing: 8,
+                                children: [
+                                  Text(
+                                    'Meal Preparation Count',
+                                    style: TextStyle(
+                                      fontSize: 18,
+                                      fontWeight: FontWeight.bold,
+                                      color: palette.ink900,
+                                    ),
+                                  ),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 4,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: palette.brand700.withValues(
+                                        alpha: 0.12,
+                                      ),
+                                      borderRadius: BorderRadius.circular(12),
+                                      border: Border.all(
+                                        color: palette.brand700.withValues(
+                                          alpha: 0.25,
+                                        ),
+                                      ),
+                                    ),
+                                    child: Text(
+                                      '$_totalResidents ${_totalResidents == 1 ? 'Resident' : 'Residents'}',
+                                      style: TextStyle(
+                                        color: palette.brand700,
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.bold,
+                                      ),
                                     ),
                                   ),
                                 ],
                               ),
                             ),
-                            Icon(
-                              Icons.arrow_drop_down,
-                              color: ThemeColors.ink500,
+                            const SizedBox(height: 16),
+
+                            MotionEntrance(
+                              index: 1,
+                              child: _buildCountCard(
+                                context,
+                                palette,
+                                'Breakfast',
+                                _breakfastOptIns,
+                                Icons.free_breakfast,
+                              ),
                             ),
+                            MotionEntrance(
+                              index: 2,
+                              child: _buildCountCard(
+                                context,
+                                palette,
+                                'Lunch',
+                                _lunchOptIns,
+                                Icons.lunch_dining,
+                              ),
+                            ),
+                            MotionEntrance(
+                              index: 3,
+                              child: _buildCountCard(
+                                context,
+                                palette,
+                                'Dinner',
+                                _dinnerOptIns,
+                                Icons.dinner_dining,
+                              ),
+                            ),
+
+                            const SizedBox(height: 32),
+                            Text(
+                              'Opt-in List',
+                              style: TextStyle(
+                                fontSize: 18,
+                                fontWeight: FontWeight.bold,
+                                color: palette.ink900,
+                              ),
+                            ),
+                            const SizedBox(height: 16),
                           ],
                         ),
                       ),
-                    ),
-                  ),
-                  const SizedBox(height: 24),
-
-                  // Stats Summary
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          'Meal Preparation Count',
-                          style: TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.bold,
-                            color: ThemeColors.ink900,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 4,
-                        ),
-                        decoration: BoxDecoration(
-                          color: ThemeColors.brand700.withValues(alpha: 0.12),
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(
-                            color: ThemeColors.brand700.withValues(alpha: 0.25),
-                          ),
-                        ),
-                        child: Text(
-                          '$_totalResidents ${_totalResidents == 1 ? 'Resident' : 'Residents'}',
-                          style: TextStyle(
-                            color: ThemeColors.brand700,
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
-
-                  MotionEntrance(
-                    index: 1,
-                    child: _buildCountCard(
-                      'Breakfast',
-                      _breakfastOptIns,
-                      Icons.free_breakfast,
-                    ),
-                  ),
-                  MotionEntrance(
-                    index: 2,
-                    child: _buildCountCard(
-                      'Lunch',
-                      _lunchOptIns,
-                      Icons.lunch_dining,
-                    ),
-                  ),
-                  MotionEntrance(
-                    index: 3,
-                    child: _buildCountCard(
-                      'Dinner',
-                      _dinnerOptIns,
-                      Icons.dinner_dining,
-                    ),
-                  ),
-
-                  const SizedBox(height: 32),
-                  Text(
-                    'Opt-in List',
-                    style: TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.bold,
-                      color: ThemeColors.ink900,
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-
-                  if (_optInUsers.isEmpty)
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(24),
-                      decoration: BoxDecoration(
-                        color: ThemeColors.surface0,
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(color: ThemeColors.surfaceContainer),
-                      ),
-                      child: Column(
-                        children: [
-                          Icon(
-                            Icons.check_circle_outline,
-                            color: ThemeColors.brand700,
-                            size: 48,
-                          ),
-                          const SizedBox(height: 12),
-                          Text(
-                            'No opt-ins for this date',
-                            style: TextStyle(
-                              color: ThemeColors.ink900,
-                              fontWeight: FontWeight.bold,
-                              fontSize: 16,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            'No one has opted in to eat.',
-                            style: TextStyle(
-                              color: ThemeColors.ink500,
-                              fontSize: 13,
-                            ),
-                          ),
-                        ],
-                      ),
-                    )
-                  else
-                    ListView.builder(
-                      shrinkWrap: true,
-                      physics: const NeverScrollableScrollPhysics(),
-                      itemCount: _optInUsers.length,
-                      itemBuilder: (context, index) {
-                        final user = _optInUsers[index];
-                        return MotionEntrance(
-                          key: ValueKey(user['id'] ?? user['name']),
-                          index: index,
+                      if (_optInUsers.isEmpty)
+                        SliverToBoxAdapter(
                           child: Container(
-                            margin: const EdgeInsets.only(bottom: 8),
-                            padding: const EdgeInsets.all(16),
+                            width: double.infinity,
+                            padding: const EdgeInsets.all(24),
                             decoration: BoxDecoration(
-                              color: ThemeColors.cardColor,
-                              borderRadius: BorderRadius.circular(12),
+                              color: palette.surface0,
+                              borderRadius: BorderRadius.circular(16),
                               border: Border.all(
-                                color: ThemeColors.isDark
-                                    ? const Color(0xFF26322D)
-                                    : ThemeColors.surfaceContainer,
+                                color: palette.surfaceContainer,
                               ),
                             ),
-                            child: Row(
+                            child: Column(
                               children: [
-                                CircleAvatar(
-                                  backgroundColor: ThemeColors.surface50,
-                                  backgroundImage: user['avatar_url'] != null
-                                      ? ResizeImage(
-                                          NetworkImage(user['avatar_url']),
-                                          width: 128,
-                                        )
-                                      : null,
-                                  onBackgroundImageError:
-                                      user['avatar_url'] == null
-                                      ? null
-                                      : (_, _) {},
-                                  child: user['avatar_url'] == null
-                                      ? Text(
-                                          user['name']
-                                              .toString()
-                                              .substring(0, 1)
-                                              .toUpperCase(),
-                                          style: TextStyle(
-                                            color: ThemeColors.ink900,
-                                            fontWeight: FontWeight.bold,
-                                          ),
-                                        )
-                                      : null,
+                                Icon(
+                                  Icons.check_circle_outline,
+                                  color: palette.brand700,
+                                  size: 48,
                                 ),
-                                const SizedBox(width: 16),
-                                Expanded(
-                                  child: Text(
-                                    user['name'],
-                                    style: TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                      color: ThemeColors.ink900,
-                                    ),
-                                    overflow: TextOverflow.ellipsis,
-                                    maxLines: 1,
+                                const SizedBox(height: 12),
+                                Text(
+                                  'No opt-ins for this date',
+                                  style: TextStyle(
+                                    color: palette.ink900,
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 16,
                                   ),
                                 ),
-                                Flexible(
-                                  child: Wrap(
-                                    spacing: 8,
-                                    children: (user['meals'] as List<String>)
-                                        .map((meal) {
-                                          return Container(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 10,
-                                              vertical: 4,
-                                            ),
-                                            decoration: BoxDecoration(
-                                              color: ThemeColors.brand700
-                                                  .withValues(alpha: 0.1),
-                                              borderRadius:
-                                                  BorderRadius.circular(12),
-                                            ),
-                                            child: Text(
-                                              meal,
-                                              style: TextStyle(
-                                                color: ThemeColors.brand700,
-                                                fontSize: 11,
-                                                fontWeight: FontWeight.bold,
-                                              ),
-                                            ),
-                                          );
-                                        })
-                                        .toList(),
+                                const SizedBox(height: 4),
+                                Text(
+                                  'No one has opted in to eat.',
+                                  style: TextStyle(
+                                    color: palette.ink700,
+                                    fontSize: 13,
                                   ),
                                 ),
                               ],
                             ),
                           ),
-                        );
-                      },
-                    ),
-                ],
-              ),
+                        )
+                      else
+                        MotionSliverList<Map<String, dynamic>>(
+                          items: _optInUsers,
+                          itemKey: (user) => user['id'] as String,
+                          itemBuilder: (context, user, index) =>
+                              _buildOptInRow(context, palette, user),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
             ),
           ),
         ),

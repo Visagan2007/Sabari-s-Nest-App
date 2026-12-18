@@ -1,5 +1,8 @@
 # README.md Complete Rewrite & Dual-Theme SVG Design (2026-12-13)
 
+> [!NOTE]
+> **Historical snapshot (2026-12-13):** Pre-audit design snapshot referencing `89` `lib/` files, `38` test files, `272` tests, and `liquid_glass_ripple.frag` before later screen decompositions and ripple shader retirement.
+
 ## Intent & Why
 Completely rewrite `README.md` with a cohesive, distinctive visual identity grounded in Sabari's Nest's real design tokens, architecture, and product craft. Replace generic `shields.io` badges, plain introductory tables, and the single static banner (`docs/assets/readme-banner.svg`) with a bespoke dual-theme (`light` / `dark`) SVG showcase suite and high-clarity GitHub Flavored Markdown documentation tailored to both product exploration and developer onboarding.
 

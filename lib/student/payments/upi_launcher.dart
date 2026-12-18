@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'payment_config.dart';
+import 'payments_models.dart';
 
 enum UpiApp {
   gpay('Google Pay', 'GPay'),
@@ -32,6 +33,8 @@ class UpiPaymentRequest {
   /// Optional transaction reference (`tr`). Only sent for merchant VPAs.
   final String? reference;
 
+  static final RegExp _controlChars = RegExp(r'[\x00-\x1F\x7F]');
+
   String get query {
     if (!amount.isFinite || amount <= 0) {
       throw ArgumentError.value(
@@ -40,27 +43,31 @@ class UpiPaymentRequest {
         'Must be finite and positive.',
       );
     }
-    final amountText = amount.toStringAsFixed(2);
-    if (num.parse(amountText) <= 0) {
+    final paise = Money.toPaise(amount);
+    if (paise <= 0) {
       throw ArgumentError.value(
         amount,
         'amount',
         'Must be at least one paise.',
       );
     }
+    final amountText = (paise / 100).toStringAsFixed(2);
     // Encode with %20 (not '+', which some UPI apps render literally) and keep
     // '@' readable in the VPA — a few apps fail to decode '%40' in `pa`.
     String enc(String v) => Uri.encodeComponent(v).replaceAll('%40', '@');
-    final note = String.fromCharCodes(this.note.runes.take(50));
+    final cleanNote = this.note.replaceAll(_controlChars, ' ').trim();
+    final note = String.fromCharCodes(cleanNote.runes.take(50));
     final mc = HostelPaymentConfig.merchantCode;
+    final cleanReference = reference?.replaceAll(_controlChars, '').trim();
     final params = <String, String>{
       'pa': HostelPaymentConfig.upiId,
       'pn': HostelPaymentConfig.payeeName,
       'am': amountText,
       'cu': 'INR',
-      'tn': note,
+      if (note.isNotEmpty) 'tn': note,
       'mc': ?mc,
-      if (mc != null) 'tr': ?reference,
+      if (mc != null && cleanReference != null && cleanReference.isNotEmpty)
+        'tr': cleanReference,
     };
     return params.entries.map((e) => '${e.key}=${enc(e.value)}').join('&');
   }

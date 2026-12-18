@@ -12,6 +12,11 @@ if (keystorePropertiesFile.exists()) {
     keystorePropertiesFile.inputStream().use { keystoreProperties.load(it) }
 }
 
+val releaseKeyAlias = keystoreProperties.getProperty("keyAlias")?.takeIf { it.isNotBlank() }
+val releaseKeyPassword = keystoreProperties.getProperty("keyPassword")?.takeIf { it.isNotBlank() }
+val releaseStoreFilePath = keystoreProperties.getProperty("storeFile")?.takeIf { it.isNotBlank() }
+val releaseStorePassword = keystoreProperties.getProperty("storePassword")?.takeIf { it.isNotBlank() }
+
 android {
     namespace = "com.example.hostel_admin"
     compileSdk = flutter.compileSdkVersion
@@ -35,11 +40,18 @@ android {
     }
 
     signingConfigs {
-        if (keystorePropertiesFile.exists()) create("release") {
-            keyAlias = keystoreProperties["keyAlias"] as String
-            keyPassword = keystoreProperties["keyPassword"] as String
-            storeFile = file(keystoreProperties["storeFile"] as String)
-            storePassword = keystoreProperties["storePassword"] as String
+        if (keystorePropertiesFile.exists() &&
+            releaseKeyAlias != null &&
+            releaseKeyPassword != null &&
+            releaseStoreFilePath != null &&
+            releaseStorePassword != null
+        ) {
+            create("release") {
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+                storeFile = file(releaseStoreFilePath)
+                storePassword = releaseStorePassword
+            }
         }
     }
 

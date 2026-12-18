@@ -76,15 +76,16 @@ class AppFailure {
         error is AuthSessionMissingException ||
         error is AuthInvalidJwtException ||
         (error is AuthException &&
-            const {
-              'session_expired',
-              'session_missing',
-              'session_not_found',
-              'refresh_token_not_found',
-              'refresh_token_already_used',
-              'invalid_jwt',
-              'bad_jwt',
-            }.contains(error.code)) ||
+            (error.statusCode == '401' ||
+                const {
+                  'session_expired',
+                  'session_missing',
+                  'session_not_found',
+                  'refresh_token_not_found',
+                  'refresh_token_already_used',
+                  'invalid_jwt',
+                  'bad_jwt',
+                }.contains(error.code))) ||
         (error is PostgrestException &&
             const {
               'PGRST301',
@@ -144,7 +145,8 @@ class AppFailure {
     if (error is TimeoutException ||
         error is AccountRequestTimeoutException ||
         (error is AuthRetryableFetchException &&
-            error.message == AccountRequestTimeoutException._message)) {
+            error.message == AccountRequestTimeoutException._message) ||
+        (error is AuthException && error.statusCode == '408')) {
       return offline
           ? const AppFailure(
               FailureKind.offline,
@@ -159,8 +161,7 @@ class AppFailure {
     }
     if (error is http.ClientException ||
         isSocketFailure(error) ||
-        (error is AuthRetryableFetchException &&
-            (int.tryParse(error.statusCode ?? '') ?? 0) < 500)) {
+        (error is AuthRetryableFetchException && error.statusCode == null)) {
       return offline
           ? const AppFailure(
               FailureKind.offline,
@@ -209,7 +210,8 @@ class AppFailure {
           'Too many attempts were made. Wait a little before trying again.',
         );
       }
-      if ((int.tryParse(error.statusCode ?? '') ?? 0) >= 500) {
+      final statusCode = int.tryParse(error.statusCode ?? '');
+      if (statusCode != null && statusCode >= 500) {
         return const AppFailure(
           FailureKind.server,
           'Service temporarily unavailable',
@@ -225,6 +227,13 @@ class AppFailure {
           'Too many requests were made. Wait a little before trying again.',
         );
       }
+      if (error.code == '57014') {
+        return const AppFailure(
+          FailureKind.timeout,
+          'Request timed out',
+          'This is taking longer than expected. Check your connection and try again.',
+        );
+      }
       if (error.code == '23505' || error.code == 'PGRST116') {
         return const AppFailure(
           FailureKind.conflict,
@@ -232,8 +241,8 @@ class AppFailure {
           'This item may have changed or is no longer available. Refresh before trying again.',
         );
       }
-      if ((int.tryParse(error.code ?? '') ?? 0) >= 500 &&
-              (int.tryParse(error.code ?? '') ?? 0) <= 599 ||
+      final numericCode = int.tryParse(error.code ?? '');
+      if ((numericCode != null && numericCode >= 500 && numericCode <= 599) ||
           error.code?.startsWith('08') == true ||
           const {
             'PGRST000',
@@ -248,13 +257,26 @@ class AppFailure {
         );
       }
     }
-    if (error is StorageException &&
-        (int.tryParse(error.statusCode ?? '') ?? 0) >= 500) {
-      return const AppFailure(
-        FailureKind.server,
-        'Service temporarily unavailable',
-        'Please try again in a little while.',
-      );
+    if (error is StorageException) {
+      if (error.statusCode == '429' ||
+          const {
+            'toomanyrequests',
+            'ratelimit',
+          }.contains(error.error?.trim().toLowerCase())) {
+        return const AppFailure(
+          FailureKind.server,
+          'Please wait before retrying',
+          'Too many requests were made. Wait a little before trying again.',
+        );
+      }
+      final statusCode = int.tryParse(error.statusCode ?? '');
+      if (statusCode != null && statusCode >= 500) {
+        return const AppFailure(
+          FailureKind.server,
+          'Service temporarily unavailable',
+          'Please try again in a little while.',
+        );
+      }
     }
     return AppFailure(FailureKind.unknown, 'Something went wrong', fallback);
   }

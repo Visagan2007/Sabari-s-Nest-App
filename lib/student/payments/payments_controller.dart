@@ -3,9 +3,10 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-import '../../core/state/admin_actions_bus.dart';
 import '../../core/network/app_connectivity.dart';
+import '../../core/network/app_error_handler.dart';
 import '../../core/network/app_failure.dart';
+import '../../core/state/admin_actions_bus.dart';
 import '../../core/state/load_state.dart';
 import 'payments_models.dart';
 import 'payments_repository.dart';
@@ -28,6 +29,7 @@ class PaymentsController extends ChangeNotifier {
   }
 
   static const Duration _debounce = Duration(milliseconds: 400);
+  static int _nextChannelId = 0;
 
   final SupabaseClient _client;
   final AdminActionsBus _bus;
@@ -46,7 +48,7 @@ class PaymentsController extends ChangeNotifier {
   Timer? _debounceTimer;
   Future<void>? _inFlight;
   bool _refetchQueued = false;
-  bool _resyncOnJoin = true;
+  bool _resyncOnJoin = false;
   bool _disposed = false;
   bool _active = true;
   bool _foreground = true;
@@ -68,6 +70,7 @@ class PaymentsController extends ChangeNotifier {
       data != null && loadState.hasLoaded && !loadState.isStale;
 
   void setActive(bool active) {
+    if (_active == active) return;
     _active = active;
     _schedulePendingRefresh();
   }
@@ -76,8 +79,11 @@ class PaymentsController extends ChangeNotifier {
     if (_foreground == foreground) return;
     _foreground = foreground;
     // A resumed tab may have missed realtime events (including UPI handoff).
-    if (foreground) requestRefresh();
-    _schedulePendingRefresh();
+    if (foreground) {
+      requestRefresh();
+    } else {
+      _schedulePendingRefresh();
+    }
   }
 
   void setNetworkAvailability(NetworkAvailability? availability) {
@@ -100,7 +106,7 @@ class PaymentsController extends ChangeNotifier {
       if (_disposed || !_canSchedule || !_dirty) return;
       _automaticReady = true;
       if (_inFlight != null) return;
-      refresh();
+      unawaited(refresh());
     });
   }
 
@@ -112,9 +118,9 @@ class PaymentsController extends ChangeNotifier {
       return;
     }
     _userId = user.id;
-    refresh(force: false);
-    unawaited(_restorePayments(user.id));
     _subscribe(user.id);
+    unawaited(refresh(force: false));
+    unawaited(_restorePayments(user.id));
   }
 
   Future<void> _restorePayments(String uid) async {
@@ -138,8 +144,10 @@ class PaymentsController extends ChangeNotifier {
   }
 
   void _subscribe(String uid) {
-    _channel = _client
-        .channel('student_payments_$uid')
+    _teardownSubscriptions();
+    late final RealtimeChannel channel;
+    channel = _client
+        .channel('student_payments_${uid}_${++_nextChannelId}')
         .onPostgresChanges(
           event: PostgresChangeEvent.all,
           schema: 'public',
@@ -149,7 +157,10 @@ class PaymentsController extends ChangeNotifier {
             column: 'resident_id',
             value: uid,
           ),
-          callback: (_) => requestRefresh(),
+          callback: (_) {
+            if (_disposed || !identical(_channel, channel)) return;
+            requestRefresh();
+          },
         )
         .onPostgresChanges(
           event: PostgresChangeEvent.all,
@@ -160,22 +171,29 @@ class PaymentsController extends ChangeNotifier {
             column: 'id',
             value: uid,
           ),
-          callback: (_) => requestRefresh(),
-        )
-        .subscribe((status, _) {
-          switch (status) {
-            case RealtimeSubscribeStatus.subscribed:
-              // Events emitted while we were disconnected are lost; re-sync.
-              if (_resyncOnJoin) {
-                _resyncOnJoin = false;
-                requestRefresh();
-              }
-            case RealtimeSubscribeStatus.channelError:
-            case RealtimeSubscribeStatus.timedOut:
-            case RealtimeSubscribeStatus.closed:
-              _resyncOnJoin = true;
+          callback: (_) {
+            if (_disposed || !identical(_channel, channel)) return;
+            requestRefresh();
+          },
+        );
+    _channel = channel;
+    channel.subscribe((status, _) {
+      if (_disposed || !identical(_channel, channel)) return;
+      switch (status) {
+        case RealtimeSubscribeStatus.subscribed:
+          // Events emitted while disconnected or during an initial load failure
+          // are lost; re-sync once.
+          if (_resyncOnJoin ||
+              (!loadState.hasLoaded && loadState.error != null)) {
+            _resyncOnJoin = false;
+            requestRefresh();
           }
-        });
+        case RealtimeSubscribeStatus.channelError:
+        case RealtimeSubscribeStatus.timedOut:
+        case RealtimeSubscribeStatus.closed:
+          _resyncOnJoin = true;
+      }
+    });
 
     // Filtered postgres_changes don't deliver DELETE events, so the admin
     // broadcast is still needed to catch deleted / regenerated invoices.
@@ -194,23 +212,68 @@ class PaymentsController extends ChangeNotifier {
     _schedulePendingRefresh();
   }
 
+  void _clearSession() {
+    _teardownSubscriptions();
+    _userId = null;
+    _data = null;
+    _refetchQueued = false;
+    _dirty = false;
+    _debounceTimer?.cancel();
+    final existing = loadState.error;
+    if (loadState.phase != LoadPhase.failed ||
+        existing == null ||
+        AppFailure.from(existing).kind != FailureKind.sessionExpired) {
+      loadState.fail(const AppSessionExpiredException());
+    }
+  }
+
+  void _switchActiveUser(String currentUid) {
+    final hadPreviousUser = _userId != null;
+    _teardownSubscriptions();
+    _data = null;
+    if (hadPreviousUser) {
+      loadState.reset();
+    }
+    _userId = currentUid;
+    _resyncOnJoin = false;
+    _subscribe(currentUid);
+    if (!loadState.hasLoaded) {
+      unawaited(_restorePayments(currentUid));
+    }
+  }
+
   /// Immediate refresh (pull-to-refresh, retry). Concurrent calls share one
   /// in-flight request plus at most one follow-up.
   Future<void> refresh({bool force = true}) {
-    if (_disposed || _userId == null) return Future.value();
-    _forceNextFetch = _forceNextFetch || force;
+    if (_disposed) return Future.value();
+    final currentUid = _client.auth.currentUser?.id;
+    if (currentUid == null) {
+      _clearSession();
+      return Future.value();
+    }
+    if (_userId != currentUid) {
+      _switchActiveUser(currentUid);
+    } else if (_channel == null) {
+      _subscribe(currentUid);
+    }
+    if (force) {
+      _forceNextFetch = true;
+      _repository.invalidate(currentUid);
+    }
     _debounceTimer?.cancel();
     final inFlight = _inFlight;
     if (inFlight != null) {
       _refetchQueued = true;
       return inFlight;
     }
-    return _inFlight = _run(_userId!);
+    return _inFlight = _run();
   }
 
-  Future<void> _run(String uid) async {
+  Future<void> _run() async {
     try {
       do {
+        final uid = _userId;
+        if (uid == null) break;
         _refetchQueued = false;
         _dirty = false;
         _automaticReady = false;
@@ -220,10 +283,17 @@ class PaymentsController extends ChangeNotifier {
         try {
           final snapshot = await _repository.fetch(uid, force: force);
           if (_disposed) return;
-          if (_client.auth.currentUser?.id != uid) {
-            _data = null;
-            loadState.fail(const AppSessionExpiredException());
+          final activeUid = _client.auth.currentUser?.id;
+          if (activeUid == null) {
+            _clearSession();
             return;
+          }
+          if (activeUid != uid) {
+            if (_userId != activeUid) {
+              _switchActiveUser(activeUid);
+            }
+            _refetchQueued = true;
+            continue;
           }
           _data = snapshot;
           loadState.succeed();
@@ -232,6 +302,24 @@ class PaymentsController extends ChangeNotifier {
             debugPrint('[payments] fetch failed (${error.runtimeType}).');
           }
           if (_disposed) return;
+          final activeUid = _client.auth.currentUser?.id;
+          if (activeUid == null) {
+            _clearSession();
+            return;
+          }
+          if (activeUid != uid) {
+            if (_userId != activeUid) {
+              _switchActiveUser(activeUid);
+            }
+            _refetchQueued = true;
+            continue;
+          }
+          final kind = AppFailure.from(error).kind;
+          if (!loadState.hasLoaded &&
+              kind != FailureKind.sessionExpired &&
+              kind != FailureKind.permission) {
+            _resyncOnJoin = true;
+          }
           _clearUnavailableData(error);
           loadState.fail(error);
         }
@@ -256,16 +344,45 @@ class PaymentsController extends ChangeNotifier {
     }
   }
 
+  void _teardownSubscriptions() {
+    final cancelSub = _adminSub?.cancel();
+    _adminSub = null;
+    if (cancelSub != null) {
+      unawaited(
+        cancelSub.catchError((Object error, StackTrace stack) {
+          reportAppError(
+            error,
+            source: 'Payments admin subscription cancel',
+            stackTrace: stack,
+          );
+        }),
+      );
+    }
+    final channel = _channel;
+    _channel = null;
+    if (channel != null) {
+      unawaited(
+        _client.removeChannel(channel).then<void>((_) {}).catchError((
+          Object error,
+          StackTrace stack,
+        ) {
+          reportAppError(
+            error,
+            source: 'Payments realtime channel remove',
+            stackTrace: stack,
+          );
+        }),
+      );
+    }
+  }
+
   @override
   void dispose() {
     _disposed = true;
     loadState.removeListener(_notifyStateChanged);
     loadState.dispose();
     _debounceTimer?.cancel();
-    _adminSub?.cancel();
-    final channel = _channel;
-    _channel = null;
-    if (channel != null) _client.removeChannel(channel);
+    _teardownSubscriptions();
     super.dispose();
   }
 }

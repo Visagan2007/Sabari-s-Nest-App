@@ -57,14 +57,22 @@ max_client_conn = 100
 
 [db.migrations]
 # If disabled, migrations will be skipped during a db push or reset.
+# NOTE: supabase/migrations/ starts with incremental forward migrations
+# (20261016000000_add_resident_approval.sql onward) and has no 0000_init.sql baseline.
+# For a completely empty local Postgres database, apply ./combined_schema_backup.sql first
+# (it already incorporates all migrations), or pull remote history with `supabase db pull`
+# before running `supabase db reset` / `supabase db push`.
 enabled = true
 # Specifies an ordered list of schema files, directories, or glob patterns that describe your database.
 # Supports paths relative to supabase directory: "./schemas/*.sql", "./database".
 schema_paths = []
 
 [db.seed]
-# If enabled, seeds the database after migrations during a db reset.
-enabled = true
+# Disabled because ./seed.sql is not present; categories, rooms, and beds are already
+# seeded idempotently in ./combined_schema_backup.sql and
+# ./migrations/20261214000000_audit_hardening_and_bed_rpcs.sql.
+# Re-enable only if you create ./seed.sql (otherwise `supabase db reset` errors on missing ./seed.sql).
+enabled = false
 # Specifies an ordered list of seed files to load during db reset.
 # Supports glob patterns relative to supabase directory: "./seeds/*.sql"
 sql_paths = ["./seed.sql"]
@@ -178,6 +186,10 @@ enable_anonymous_sign_ins = false
 # Allow/disallow testing manual linking of accounts
 enable_manual_linking = false
 # Passwords shorter than this value will be rejected as weak. Minimum 6, recommended 8 or more.
+# WARNING (remote config push): These local-dev defaults match current client validation
+# (`lib/auth/signup_screen.dart` enforces >= 6 chars) and are intentionally weak for local testing.
+# Do NOT run `supabase config push` to a production/remote project without raising
+# `minimum_password_length` (>= 8) and setting `password_requirements` (e.g. `lower_upper_letters_digits`).
 minimum_password_length = 6
 # Passwords that do not meet the following requirements will be rejected as weak. Supported values
 # are: `letters_digits`, `lower_upper_letters_digits`, `lower_upper_letters_digits_symbols`
@@ -222,6 +234,9 @@ enable_signup = true
 # addresses. If disabled, only the new email is required to confirm.
 double_confirm_changes = true
 # If enabled, users need to confirm their email address before signing in.
+# WARNING (remote config push): Keep `false` only for local dev without SMTP.
+# Do NOT run `supabase config push` to a production/remote project with `enable_confirmations = false`,
+# or unverified email signups will receive active sessions immediately.
 enable_confirmations = false
 # If enabled, users will need to reauthenticate or have logged in recently to change their password.
 secure_password_change = false

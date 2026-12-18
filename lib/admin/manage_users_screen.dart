@@ -3,18 +3,20 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../core/network/app_error_handler.dart';
+import '../core/network/app_failure.dart';
+import '../core/state/admin_actions_bus.dart';
+import '../core/state/load_state.dart';
+import '../core/state/refresh_coordinator.dart';
+import '../core/theme/app_theme.dart';
 import '../core/theme/motion.dart';
 import '../shared/widgets/app_avatar.dart';
-import '../core/theme/app_theme.dart';
-import '../core/state/admin_actions_bus.dart';
-import '../core/state/refresh_coordinator.dart';
-import '../core/state/load_state.dart';
 import '../shared/widgets/app_state_widgets.dart';
-import '../core/network/app_failure.dart';
-import '../core/network/app_error_handler.dart';
 
 class ManageUsersScreen extends StatefulWidget {
-  const ManageUsersScreen({super.key});
+  const ManageUsersScreen({super.key, @visibleForTesting this.adminActionsBus});
+
+  final AdminActionsBus? adminActionsBus;
 
   @override
   State<ManageUsersScreen> createState() => _ManageUsersScreenState();
@@ -28,6 +30,8 @@ class _ManageUsersScreenState extends State<ManageUsersScreen> {
   bool _isDeleting = false;
   final Set<String> _deletingUsers = {};
   final Set<String> _uncertainDeletes = {};
+  int _fetchRevision = 0;
+  int _ambiguityRevision = 0;
   late final _refresh = RefreshCoordinator(_loadUsers);
   RealtimeChannel? _realtimeChannel;
   StreamSubscription<AdminAction>? _adminSub;
@@ -35,15 +39,19 @@ class _ManageUsersScreenState extends State<ManageUsersScreen> {
   @override
   void initState() {
     super.initState();
-    _fetchUsers();
+    unawaited(_fetchUsers());
     _setupRealtime();
   }
 
+  AdminActionsBus get _bus =>
+      widget.adminActionsBus ?? AdminActionsBus.instance;
+
   void _setupRealtime() {
-    _adminSub = AdminActionsBus.instance.on('user_deleted').listen((_) {
-      _refresh.schedule();
+    _adminSub = _bus.on('user_deleted').listen((_) {
+      if (mounted) _refresh.schedule();
     });
 
+    var needsResync = false;
     _realtimeChannel = _supabase
         .channel('admin_manage_users_realtime')
         .onPostgresChanges(
@@ -51,12 +59,21 @@ class _ManageUsersScreenState extends State<ManageUsersScreen> {
           schema: 'public',
           table: 'profiles',
           callback: (_) {
-            _refresh.schedule();
+            if (mounted) _refresh.schedule();
           },
         )
         .subscribe((status, _) {
-          if (status == RealtimeSubscribeStatus.subscribed) {
-            _refresh.schedule();
+          if (!mounted) return;
+          switch (status) {
+            case RealtimeSubscribeStatus.subscribed:
+              if (needsResync) {
+                needsResync = false;
+                _refresh.schedule();
+              }
+            case RealtimeSubscribeStatus.channelError:
+            case RealtimeSubscribeStatus.timedOut:
+            case RealtimeSubscribeStatus.closed:
+              needsResync = true;
           }
         });
   }
@@ -72,9 +89,21 @@ class _ManageUsersScreenState extends State<ManageUsersScreen> {
     _loadState.dispose();
     _deleteState.dispose();
     _refresh.dispose();
-    _adminSub?.cancel();
+    unawaited(_adminSub?.cancel());
     if (_realtimeChannel != null) {
-      _supabase.removeChannel(_realtimeChannel!);
+      unawaited(
+        _supabase.removeChannel(_realtimeChannel!).catchError((
+          Object error,
+          StackTrace stack,
+        ) {
+          reportAppError(
+            error,
+            source: 'Manage users realtime cleanup',
+            stackTrace: stack,
+          );
+          return '';
+        }),
+      );
     }
     super.dispose();
   }
@@ -83,29 +112,38 @@ class _ManageUsersScreenState extends State<ManageUsersScreen> {
 
   Future<void> _loadUsers() async {
     if (!mounted) return;
-    _loadState.begin();
+    final revision = ++_fetchRevision;
+    final ambiguityAtStart = _ambiguityRevision;
     final uncertainAtStart = Set<String>.of(_uncertainDeletes);
+    _loadState.begin();
     try {
       final response = await _supabase
           .from('profiles')
           .select('id, name, phone, guardian_phone, role, avatar_url')
           .inFilter('role', ['student', 'professional'])
+          .order('name', ascending: true)
+          .order('id', ascending: true)
+          .limit(500)
           .timeout(const Duration(seconds: 15));
-      if (!mounted) return;
+      if (!mounted || revision != _fetchRevision) return;
       setState(() {
         _users = List<Map<String, dynamic>>.from(response);
-        _uncertainDeletes.removeAll(uncertainAtStart);
+        if (ambiguityAtStart == _ambiguityRevision) {
+          _uncertainDeletes.removeAll(uncertainAtStart);
+        }
       });
       _loadState.succeed(empty: _users.isEmpty);
     } catch (e) {
-      if (mounted) {
+      if (mounted && revision == _fetchRevision) {
         _loadState.fail(e);
       }
     }
   }
 
-  Future<void> _deleteUser(String userId, String userName) async {
+  Future<void> _deleteUser(String rawUserId, String userName) async {
+    final userId = rawUserId.trim();
     if (!mounted ||
+        userId.isEmpty ||
         _uncertainDeletes.contains(userId) ||
         !_loadState.hasLoaded ||
         _deletingUsers.isNotEmpty ||
@@ -116,30 +154,37 @@ class _ManageUsersScreenState extends State<ManageUsersScreen> {
     try {
       final confirm = await showMotionDialog<bool>(
         context: context,
-        builder: (context) => AlertDialog(
-          title: const Text('Delete Resident?'),
-          content: Text(
-            'Are you sure you want to permanently delete $userName? This action cannot be undone and will remove all their data.',
-          ),
-          actions: [
-            MotionPress(
-              child: TextButton(
-                onPressed: () => Navigator.pop(context, false),
-                child: const Text('Cancel'),
+        builder: (dialogContext) {
+          final palette = AppPalette.of(dialogContext);
+          return AlertDialog(
+            title: const Text('Delete Resident?'),
+            content: SingleChildScrollView(
+              child: Text(
+                'Are you sure you want to permanently delete $userName? This action cannot be undone and will remove all their data.',
               ),
             ),
-            MotionPress(
-              child: ElevatedButton(
-                onPressed: () => Navigator.pop(context, true),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppColors.statusDanger,
-                  foregroundColor: Colors.white,
+            actions: [
+              MotionPress(
+                child: TextButton(
+                  onPressed: () => Navigator.pop(dialogContext, false),
+                  child: const Text('Cancel'),
                 ),
-                child: const Text('Delete'),
               ),
-            ),
-          ],
-        ),
+              MotionPress(
+                child: ElevatedButton(
+                  onPressed: () => Navigator.pop(dialogContext, true),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: palette.statusDanger,
+                    foregroundColor: palette.isDark
+                        ? const Color(0xFF2A0C0B)
+                        : Colors.white,
+                  ),
+                  child: const Text('Delete'),
+                ),
+              ),
+            ],
+          );
+        },
       );
 
       if (confirm != true || !mounted) return;
@@ -147,38 +192,44 @@ class _ManageUsersScreenState extends State<ManageUsersScreen> {
       _deleteState.begin();
 
       try {
-        // Call the RPC function we created in SQL
         await _supabase
             .rpc('delete_user_by_id', params: {'target_user_id': userId})
             .timeout(const Duration(seconds: 15));
 
         _deleteState.succeed();
-        // Broadcast on the shared 'admin_actions' bus so student devices receive user_deleted
-        try {
-          await AdminActionsBus.instance.broadcast('user_deleted', {
-            'user_id': userId,
-          });
-        } catch (e) {
-          reportAppError(e, source: 'Resident deletion notification');
-        }
+        unawaited(
+          _bus.broadcast('user_deleted', {'user_id': userId}).catchError((
+            Object e,
+            StackTrace stack,
+          ) {
+            reportAppError(
+              e,
+              source: 'Resident deletion notification',
+              stackTrace: stack,
+            );
+          }),
+        );
 
-        // Remove from local list
         if (!mounted) return;
         setState(() {
-          _users.removeWhere((u) => u['id'] == userId);
+          _users = _users
+              .where((u) => u['id']?.toString().trim() != userId)
+              .toList();
         });
         _loadState.seed(empty: _users.isEmpty);
 
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('$userName deleted successfully.')),
-          );
-        }
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('$userName deleted successfully.')),
+        );
+        await _fetchUsers();
       } catch (e) {
         if (mounted) {
           _deleteState.fail(e);
           if (AppFailure.from(e).isConnectionFailure) {
-            setState(() => _uncertainDeletes.add(userId));
+            setState(() {
+              _uncertainDeletes.add(userId);
+              _ambiguityRevision++;
+            });
           }
           showActionFailure(
             context,
@@ -201,10 +252,12 @@ class _ManageUsersScreenState extends State<ManageUsersScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    final disabledColor = Theme.of(context).disabledColor;
     return Scaffold(
-      backgroundColor: ThemeColors.surface,
+      backgroundColor: palette.surface,
       appBar: AppBar(
-        backgroundColor: ThemeColors.surface0,
+        backgroundColor: palette.surface0,
         elevation: 1,
         shadowColor: Colors.black.withValues(alpha: 0.05),
         title: Text(
@@ -212,10 +265,10 @@ class _ManageUsersScreenState extends State<ManageUsersScreen> {
           style: TextStyle(
             fontWeight: FontWeight.bold,
             fontSize: 18,
-            color: ThemeColors.ink900,
+            color: palette.ink900,
           ),
         ),
-        iconTheme: IconThemeData(color: ThemeColors.brand700),
+        iconTheme: IconThemeData(color: palette.brand700),
       ),
       body: LoadStateView(
         state: _loadState,
@@ -280,23 +333,51 @@ class _ManageUsersScreenState extends State<ManageUsersScreen> {
                       padding: const EdgeInsets.all(20),
                       sliver: MotionSliverList<Map<String, dynamic>>(
                         items: _users,
-                        itemKey: (user) => user['id'].toString(),
+                        itemKey: (user) {
+                          final id = user['id']?.toString().trim() ?? '';
+                          return id.isNotEmpty
+                              ? id
+                              : Object.hash(
+                                  user['name'],
+                                  user['phone'],
+                                  user['role'],
+                                ).toString();
+                        },
                         itemBuilder: (context, user, index) {
+                          final userId = user['id']?.toString().trim() ?? '';
                           final name =
-                              user['name']?.toString() ?? 'Unknown User';
-                          final phone = user['phone']?.toString() ?? 'No phone';
+                              user['name']?.toString().trim().isNotEmpty == true
+                              ? user['name'].toString().trim()
+                              : 'Unknown User';
+                          final phone =
+                              user['phone']?.toString().trim().isNotEmpty ==
+                                  true
+                              ? user['phone'].toString().trim()
+                              : 'No phone';
                           final guardianPhone =
-                              user['guardian_phone']?.toString() ??
-                              'No guardian phone';
-                          final role = user['role']?.toString() ?? 'Resident';
+                              user['guardian_phone']
+                                      ?.toString()
+                                      .trim()
+                                      .isNotEmpty ==
+                                  true
+                              ? user['guardian_phone'].toString().trim()
+                              : 'No guardian phone';
+                          final role =
+                              user['role']?.toString().trim().isNotEmpty == true
+                              ? user['role'].toString().trim()
+                              : 'Resident';
                           final avatarUrl = user['avatar_url']?.toString();
+                          final canDelete =
+                              userId.isNotEmpty &&
+                              _deletingUsers.isEmpty &&
+                              !_uncertainDeletes.contains(userId);
 
                           return Container(
                             margin: const EdgeInsets.only(bottom: 12),
                             decoration: BoxDecoration(
-                              color: ThemeColors.cardColor,
+                              color: palette.cardColor,
                               borderRadius: BorderRadius.circular(12),
-                              border: Border.all(color: ThemeColors.borderCard),
+                              border: Border.all(color: palette.borderCard),
                               boxShadow: [
                                 BoxShadow(
                                   color: Colors.black.withValues(alpha: 0.02),
@@ -313,15 +394,15 @@ class _ManageUsersScreenState extends State<ManageUsersScreen> {
                               leading: AppAvatar(
                                 imageUrl: avatarUrl,
                                 name: name,
-                                backgroundColor: ThemeColors.mint100,
-                                foregroundColor: ThemeColors.brand700,
+                                backgroundColor: palette.mint100,
+                                foregroundColor: palette.brand700,
                                 fallback: 'U',
                               ),
                               title: Text(
                                 name,
                                 style: TextStyle(
                                   fontWeight: FontWeight.bold,
-                                  color: ThemeColors.ink900,
+                                  color: palette.ink900,
                                 ),
                               ),
                               subtitle: Column(
@@ -333,7 +414,7 @@ class _ManageUsersScreenState extends State<ManageUsersScreen> {
                                       Icon(
                                         Icons.phone,
                                         size: 12,
-                                        color: ThemeColors.ink500,
+                                        color: palette.ink500,
                                       ),
                                       const SizedBox(width: 4),
                                       Expanded(
@@ -341,7 +422,7 @@ class _ManageUsersScreenState extends State<ManageUsersScreen> {
                                           phone,
                                           style: TextStyle(
                                             fontSize: 12,
-                                            color: ThemeColors.ink700,
+                                            color: palette.ink700,
                                           ),
                                         ),
                                       ),
@@ -353,7 +434,7 @@ class _ManageUsersScreenState extends State<ManageUsersScreen> {
                                       Icon(
                                         Icons.family_restroom,
                                         size: 12,
-                                        color: ThemeColors.ink500,
+                                        color: palette.ink500,
                                       ),
                                       const SizedBox(width: 4),
                                       Expanded(
@@ -361,7 +442,7 @@ class _ManageUsersScreenState extends State<ManageUsersScreen> {
                                           'Guardian: $guardianPhone',
                                           style: TextStyle(
                                             fontSize: 12,
-                                            color: ThemeColors.ink700,
+                                            color: palette.ink700,
                                           ),
                                         ),
                                       ),
@@ -374,14 +455,14 @@ class _ManageUsersScreenState extends State<ManageUsersScreen> {
                                       vertical: 2,
                                     ),
                                     decoration: BoxDecoration(
-                                      color: ThemeColors.surface50,
+                                      color: palette.surface50,
                                       borderRadius: BorderRadius.circular(6),
                                     ),
                                     child: Text(
                                       role.toUpperCase(),
                                       style: TextStyle(
                                         fontSize: 10,
-                                        color: ThemeColors.ink500,
+                                        color: palette.ink500,
                                         fontWeight: FontWeight.bold,
                                       ),
                                     ),
@@ -389,27 +470,15 @@ class _ManageUsersScreenState extends State<ManageUsersScreen> {
                                 ],
                               ),
                               trailing: MotionPress(
-                                enabled:
-                                    _deletingUsers.isEmpty &&
-                                    !_uncertainDeletes.contains(
-                                      user['id'].toString(),
-                                    ),
+                                enabled: canDelete,
                                 child: IconButton(
                                   tooltip: 'Delete $name',
-                                  icon: Icon(
-                                    Icons.delete_outline,
-                                    color: ThemeColors.statusDanger,
-                                  ),
-                                  onPressed:
-                                      _deletingUsers.isNotEmpty ||
-                                          _uncertainDeletes.contains(
-                                            user['id'].toString(),
-                                          )
-                                      ? null
-                                      : () => _deleteUser(
-                                          user['id'].toString(),
-                                          name,
-                                        ),
+                                  color: palette.statusDanger,
+                                  disabledColor: disabledColor,
+                                  icon: const Icon(Icons.delete_outline),
+                                  onPressed: canDelete
+                                      ? () => _deleteUser(userId, name)
+                                      : null,
                                 ),
                               ),
                             ),
