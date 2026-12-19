@@ -668,4 +668,71 @@ void main() {
       }
     },
   );
+
+  testWidgets(
+    'StudentProfileScreen displays guardian contact and saves self-edited contact fields safely',
+    (tester) async {
+      final patches = <Map<String, dynamic>>[];
+      var profile = <String, dynamic>{
+        'name': 'Kavya Nair',
+        'phone': '9876543210',
+        'institution': 'PSG Tech',
+        'guardian_name': 'Rajan Nair',
+        'guardian_phone': '9123456780',
+        'role': 'student',
+      };
+
+      final transport = await initializeSupabase(
+        tester,
+        handler: (request) async {
+          if (request.url.path.endsWith('/profiles') &&
+              request.method == 'PATCH') {
+            final payload = jsonDecode(request.body) as Map<String, dynamic>;
+            patches.add(payload);
+            profile = {...profile, ...payload};
+            return jsonResponse(request, {'id': userId});
+          }
+          if (request.url.path.endsWith('/profiles')) {
+            return jsonResponse(request, profile);
+          }
+          return jsonResponse(request, <Object>[]);
+        },
+      );
+
+      try {
+        await tester.pumpWidget(
+          const MaterialApp(home: StudentProfileScreen()),
+        );
+        await waitForFinder(tester, find.text('Kavya Nair'));
+        expect(find.text('Rajan Nair'), findsOneWidget);
+
+        final editBtn = find.byKey(const ValueKey('edit-profile-button'));
+        await tester.ensureVisible(editBtn);
+        await tester.tap(editBtn);
+        await tester.pumpAndSettle();
+
+        await tester.enterText(find.byType(TextFormField).at(0), 'Kavya N');
+        await tester.enterText(find.byType(TextFormField).at(1), '9876501234');
+        await tester.enterText(find.byType(TextFormField).at(2), 'NIT Trichy');
+        await tester.enterText(find.byType(TextFormField).at(3), 'Meera Nair');
+        await tester.enterText(find.byType(TextFormField).at(4), '9123450001');
+        await tester.tap(find.text('Save'));
+        await tester.pumpAndSettle();
+
+        expect(patches, hasLength(1));
+        expect(patches.single.keys.toSet(), {
+          'name',
+          'phone',
+          'institution',
+          'guardian_name',
+          'guardian_phone',
+        });
+        expect(patches.single['name'], 'Kavya N');
+        expect(find.text('Kavya N'), findsOneWidget);
+        expect(find.text('Meera Nair'), findsOneWidget);
+      } finally {
+        await closeSupabase(tester, transport);
+      }
+    },
+  );
 }

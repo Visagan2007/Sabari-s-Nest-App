@@ -68,6 +68,15 @@ abstract final class RentMoney {
   }
 }
 
+/// Computes the canonical DB status (`paid`, `partial`, `pending`) for an invoice.
+String computeRentStatus({required num amountDue, required num amountPaid}) {
+  final duePaise = math.max(0, RentMoney.toPaise(amountDue));
+  final paidPaise = math.max(0, RentMoney.toPaise(amountPaid));
+  if (duePaise > 0 && paidPaise >= duePaise) return 'paid';
+  if (paidPaise > 0) return 'partial';
+  return 'pending';
+}
+
 /// Integer-paise invoice metrics matching `RentInvoice.isPaid` parity.
 class RentInvoiceMetrics {
   const RentInvoiceMetrics({
@@ -77,7 +86,23 @@ class RentInvoiceMetrics {
     required this.isPaid,
     required this.settledPaise,
     required this.outstandingPaise,
+    this.roomRent,
+    this.messCharges,
+    this.paymentMethod,
+    this.upiReference,
   });
+
+  static num? _nullableMoney(Object? value) {
+    if (value == null) return null;
+    final parsed = value is num ? value : num.tryParse(value.toString().trim());
+    if (parsed == null || !parsed.isFinite || parsed < 0) return null;
+    return parsed;
+  }
+
+  static String? _nonEmptyText(Object? value) {
+    final trimmed = value?.toString().trim() ?? '';
+    return trimmed.isEmpty ? null : trimmed;
+  }
 
   factory RentInvoiceMetrics.fromRow(Map<String, dynamic>? invoice) {
     if (invoice == null) {
@@ -111,6 +136,10 @@ class RentInvoiceMetrics {
       isPaid: isPaid,
       settledPaise: settledPaise,
       outstandingPaise: outstandingPaise,
+      roomRent: _nullableMoney(invoice['room_rent']),
+      messCharges: _nullableMoney(invoice['mess_charges']),
+      paymentMethod: _nonEmptyText(invoice['payment_method']),
+      upiReference: _nonEmptyText(invoice['upi_reference']),
     );
   }
 
@@ -120,7 +149,12 @@ class RentInvoiceMetrics {
   final bool isPaid;
   final int settledPaise;
   final int outstandingPaise;
+  final num? roomRent;
+  final num? messCharges;
+  final String? paymentMethod;
+  final String? upiReference;
 
+  bool get isPartial => hasInvoice && !isPaid && amountPaidPaise > 0;
   num get amountDue => RentMoney.fromPaise(amountDuePaise);
   num get amountPaid => RentMoney.fromPaise(amountPaidPaise);
   num get settled => RentMoney.fromPaise(settledPaise);

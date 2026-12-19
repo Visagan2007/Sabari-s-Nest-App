@@ -20,6 +20,7 @@ import 'student_profile_screen.dart';
 import 'student_payments_screen.dart';
 import 'student_room_screen.dart';
 import 'student_tickets_screen.dart';
+import '../features/notifications/notifications_sheet.dart';
 import '../features/outpass/student_outpass_screen.dart';
 import '../core/state/admin_actions_bus.dart';
 import '../shared/widgets/bouncing_button.dart';
@@ -295,6 +296,10 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen> {
             ],
           ),
           actions: [
+            NotificationsBellButton(
+              enabled: widget.accountVerified,
+              iconColor: palette.ink900,
+            ),
             Padding(
               padding: const EdgeInsetsDirectional.only(end: 16.0, start: 4.0),
               child: BouncingButton(

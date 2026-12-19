@@ -15,6 +15,7 @@ import '../core/theme/motion.dart';
 import '../shared/widgets/app_state_widgets.dart';
 import 'rent/rent_ledger_dialogs.dart';
 import 'rent/rent_ledger_models.dart';
+import 'rent/rent_ledger_pdf_service.dart';
 import 'rent/rent_ledger_repository.dart';
 import 'rent/rent_ledger_widgets.dart';
 
@@ -230,6 +231,13 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
   Future<void> _markAsPaid(String recordId, String name) =>
       _runFinanceAction(() => _markAsPaidImpl(recordId, name));
 
+  Future<void> _recordPayment(
+    String invoiceId,
+    Map<String, dynamic> resident,
+    Map<String, dynamic> invoice,
+  ) =>
+      _runFinanceAction(() => _recordPaymentImpl(invoiceId, resident, invoice));
+
   Future<void> _editFinances(
     String residentId,
     String name,
@@ -309,6 +317,58 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
         return 'Marked rent for $name as Paid!';
       });
 
+  Future<void> _recordPaymentImpl(
+    String invoiceId,
+    Map<String, dynamic> resident,
+    Map<String, dynamic> invoice,
+  ) async {
+    final name = (resident['name'] ?? '').toString().trim();
+    final displayName = name.isEmpty ? 'Resident' : name;
+    final metrics = RentInvoiceMetrics.fromRow(invoice);
+    final result = await showRecordPaymentDialog(
+      context,
+      residentName: displayName,
+      amountDue: metrics.amountDue,
+      currentPaid: metrics.amountPaid,
+    );
+    if (result == null || !mounted) return;
+
+    await _saveFinances(() async {
+      await _repository.recordPayment(
+        invoiceId: invoiceId,
+        paymentAmount: result.amount,
+        currentPaid: metrics.amountPaid,
+        amountDue: metrics.amountDue,
+        paymentMethod: result.method,
+        reference: result.reference,
+      );
+      return 'Recorded ${RentMoney.format(result.amount)} (${result.method}) for $displayName.';
+    });
+  }
+
+  Future<void> _exportLedgerPdf() async {
+    final summary = RentLedgerSummary.compute(
+      residents: _residents,
+      invoicesByResidentId: _currentMonthInvoices,
+    );
+    try {
+      await RentLedgerPdfService.share(
+        monthLabel: _currentMonthStr,
+        summary: summary,
+        residents: _residents,
+        invoicesByResidentId: _currentMonthInvoices,
+      );
+    } catch (error) {
+      if (mounted) {
+        showActionFailure(
+          context,
+          error,
+          fallback: 'Could not export monthly PDF ledger.',
+        );
+      }
+    }
+  }
+
   Future<void> _editFinancesImpl(
     String residentId,
     String name,
@@ -360,10 +420,16 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
   ) async {
     final monthStr = _currentMonthStr;
     final dueDate = rentDueDateForMonth(_selectedDate);
+    num? roomRent;
+    num? messCharges;
     final result = await showGenerateInvoiceDialog(
       context,
       residentName: name,
       monthYear: monthStr,
+      onItemization: (room, mess) {
+        roomRent = room;
+        messCharges = mess;
+      },
     );
     if (!result.confirmed || !mounted) return;
 
@@ -383,6 +449,8 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
         monthYear: monthStr,
         amountDue: genAmount,
         dueDate: dueDate,
+        roomRent: roomRent,
+        messCharges: messCharges,
       );
       return inserted
           ? 'Generated invoice for $name!'
@@ -686,6 +754,7 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
                               onResetToCurrentMonth: _resetToCurrentMonth,
                               onRefresh: _fetchData,
                               onGenerateMissing: _generateAllMissingInvoices,
+                              onExportPdf: _exportLedgerPdf,
                             ),
                           ),
                         ),
@@ -778,6 +847,7 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
                                         onAddRent: _generateInvoiceForUser,
                                         onEditFinances: _editFinances,
                                         onMarkPaid: _markAsPaid,
+                                        onRecordPayment: _recordPayment,
                                       ),
                                     ),
                                   ],

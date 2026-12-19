@@ -145,6 +145,12 @@ void main() {
         expect(find.text('Room 101'), findsOneWidget);
         expect(find.text('UID: DEADBEEF'), findsOneWidget);
         expect(find.text('Room 204 • Bed 2'), findsOneWidget);
+        // Empty UID keeps fallback icon; non-empty UIDs render real QR CustomPaint.
+        expect(find.byIcon(Icons.qr_code_2), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('digital-id-qr-code')),
+          findsNWidgets(2),
+        );
         expect(tester.takeException(), isNull);
       },
     );

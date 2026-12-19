@@ -13,6 +13,7 @@ import '../core/state/refresh_coordinator.dart';
 import '../core/theme/app_theme.dart';
 import '../core/theme/motion.dart';
 import '../features/tickets/ticket_activity_panel.dart';
+import '../features/tickets/ticket_comments_panel.dart';
 import '../shared/widgets/app_state_widgets.dart';
 import 'tickets/ticket_styles.dart';
 
@@ -50,6 +51,7 @@ class _StudentTicketDetailScreenState extends State<StudentTicketDetailScreen> {
   late final _refresh = RefreshCoordinator(_loadTicketDetails);
   Map<String, dynamic>? _ticket;
   int _activityRevision = 0;
+  int _commentsRevision = 0;
   RealtimeChannel? _ticketChannel;
   bool _hasSubscribedOnce = false;
   bool _resyncOnJoin = false;
@@ -129,6 +131,19 @@ class _StudentTicketDetailScreenState extends State<StudentTicketDetailScreen> {
             ),
             callback: (_) {
               if (mounted) _refresh.schedule();
+            },
+          )
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'ticket_comments',
+            filter: PostgresChangeFilter(
+              type: PostgresChangeFilterType.eq,
+              column: 'ticket_id',
+              value: widget.ticketId,
+            ),
+            callback: (_) {
+              if (mounted) setState(() => _commentsRevision++);
             },
           );
       _ticketChannel = channel;
@@ -244,6 +259,7 @@ class _StudentTicketDetailScreenState extends State<StudentTicketDetailScreen> {
         setState(() {
           _ticket = ticketRes;
           _activityRevision++;
+          _commentsRevision++;
           _writeUncertain = false;
         });
         _load.succeed(empty: ticketRes == null);
@@ -743,12 +759,21 @@ class _StudentTicketDetailScreenState extends State<StudentTicketDetailScreen> {
                             ),
                           ),
                         )
-                      else
+                      else ...[
                         TicketActivityPanel(
                           ticketId: widget.ticketId,
                           revision: _activityRevision,
                           client: widget.client,
                         ),
+                        const SizedBox(height: 16),
+                        TicketCommentsPanel(
+                          ticketId: widget.ticketId,
+                          isStaff: false,
+                          canReply: s != 'closed' && s != 'rejected',
+                          revision: _commentsRevision,
+                          client: widget.client,
+                        ),
+                      ],
                     ],
                   ),
                 ),

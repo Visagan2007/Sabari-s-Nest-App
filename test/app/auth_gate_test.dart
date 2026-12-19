@@ -9,6 +9,7 @@ import 'package:hostel_admin/admin/admin_dashboard.dart'
     deferred as admin_features;
 import 'package:hostel_admin/auth/auth_fluid_background.dart';
 import 'package:hostel_admin/auth/login_screen.dart';
+import 'package:hostel_admin/auth/password_recovery_sheet.dart';
 import 'package:hostel_admin/auth/pending_approval_screen.dart';
 import 'package:hostel_admin/auth/signup_screen.dart';
 import 'package:hostel_admin/main.dart';
@@ -1164,6 +1165,71 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.byType(SignupScreen), findsNothing);
         expect(find.byType(LoginScreen), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await _close(tester, transport);
+      }
+    },
+  );
+
+  testWidgets(
+    'AuthGate routes to ResetPasswordScreen on passwordRecovery and enters dashboard after completion',
+    (tester) async {
+      final requests = <http.Request>[];
+      final transport = await _initialize(
+        tester,
+        profiles: {'resident-1': _profile('resident-1', 'student')},
+        requests: requests,
+        onRequest: (request) {
+          final path = request.url.path;
+          if (request.method == 'POST' && path.endsWith('/verify')) {
+            return http.Response(
+              jsonEncode(_session('resident-1', sessionId: 'sess-rec')),
+              200,
+              headers: {'content-type': 'application/json'},
+              request: request,
+            );
+          }
+          if (request.method == 'PUT' && path.endsWith('/user')) {
+            return http.Response(
+              jsonEncode({
+                'id': 'resident-1',
+                'email': 'resident-1@example.com',
+              }),
+              200,
+              headers: {'content-type': 'application/json'},
+              request: request,
+            );
+          }
+          return null;
+        },
+      );
+      try {
+        await tester.pumpWidget(_harness());
+        await tester.pumpAndSettle();
+        expect(find.byType(LoginScreen), findsOneWidget);
+
+        await tester.runAsync(
+          () => Supabase.instance.client.auth.verifyOTP(
+            email: 'resident-1@example.com',
+            token: '123456',
+            type: OtpType.recovery,
+          ),
+        );
+        await _waitFor(tester, find.byType(ResetPasswordScreen));
+        expect(
+          requests.where((r) => r.url.path.endsWith('/profiles')),
+          isEmpty,
+        );
+
+        await tester.enterText(find.byType(TextFormField).at(0), 'newpass123');
+        await tester.enterText(find.byType(TextFormField).at(1), 'newpass123');
+        await tester.tap(find.text('Update Password'));
+        await _waitFor(tester, _screen('StudentDashboardScreen'));
+        expect(
+          requests.where((r) => r.url.path.endsWith('/profiles')),
+          isNotEmpty,
+        );
         expect(tester.takeException(), isNull);
       } finally {
         await _close(tester, transport);

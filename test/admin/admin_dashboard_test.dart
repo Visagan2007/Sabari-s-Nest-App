@@ -242,4 +242,204 @@ void main() {
       }
     },
   );
+
+  testWidgets(
+    'AdminProfileScreen updates only name and phone via edit dialog',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final patches = <Map<String, dynamic>>[];
+      var profile = <String, dynamic>{
+        'id': 'admin-1',
+        'name': 'Warden One',
+        'phone': '9876543210',
+        'role': 'admin',
+      };
+
+      final transport = MockClient((request) async {
+        if (request.url.pathSegments.last == 'profiles' &&
+            request.method == 'PATCH') {
+          final payload = jsonDecode(request.body) as Map<String, dynamic>;
+          patches.add(payload);
+          profile = {...profile, ...payload};
+          return http.Response(
+            jsonEncode({'id': 'admin-1'}),
+            200,
+            headers: {'content-type': 'application/json'},
+            request: request,
+          );
+        }
+        if (request.url.pathSegments.last == 'profiles') {
+          return http.Response(
+            jsonEncode(profile),
+            200,
+            headers: {'content-type': 'application/json'},
+            request: request,
+          );
+        }
+        return http.Response(
+          jsonEncode(<Object>[]),
+          200,
+          headers: {'content-type': 'application/json'},
+          request: request,
+        );
+      });
+
+      await tester.runAsync(() async {
+        await Supabase.initialize(
+          url: 'https://example.supabase.co',
+          publishableKey: 'sb_publishable_test',
+          httpClient: transport,
+          postgrestOptions: const PostgrestClientOptions(retryEnabled: false),
+          authOptions: const FlutterAuthClientOptions(
+            autoRefreshToken: false,
+            persistSession: false,
+            detectSessionInUri: false,
+          ),
+          realtimeClientOptions: RealtimeClientOptions(
+            transport: (_, _) => throw StateError('Realtime disabled in test'),
+            disconnectOnEmptyChannelsAfter: Duration.zero,
+          ),
+        );
+        await Supabase.instance.client.auth.setInitialSession(
+          jsonEncode({
+            'access_token': 'test-session-token',
+            'token_type': 'bearer',
+            'user': {'id': 'admin-1', 'email': 'admin@example.com'},
+          }),
+        );
+      });
+
+      try {
+        await tester.pumpWidget(const MaterialApp(home: AdminProfileScreen()));
+        await tester.pumpAndSettle();
+        expect(find.text('Warden One'), findsOneWidget);
+
+        final editBtn = find.byKey(const ValueKey('edit-profile-button'));
+        await tester.ensureVisible(editBtn);
+        await tester.tap(editBtn);
+        await tester.pumpAndSettle();
+
+        expect(find.text('Guardian Name'), findsNothing);
+        await tester.enterText(
+          find.byType(TextFormField).at(0),
+          'Warden Kumar',
+        );
+        await tester.enterText(find.byType(TextFormField).at(1), '9000012345');
+        await tester.tap(find.text('Save'));
+        await tester.pumpAndSettle();
+
+        expect(patches, hasLength(1));
+        expect(patches.single.keys.toSet(), {'name', 'phone'});
+        expect(patches.single['name'], 'Warden Kumar');
+        expect(find.text('Warden Kumar'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(() async {
+          await Supabase.instance.dispose();
+          transport.close();
+        });
+      }
+    },
+  );
+
+  testWidgets(
+    'AdminProfileScreen updates only name and phone via edit dialog',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final patches = <Map<String, dynamic>>[];
+      var profile = <String, dynamic>{
+        'id': 'admin-1',
+        'name': 'Warden One',
+        'phone': '9876543210',
+        'role': 'admin',
+      };
+
+      final transport = MockClient((request) async {
+        if (request.url.pathSegments.last == 'profiles' &&
+            request.method == 'PATCH') {
+          final payload = jsonDecode(request.body) as Map<String, dynamic>;
+          patches.add(payload);
+          profile = {...profile, ...payload};
+          return http.Response(
+            jsonEncode({'id': 'admin-1'}),
+            200,
+            headers: {'content-type': 'application/json'},
+            request: request,
+          );
+        }
+        if (request.url.pathSegments.last == 'profiles') {
+          return http.Response(
+            jsonEncode(profile),
+            200,
+            headers: {'content-type': 'application/json'},
+            request: request,
+          );
+        }
+        return http.Response(
+          jsonEncode(<Object>[]),
+          200,
+          headers: {'content-type': 'application/json'},
+          request: request,
+        );
+      });
+
+      await tester.runAsync(() async {
+        await Supabase.initialize(
+          url: 'https://example.supabase.co',
+          publishableKey: 'sb_publishable_test',
+          httpClient: transport,
+          postgrestOptions: const PostgrestClientOptions(retryEnabled: false),
+          authOptions: const FlutterAuthClientOptions(
+            autoRefreshToken: false,
+            persistSession: false,
+            detectSessionInUri: false,
+          ),
+          realtimeClientOptions: RealtimeClientOptions(
+            transport: (_, _) => throw StateError('Realtime disabled in test'),
+            disconnectOnEmptyChannelsAfter: Duration.zero,
+          ),
+        );
+        await Supabase.instance.client.auth.setInitialSession(
+          jsonEncode({
+            'access_token': 'test-session-token',
+            'token_type': 'bearer',
+            'user': {'id': 'admin-1', 'email': 'admin@example.com'},
+          }),
+        );
+      });
+
+      try {
+        await tester.pumpWidget(const MaterialApp(home: AdminProfileScreen()));
+        await tester.pumpAndSettle();
+        expect(find.text('Warden One'), findsOneWidget);
+
+        final editBtn = find.byKey(const ValueKey('edit-profile-button'));
+        await tester.ensureVisible(editBtn);
+        await tester.tap(editBtn);
+        await tester.pumpAndSettle();
+
+        expect(find.text('Guardian Name'), findsNothing);
+        await tester.enterText(
+          find.byType(TextFormField).at(0),
+          'Warden Kumar',
+        );
+        await tester.enterText(find.byType(TextFormField).at(1), '9000012345');
+        await tester.tap(find.text('Save'));
+        await tester.pumpAndSettle();
+
+        expect(patches, hasLength(1));
+        expect(patches.single.keys.toSet(), {'name', 'phone'});
+        expect(patches.single['name'], 'Warden Kumar');
+        expect(find.text('Warden Kumar'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(() async {
+          await Supabase.instance.dispose();
+          transport.close();
+        });
+      }
+    },
+  );
 }

@@ -12,6 +12,7 @@ import '../core/state/refresh_coordinator.dart';
 import '../core/theme/app_theme.dart';
 import '../core/theme/motion.dart';
 import '../features/mess/mess_management_screen.dart';
+import '../features/notifications/notifications_sheet.dart';
 import '../features/outpass/student_outpass_screen.dart';
 import '../shared/glass/liquid_glass_navigation_bar.dart';
 import '../shared/navigation/adaptive_navigation_scaffold.dart';
@@ -40,6 +41,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
 
   int _occupiedBeds = 0;
   int _totalBeds = 0;
+  int _notificationsRevision = 0;
   String _adminName = 'Admin';
   int _totalDiners = 0;
   int _optedOutDiners = 0;
@@ -249,6 +251,9 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   }
 
   Future<void> _refreshDashboard() async {
+    if (mounted) {
+      setState(() => _notificationsRevision++);
+    }
     await Future.wait<void>([
       _fetchProfile(),
       _occupancyRefresh.refresh(),
@@ -440,6 +445,11 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
             ),
           ),
           actions: [
+            NotificationsBellButton(
+              enabled: true,
+              revision: _notificationsRevision,
+              iconColor: palette.ink900,
+            ),
             MotionEntrance(
               index: 1,
               child: Padding(

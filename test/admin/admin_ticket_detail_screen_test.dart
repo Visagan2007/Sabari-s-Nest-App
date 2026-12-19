@@ -55,7 +55,7 @@ void main() {
             request: request,
           );
         }
-        if (table == 'ticket_activity') {
+        if (table == 'ticket_activity' || table == 'ticket_comments') {
           return http.Response(
             jsonEncode(<Object>[]),
             200,

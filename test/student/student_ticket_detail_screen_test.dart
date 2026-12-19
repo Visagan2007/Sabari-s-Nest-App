@@ -91,7 +91,8 @@ void main() {
             'user': {'id': userId},
           });
         }
-        if (request.url.path.endsWith('/ticket_activity')) {
+        if (request.url.path.endsWith('/ticket_activity') ||
+            request.url.path.endsWith('/ticket_comments')) {
           return jsonResponse(request, <Object>[]);
         }
         return jsonResponse(request, {
@@ -141,7 +142,8 @@ void main() {
           return jsonResponse(request, {'id': 'ticket-1'});
         }
         if (request.method == 'POST') return jsonResponse(request, <Object>[]);
-        if (request.url.path.endsWith('/ticket_activity')) {
+        if (request.url.path.endsWith('/ticket_activity') ||
+            request.url.path.endsWith('/ticket_comments')) {
           return jsonResponse(request, <Object>[]);
         }
         return jsonResponse(request, {
@@ -225,7 +227,8 @@ void main() {
         if (request.method == 'PATCH') {
           throw TimeoutException('network timeout');
         }
-        if (request.url.path.endsWith('/ticket_activity')) {
+        if (request.url.path.endsWith('/ticket_activity') ||
+            request.url.path.endsWith('/ticket_comments')) {
           return jsonResponse(request, <Object>[]);
         }
         return jsonResponse(request, {

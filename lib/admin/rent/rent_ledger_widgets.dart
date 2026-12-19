@@ -192,6 +192,7 @@ class RentExecutiveHeroCard extends StatelessWidget {
     required this.onResetToCurrentMonth,
     required this.onRefresh,
     required this.onGenerateMissing,
+    this.onExportPdf,
   });
 
   final String monthLabel;
@@ -204,6 +205,7 @@ class RentExecutiveHeroCard extends StatelessWidget {
   final VoidCallback onResetToCurrentMonth;
   final VoidCallback onRefresh;
   final VoidCallback onGenerateMissing;
+  final VoidCallback? onExportPdf;
 
   @override
   Widget build(BuildContext context) {
@@ -246,54 +248,77 @@ class RentExecutiveHeroCard extends StatelessWidget {
                   onNextMonth: onNextMonth,
                   onResetToCurrentMonth: onResetToCurrentMonth,
                 ),
-                BouncingButton(
-                  onTap: onRefresh,
-                  semanticLabel: 'Live status, refresh rent ledger',
-                  excludeChildSemantics: true,
-                  child: Tooltip(
-                    message: 'Refresh rent ledger',
-                    excludeFromSemantics: true,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 8,
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (onExportPdf != null) ...[
+                      IconButton(
+                        tooltip: 'Export monthly ledger PDF',
+                        constraints: const BoxConstraints(
+                          minWidth: 48,
+                          minHeight: 48,
+                        ),
+                        onPressed: onExportPdf,
+                        icon: Icon(
+                          Icons.picture_as_pdf_rounded,
+                          color: palette.brand700,
+                        ),
                       ),
-                      decoration: BoxDecoration(
-                        color: palette.surfaceContainer,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: palette.borderCard, width: 1),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Container(
-                            width: 6,
-                            height: 6,
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: liveGreen,
+                      const SizedBox(width: 4),
+                    ],
+                    BouncingButton(
+                      onTap: onRefresh,
+                      semanticLabel: 'Live status, refresh rent ledger',
+                      excludeChildSemantics: true,
+                      child: Tooltip(
+                        message: 'Refresh rent ledger',
+                        excludeFromSemantics: true,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
+                            color: palette.surfaceContainer,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: palette.borderCard,
+                              width: 1,
                             ),
                           ),
-                          const SizedBox(width: 5),
-                          Text(
-                            'LIVE',
-                            style: TextStyle(
-                              color: liveGreen,
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: 0.4,
-                            ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                width: 6,
+                                height: 6,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: liveGreen,
+                                ),
+                              ),
+                              const SizedBox(width: 5),
+                              Text(
+                                'LIVE',
+                                style: TextStyle(
+                                  color: liveGreen,
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w800,
+                                  letterSpacing: 0.4,
+                                ),
+                              ),
+                              const SizedBox(width: 5),
+                              Icon(
+                                Icons.refresh_rounded,
+                                size: 15,
+                                color: palette.ink500,
+                              ),
+                            ],
                           ),
-                          const SizedBox(width: 5),
-                          Icon(
-                            Icons.refresh_rounded,
-                            size: 15,
-                            color: palette.ink500,
-                          ),
-                        ],
+                        ),
                       ),
                     ),
-                  ),
+                  ],
                 ),
               ],
             ),
@@ -839,6 +864,7 @@ class RentRoomCard extends StatelessWidget {
     required this.onAddRent,
     required this.onEditFinances,
     required this.onMarkPaid,
+    this.onRecordPayment,
   });
 
   final String roomNo;
@@ -856,6 +882,12 @@ class RentRoomCard extends StatelessWidget {
   )
   onEditFinances;
   final void Function(String invoiceId, String name) onMarkPaid;
+  final void Function(
+    String invoiceId,
+    Map<String, dynamic> resident,
+    Map<String, dynamic> invoice,
+  )?
+  onRecordPayment;
 
   @override
   Widget build(BuildContext context) {
@@ -1030,6 +1062,7 @@ class RentRoomCard extends StatelessWidget {
               onAddRent: onAddRent,
               onEditFinances: onEditFinances,
               onMarkPaid: onMarkPaid,
+              onRecordPayment: onRecordPayment,
             ),
         ],
       ),
@@ -1047,6 +1080,7 @@ class RentResidentRow extends StatelessWidget {
     required this.onAddRent,
     required this.onEditFinances,
     required this.onMarkPaid,
+    this.onRecordPayment,
   });
 
   final Map<String, dynamic> resident;
@@ -1064,6 +1098,12 @@ class RentResidentRow extends StatelessWidget {
   )
   onEditFinances;
   final void Function(String invoiceId, String name) onMarkPaid;
+  final void Function(
+    String invoiceId,
+    Map<String, dynamic> resident,
+    Map<String, dynamic> invoice,
+  )?
+  onRecordPayment;
 
   @override
   Widget build(BuildContext context) {
@@ -1133,6 +1173,8 @@ class RentResidentRow extends StatelessWidget {
         ),
         const SizedBox(height: 3),
         Wrap(
+          spacing: 6,
+          runSpacing: 4,
           children: [
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
@@ -1149,6 +1191,28 @@ class RentResidentRow extends StatelessWidget {
                 ),
               ),
             ),
+            if (metrics.roomRent != null || metrics.messCharges != null)
+              Text(
+                'Room ${RentMoney.format(metrics.roomRent ?? 0)} + Mess ${RentMoney.format(metrics.messCharges ?? 0)}',
+                style: TextStyle(fontSize: 11, color: palette.ink500),
+              ),
+            if (metrics.isPartial)
+              Text(
+                'Paid ${RentMoney.format(metrics.settled)} · Due ${RentMoney.format(metrics.outstanding)}',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: palette.statusWarning,
+                ),
+              ),
+            if (metrics.paymentMethod != null || metrics.upiReference != null)
+              Text(
+                [
+                  if (metrics.paymentMethod != null) metrics.paymentMethod!,
+                  if (metrics.upiReference != null) metrics.upiReference!,
+                ].join(' · '),
+                style: TextStyle(fontSize: 11, color: palette.ink500),
+              ),
           ],
         ),
       ],
@@ -1292,45 +1356,125 @@ class RentResidentRow extends StatelessWidget {
                   ),
                 )
               else
-                MergeSemantics(
-                  child: Semantics(
-                    button: true,
-                    enabled: !rowDisabled && invoiceId.isNotEmpty,
-                    label: 'Mark rent paid for $name',
-                    child: MotionPress(
-                      enabled: !rowDisabled && invoiceId.isNotEmpty,
-                      child: Material(
-                        type: MaterialType.transparency,
-                        child: InkWell(
-                          onTap: (rowDisabled || invoiceId.isEmpty)
-                              ? null
-                              : () => onMarkPaid(invoiceId, name),
-                          borderRadius: BorderRadius.circular(8),
-                          child: ConstrainedBox(
-                            constraints: const BoxConstraints(
-                              minWidth: 48,
-                              minHeight: 48,
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  alignment: WrapAlignment.end,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    if (metrics.isPartial)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: palette.warningBg,
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          'PARTIAL',
+                          style: TextStyle(
+                            color: palette.statusWarning,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.bold,
+                            letterSpacing: 0.4,
+                          ),
+                        ),
+                      ),
+                    if (onRecordPayment != null && invoice != null)
+                      MergeSemantics(
+                        child: Semantics(
+                          button: true,
+                          enabled: !rowDisabled && invoiceId.isNotEmpty,
+                          label: 'Record payment for $name',
+                          child: InkWell(
+                            onTap: (rowDisabled || invoiceId.isEmpty)
+                                ? null
+                                : () => onRecordPayment!(
+                                    invoiceId,
+                                    resident,
+                                    invoice!,
+                                  ),
+                            borderRadius: BorderRadius.circular(8),
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(
+                                minWidth: 48,
+                                minHeight: 48,
+                              ),
+                              child: Center(
+                                widthFactor: 1,
+                                heightFactor: 1,
+                                child: ExcludeSemantics(
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 6,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: palette.surfaceContainer,
+                                      borderRadius: BorderRadius.circular(8),
+                                      border: Border.all(
+                                        color: palette.borderCard,
+                                      ),
+                                    ),
+                                    child: Text(
+                                      'PAY',
+                                      style: TextStyle(
+                                        color: palette.ink900,
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 10.5,
+                                        letterSpacing: 0.4,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
                             ),
-                            child: Center(
-                              widthFactor: 1,
-                              heightFactor: 1,
-                              child: ExcludeSemantics(
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 10,
-                                    vertical: 6,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: palette.brand700,
-                                    borderRadius: BorderRadius.circular(8),
-                                  ),
-                                  child: Text(
-                                    'MARK PAID',
-                                    style: TextStyle(
-                                      color: onPrimary,
-                                      fontWeight: FontWeight.bold,
-                                      fontSize: 10.5,
-                                      letterSpacing: 0.4,
+                          ),
+                        ),
+                      ),
+                    MergeSemantics(
+                      child: Semantics(
+                        button: true,
+                        enabled: !rowDisabled && invoiceId.isNotEmpty,
+                        label: 'Mark rent paid for $name',
+                        child: MotionPress(
+                          enabled: !rowDisabled && invoiceId.isNotEmpty,
+                          child: Material(
+                            type: MaterialType.transparency,
+                            child: InkWell(
+                              onTap: (rowDisabled || invoiceId.isEmpty)
+                                  ? null
+                                  : () => onMarkPaid(invoiceId, name),
+                              borderRadius: BorderRadius.circular(8),
+                              child: ConstrainedBox(
+                                constraints: const BoxConstraints(
+                                  minWidth: 48,
+                                  minHeight: 48,
+                                ),
+                                child: Center(
+                                  widthFactor: 1,
+                                  heightFactor: 1,
+                                  child: ExcludeSemantics(
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                        vertical: 6,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: palette.brand700,
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                      child: Text(
+                                        'MARK PAID',
+                                        style: TextStyle(
+                                          color: onPrimary,
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 10.5,
+                                          letterSpacing: 0.4,
+                                        ),
+                                      ),
                                     ),
                                   ),
                                 ),
@@ -1340,7 +1484,7 @@ class RentResidentRow extends StatelessWidget {
                         ),
                       ),
                     ),
-                  ),
+                  ],
                 ),
             ],
           );

@@ -160,6 +160,121 @@ void main() {
         'deposit_is_paid': true,
       });
     });
+
+    test('RentInvoiceMetrics detects partial status and optional breakdown/method metadata', () {
+      final partial = RentInvoiceMetrics.fromRow({
+        'id': 'inv-p',
+        'amount_due': 9000,
+        'amount_paid': 3500.50,
+        'room_rent': 6000,
+        'mess_charges': 3000,
+        'status': 'partial',
+        'payment_method': 'UPI',
+        'upi_reference': 'UTR987',
+      });
+      expect(partial.hasInvoice, isTrue);
+      expect(partial.isPaid, isFalse);
+      expect(partial.isPartial, isTrue);
+      expect(partial.outstandingPaise, 549950);
+      expect(partial.roomRent, 6000);
+      expect(partial.messCharges, 3000);
+      expect(partial.paymentMethod, 'UPI');
+      expect(partial.upiReference, 'UTR987');
+
+      final unpaid = RentInvoiceMetrics.fromRow({
+        'id': 'inv-u',
+        'amount_due': 9000,
+        'amount_paid': 0,
+        'status': 'pending',
+      });
+      expect(unpaid.isPartial, isFalse);
+
+      final paid = RentInvoiceMetrics.fromRow({
+        'id': 'inv-d',
+        'amount_due': 9000,
+        'amount_paid': 9000,
+        'status': 'paid',
+      });
+      expect(paid.isPartial, isFalse);
+    });
+
+    test('recordPayment uses record_rent_payment RPC and falls back to direct update if RPC missing', () async {
+      final rpcCalls = <({String fn, Map<String, dynamic> body})>[];
+      final patches = <({Uri uri, Map<String, dynamic> body})>[];
+      var missingRpc = false;
+
+      final transport = MockClient((request) async {
+        if (request.url.path.contains('/rpc/record_rent_payment')) {
+          rpcCalls.add((
+            fn: request.url.pathSegments.last,
+            body: Map<String, dynamic>.from(jsonDecode(request.body) as Map),
+          ));
+          if (missingRpc) {
+            return _jsonResponse(request, {
+              'code': 'PGRST202',
+              'message': 'Could not find function',
+            }, status: 404);
+          }
+          return _jsonResponse(request, null);
+        }
+        if (request.url.path.endsWith('/rent_ledger') &&
+            request.method == 'PATCH') {
+          patches.add((
+            uri: request.url,
+            body: Map<String, dynamic>.from(jsonDecode(request.body) as Map),
+          ));
+          return _jsonResponse(request, {'id': 'inv-1'});
+        }
+        return _jsonResponse(request, <Object>[]);
+      });
+      final client = SupabaseClient(
+        'https://example.supabase.co',
+        'test-key',
+        httpClient: transport,
+      );
+      final bus = AdminActionsBus.forTesting(
+        client: client,
+        subscribeTimeout: const Duration(milliseconds: 10),
+      );
+      addTearDown(() async {
+        await bus.dispose();
+        await client.dispose();
+        transport.close();
+      });
+
+      final repo = RentLedgerRepository(client, adminActionsBus: bus);
+      await repo.recordPayment(
+        invoiceId: 'inv-1',
+        paymentAmount: 3000,
+        currentPaid: 1000,
+        amountDue: 9000,
+        paymentMethod: 'UPI',
+        reference: 'UTR111222',
+      );
+      expect(rpcCalls, hasLength(1));
+      expect(rpcCalls.single.body, {
+        'p_invoice_id': 'inv-1',
+        'p_payment_amount': 3000,
+        'p_payment_method': 'UPI',
+        'p_reference': 'UTR111222',
+      });
+      expect(patches, isEmpty);
+
+      missingRpc = true;
+      await repo.recordPayment(
+        invoiceId: 'inv-1',
+        paymentAmount: 4000,
+        currentPaid: 0,
+        amountDue: 9000,
+        paymentMethod: 'Cash',
+        reference: 'REC-09',
+      );
+      expect(patches, hasLength(1));
+      expect(patches.single.body['amount_paid'], 4000);
+      expect(patches.single.body['status'], 'partial');
+      expect(patches.single.body['payment_method'], 'Cash');
+      expect(patches.single.body['upi_reference'], 'REC-09');
+    });
   });
 
   group('RentLedgerDialogs', () {
@@ -407,6 +522,94 @@ void main() {
         await tester.ensureVisible(find.text('Paid (1)'));
         await tester.tap(find.text('Paid (1)'));
         expect(statusChanged, 'paid');
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'showRecordPaymentDialog validates amount, method & reference and RentResidentRow renders PARTIAL state + Record Payment',
+      (tester) async {
+        late BuildContext rootContext;
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            home: Builder(
+              builder: (context) {
+                rootContext = context;
+                return const Scaffold(body: SizedBox.shrink());
+              },
+            ),
+          ),
+        );
+
+        final dialogFuture = showRecordPaymentDialog(
+          rootContext,
+          residentName: 'Bala',
+          amountDue: 9000,
+          currentPaid: 4000,
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.textContaining('5,000'), findsWidgets);
+        await tester.enterText(find.byType(TextFormField).first, '2500');
+        await tester.enterText(find.byType(TextFormField).last, 'UTR7788');
+        await tester.tap(find.text('Record Payment'));
+        await tester.pumpAndSettle();
+
+        final payment = await dialogFuture;
+        expect(payment, isNotNull);
+        expect(payment!.amount, 2500);
+        expect(payment.method, 'UPI');
+        expect(payment.reference, 'UTR7788');
+
+        var recordCalls = 0;
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: RentRoomCard(
+                  roomNo: '101',
+                  residentsInRoom: const [
+                    {
+                      'id': 'r1',
+                      'name': 'Bala',
+                      'bed_no': '1',
+                      'security_deposit': 5000,
+                      'deposit_paid': true,
+                    },
+                  ],
+                  invoicesByResidentId: const {
+                    'r1': {
+                      'id': 'inv-1',
+                      'amount_due': 9000,
+                      'amount_paid': 4000,
+                      'room_rent': 6000,
+                      'mess_charges': 3000,
+                      'status': 'partial',
+                      'payment_method': 'UPI',
+                      'upi_reference': 'UTR123',
+                    },
+                  },
+                  actionsDisabled: false,
+                  onAddRent: (_, _) {},
+                  onEditFinances: (_, _, _, _, _, _) {},
+                  onMarkPaid: (_, _) {},
+                  onRecordPayment: (_, _, _) => recordCalls++,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('PARTIAL'), findsOneWidget);
+        expect(
+          find.bySemanticsLabel('Record payment for Bala'),
+          findsOneWidget,
+        );
+        await tester.tap(find.bySemanticsLabel('Record payment for Bala'));
+        expect(recordCalls, 1);
         expect(tester.takeException(), isNull);
       },
     );

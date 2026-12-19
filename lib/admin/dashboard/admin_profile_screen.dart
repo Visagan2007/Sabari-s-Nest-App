@@ -15,6 +15,7 @@ import '../../core/theme/motion.dart';
 import '../../shared/glass/frosted_glass_card.dart';
 import '../../shared/widgets/app_avatar.dart';
 import '../../shared/widgets/app_state_widgets.dart';
+import '../../shared/widgets/edit_profile_dialog.dart';
 import '../../shared/widgets/theme_mode_slider.dart';
 
 class AdminProfileScreen extends StatefulWidget {
@@ -39,6 +40,8 @@ class _AdminProfileScreenState extends State<AdminProfileScreen> {
   Map<String, dynamic>? _profile;
   bool _isUploadingAvatar = false;
   bool _avatarWriteUncertain = false;
+  bool _isSavingProfile = false;
+  bool _profileWriteUncertain = false;
   bool _confirmingSignOut = false;
   bool _isSigningOut = false;
 
@@ -105,10 +108,79 @@ class _AdminProfileScreenState extends State<AdminProfileScreen> {
                 'avatar_url': parseHttpsUri(res['avatar_url'])?.toString(),
               };
         _avatarWriteUncertain = false;
+        _profileWriteUncertain = false;
       });
       _load.succeed(empty: res == null);
     } catch (error) {
       if (mounted) _load.fail(error);
+    }
+  }
+
+  Future<void> _editProfileDetails() async {
+    if (_isSavingProfile || _profileWriteUncertain || _profile == null) return;
+    final user = _supabase.auth.currentUser;
+    if (user == null) {
+      showAppFailure(context, const AppSessionExpiredException());
+      return;
+    }
+
+    final edited = await showEditProfileDialog(
+      context,
+      initialName: _nonEmpty(_profile?['name']) ?? '',
+      initialPhone: _nonEmpty(_profile?['phone']) ?? '',
+      includeResidentFields: false,
+    );
+    if (edited == null || !mounted) return;
+
+    final current = _supabase.auth.currentUser;
+    if (current == null || current.id != user.id) {
+      showAppFailure(context, const AppSessionExpiredException());
+      return;
+    }
+
+    setState(() => _isSavingProfile = true);
+    final payload = <String, dynamic>{
+      'name': edited.name,
+      'phone': edited.phone,
+    };
+    try {
+      await _supabase
+          .from('profiles')
+          .update(payload)
+          .eq('id', user.id)
+          .select('id')
+          .single()
+          .timeout(const Duration(seconds: 15));
+
+      if (mounted && _supabase.auth.currentUser?.id == user.id) {
+        setState(() {
+          if (_profile != null) {
+            _profile = {..._profile!, ...payload};
+          }
+          _profileWriteUncertain = false;
+        });
+      }
+      await _fetchProfile();
+      if (mounted) {
+        unawaited(HapticFeedback.lightImpact());
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Profile details updated.')),
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        if (AppFailure.from(error).isConnectionFailure) {
+          setState(() => _profileWriteUncertain = true);
+        }
+        showActionFailure(
+          context,
+          error,
+          fallback:
+              'Could not update profile details. Refresh before trying again.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isSavingProfile = false);
     }
   }
 
@@ -183,6 +255,7 @@ class _AdminProfileScreenState extends State<AdminProfileScreen> {
           };
         }
         _avatarWriteUncertain = false;
+        _profileWriteUncertain = false;
       });
       await _fetchProfile();
       if (mounted) {
@@ -653,6 +726,34 @@ class _AdminProfileScreenState extends State<AdminProfileScreen> {
                                   label: 'Email',
                                   value: email,
                                   palette: palette,
+                                ),
+                                const SizedBox(height: 12),
+                                Align(
+                                  alignment: AlignmentDirectional.centerEnd,
+                                  child: TextButton.icon(
+                                    key: const ValueKey('edit-profile-button'),
+                                    style: TextButton.styleFrom(
+                                      minimumSize: const Size(48, 48),
+                                    ),
+                                    onPressed:
+                                        (_isSavingProfile ||
+                                            _profileWriteUncertain)
+                                        ? null
+                                        : _editProfileDetails,
+                                    icon: _isSavingProfile
+                                        ? const SizedBox(
+                                            width: 16,
+                                            height: 16,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 2,
+                                            ),
+                                          )
+                                        : const Icon(
+                                            Icons.edit_outlined,
+                                            size: 18,
+                                          ),
+                                    label: const Text('Edit Details'),
+                                  ),
                                 ),
                               ],
                             ),

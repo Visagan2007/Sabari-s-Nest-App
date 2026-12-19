@@ -20,11 +20,19 @@ class AuthSessionState extends ChangeNotifier {
   Session? _session;
   AuthChangeEvent? _event;
   bool _expired = false;
+  bool _passwordRecovery = false;
   bool _disposed = false;
 
   Session? get session => _session;
   AuthChangeEvent? get event => _event;
   bool get expired => _expired;
+  bool get isPasswordRecovery => _passwordRecovery;
+
+  void clearPasswordRecovery() {
+    if (_disposed || !_passwordRecovery) return;
+    _passwordRecovery = false;
+    notifyListeners();
+  }
 
   void _onState(AuthState state) {
     if (_disposed) return;
@@ -34,6 +42,12 @@ class AuthSessionState extends ChangeNotifier {
         state.event == AuthChangeEvent.signedOut &&
         (state.signOutReason == SignOutReason.sessionExpired ||
             state.signOutReason == SignOutReason.sessionMissing);
+    if (state.event == AuthChangeEvent.passwordRecovery) {
+      _passwordRecovery = true;
+    } else if (state.event == AuthChangeEvent.userUpdated ||
+        state.event == AuthChangeEvent.signedOut) {
+      _passwordRecovery = false;
+    }
     notifyListeners();
   }
 

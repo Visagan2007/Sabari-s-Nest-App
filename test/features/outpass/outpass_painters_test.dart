@@ -105,13 +105,41 @@ void main() {
       }
     });
 
-    test('shouldRepaint only when color changes', () {
-      const first = BarcodeCustomPainter(color: Colors.black);
-      const same = BarcodeCustomPainter(color: Colors.black);
-      const other = BarcodeCustomPainter(color: Colors.white);
+    test('shouldRepaint reflects color and data changes', () {
+      const first = BarcodeCustomPainter(color: Colors.black, data: '#OUT-1');
+      const same = BarcodeCustomPainter(color: Colors.black, data: '#OUT-1');
+      const otherColor = BarcodeCustomPainter(
+        color: Colors.white,
+        data: '#OUT-1',
+      );
+      const otherData = BarcodeCustomPainter(
+        color: Colors.black,
+        data: '#OUT-2',
+      );
 
       expect(first.shouldRepaint(same), isFalse);
-      expect(first.shouldRepaint(other), isTrue);
+      expect(first.shouldRepaint(otherColor), isTrue);
+      expect(first.shouldRepaint(otherData), isTrue);
+    });
+
+    test('encodes distinct Code 128 bars when data is supplied', () {
+      const painterA = BarcodeCustomPainter(
+        color: Colors.black,
+        data: '#OUT-AAA111',
+      );
+      const painterB = BarcodeCustomPainter(
+        color: Colors.black,
+        data: '#OUT-ZZZ999',
+      );
+      final canvasA = _RecordingCanvas();
+      final canvasB = _RecordingCanvas();
+
+      painterA.paint(canvasA, const Size(240, 38));
+      painterB.paint(canvasB, const Size(240, 38));
+
+      expect(canvasA.rrects, isNotEmpty);
+      expect(canvasB.rrects, isNotEmpty);
+      expect(canvasA.rrects, isNot(equals(canvasB.rrects)));
     });
   });
 }

@@ -1002,6 +1002,60 @@ END $$;
 REVOKE ALL ON FUNCTION public.mark_rent_paid(uuid) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.mark_rent_paid(uuid) TO authenticated;
 
+-- 6.6b Atomic Partial / Full Rent Payment RPC
+CREATE OR REPLACE FUNCTION public.record_rent_payment(
+  p_invoice_id uuid,
+  p_payment_amount numeric,
+  p_payment_method text DEFAULT NULL,
+  p_reference text DEFAULT NULL
+)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
+AS $$
+DECLARE
+  v_row public.rent_ledger%ROWTYPE;
+  v_new_paid numeric;
+  v_next_status text;
+  v_method text := NULLIF(trim(COALESCE(p_payment_method, '')), '');
+  v_ref text := NULLIF(trim(COALESCE(p_reference, '')), '');
+BEGIN
+  PERFORM private.assert_staff_or_service('Only staff can record rent payments');
+
+  IF p_invoice_id IS NULL OR p_payment_amount IS NULL OR p_payment_amount <= 0 THEN
+    RAISE EXCEPTION 'Invoice ID and positive payment amount are required' USING ERRCODE = '22023';
+  END IF;
+
+  SELECT * INTO v_row
+  FROM public.rent_ledger
+  WHERE id = p_invoice_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Invoice not found' USING ERRCODE = 'P0002';
+  END IF;
+
+  v_new_paid := COALESCE(v_row.amount_paid, 0) + p_payment_amount;
+  v_next_status := CASE
+    WHEN COALESCE(v_row.amount_due, 0) > 0 AND v_new_paid >= v_row.amount_due THEN 'paid'
+    WHEN v_new_paid > 0 THEN 'partial'
+    ELSE 'pending'
+  END;
+
+  UPDATE public.rent_ledger
+  SET amount_paid = v_new_paid,
+      status = v_next_status,
+      payment_method = COALESCE(v_method, payment_method),
+      upi_reference = COALESCE(v_ref, upi_reference)
+  WHERE id = p_invoice_id;
+
+  RETURN jsonb_build_object(
+    'id', p_invoice_id,
+    'amount_paid', v_new_paid,
+    'status', v_next_status
+  );
+END $$;
+REVOKE ALL ON FUNCTION public.record_rent_payment(uuid, numeric, text, text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.record_rent_payment(uuid, numeric, text, text) TO authenticated, service_role;
+
 -- 6.7 Update Resident Finances RPC (Atomic rent and deposit updates)
 CREATE OR REPLACE FUNCTION public.update_resident_finances(
   target_resident_id uuid,
@@ -1101,14 +1155,12 @@ GRANT EXECUTE ON FUNCTION public.get_my_payment_summary() TO authenticated;
 
 -- 6.9 Monthly Rent Generation (Set-based, Idempotent)
 CREATE OR REPLACE FUNCTION public.generate_monthly_rent_invoices()
-RETURNS integer LANGUAGE plpgsql SECURITY INVOKER SET search_path = ''
+RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
 AS $$
 DECLARE
   inserted_count integer;
 BEGIN
-  IF NOT private.is_staff() THEN
-    RAISE EXCEPTION 'Only staff can generate invoices' USING ERRCODE = '42501';
-  END IF;
+  PERFORM private.assert_staff_or_service('Only staff can generate invoices');
 
   INSERT INTO public.rent_ledger (resident_id, month_year, amount_due, amount_paid, due_date, status)
   SELECT
@@ -1301,6 +1353,155 @@ DROP TRIGGER IF EXISTS audit_outpass_prepare ON public.outpasses;
 CREATE TRIGGER audit_outpass_prepare
 BEFORE INSERT ON public.outpasses
 FOR EACH ROW EXECUTE FUNCTION private.prepare_outpass_insert();
+
+CREATE OR REPLACE FUNCTION private.notify_on_profile_approval()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
+AS $$
+BEGIN
+  IF OLD.is_approved IS DISTINCT FROM NEW.is_approved
+     AND NEW.is_approved = true
+     AND NEW.role IN ('student', 'professional') THEN
+    INSERT INTO public.notifications (user_id, title, message)
+    VALUES (
+      NEW.id,
+      'Account Approved',
+      'Your hostel resident account is now active.'
+    );
+  END IF;
+  RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION private.notify_on_profile_approval() FROM PUBLIC, anon, authenticated;
+
+DROP TRIGGER IF EXISTS trg_notify_profile_approval ON public.profiles;
+CREATE TRIGGER trg_notify_profile_approval
+AFTER UPDATE ON public.profiles
+FOR EACH ROW EXECUTE FUNCTION private.notify_on_profile_approval();
+
+CREATE OR REPLACE FUNCTION private.notify_on_outpass_change()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
+AS $$
+DECLARE
+  v_status text := lower(trim(COALESCE(NEW.status, '')));
+BEGIN
+  IF OLD.status IS DISTINCT FROM NEW.status
+     AND v_status IN ('approved', 'rejected', 'expired')
+     AND NEW.student_id IS NOT NULL THEN
+    INSERT INTO public.notifications (user_id, title, message)
+    VALUES (
+      NEW.student_id,
+      'Outpass ' || initcap(v_status),
+      'Your outpass to ' || COALESCE(NULLIF(trim(NEW.destination), ''), 'your destination') || ' is ' || v_status || '.'
+    );
+  END IF;
+  RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION private.notify_on_outpass_change() FROM PUBLIC, anon, authenticated;
+
+DROP TRIGGER IF EXISTS trg_notify_outpass_change ON public.outpasses;
+CREATE TRIGGER trg_notify_outpass_change
+AFTER UPDATE ON public.outpasses
+FOR EACH ROW EXECUTE FUNCTION private.notify_on_outpass_change();
+
+CREATE OR REPLACE FUNCTION private.notify_on_ticket_status()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
+AS $$
+BEGIN
+  IF OLD.status IS DISTINCT FROM NEW.status AND NEW.student_id IS NOT NULL THEN
+    INSERT INTO public.notifications (user_id, title, message)
+    VALUES (
+      NEW.student_id,
+      'Ticket Update',
+      'Issue "' || COALESCE(NULLIF(trim(NEW.title), ''), 'Support ticket') || '" is now ' || COALESCE(NULLIF(trim(NEW.status), ''), 'updated') || '.'
+    );
+  END IF;
+  RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION private.notify_on_ticket_status() FROM PUBLIC, anon, authenticated;
+
+DROP TRIGGER IF EXISTS trg_notify_ticket_status ON public.tickets;
+CREATE TRIGGER trg_notify_ticket_status
+AFTER UPDATE ON public.tickets
+FOR EACH ROW EXECUTE FUNCTION private.notify_on_ticket_status();
+
+CREATE OR REPLACE FUNCTION private.notify_on_ticket_comment()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
+AS $$
+DECLARE
+  v_ticket record;
+BEGIN
+  IF COALESCE(NEW.is_internal, false) THEN
+    RETURN NEW;
+  END IF;
+
+  SELECT student_id, title INTO v_ticket
+  FROM public.tickets
+  WHERE id = NEW.ticket_id;
+
+  IF NOT FOUND OR v_ticket.student_id IS NULL THEN
+    RETURN NEW;
+  END IF;
+
+  IF NEW.user_id IS DISTINCT FROM v_ticket.student_id THEN
+    INSERT INTO public.notifications (user_id, title, message)
+    VALUES (
+      v_ticket.student_id,
+      'New Reply on Ticket',
+      'Hostel staff replied to "' || COALESCE(NULLIF(trim(v_ticket.title), ''), 'your ticket') || '".'
+    );
+  ELSE
+    INSERT INTO public.notifications (user_id, title, message)
+    SELECT
+      p.id,
+      'Resident Reply on Ticket',
+      'New reply on "' || COALESCE(NULLIF(trim(v_ticket.title), ''), 'support ticket') || '".'
+    FROM public.profiles p
+    WHERE p.role IN ('admin', 'warden', 'staff')
+      AND p.is_approved = true;
+  END IF;
+
+  RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION private.notify_on_ticket_comment() FROM PUBLIC, anon, authenticated;
+
+DROP TRIGGER IF EXISTS trg_notify_ticket_comment ON public.ticket_comments;
+CREATE TRIGGER trg_notify_ticket_comment
+AFTER INSERT ON public.ticket_comments
+FOR EACH ROW EXECUTE FUNCTION private.notify_on_ticket_comment();
+
+CREATE OR REPLACE FUNCTION private.notify_on_rent_ledger()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
+AS $$
+BEGIN
+  IF NEW.resident_id IS NULL THEN
+    RETURN NEW;
+  END IF;
+
+  IF TG_OP = 'INSERT' THEN
+    INSERT INTO public.notifications (user_id, title, message)
+    VALUES (
+      NEW.resident_id,
+      'New Rent Invoice',
+      'Invoice for ' || COALESCE(NEW.month_year, 'this month') || ' (Rs. ' || round(COALESCE(NEW.amount_due, 0))::text || ') has been generated.'
+    );
+  ELSIF TG_OP = 'UPDATE'
+     AND OLD.amount_paid IS DISTINCT FROM NEW.amount_paid
+     AND COALESCE(NEW.amount_paid, 0) > COALESCE(OLD.amount_paid, 0) THEN
+    INSERT INTO public.notifications (user_id, title, message)
+    VALUES (
+      NEW.resident_id,
+      'Payment Recorded',
+      'Payment recorded for ' || COALESCE(NEW.month_year, 'rent') || '. Status: ' || COALESCE(NULLIF(trim(NEW.status), ''), 'updated') || '.'
+    );
+  END IF;
+
+  RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION private.notify_on_rent_ledger() FROM PUBLIC, anon, authenticated;
+
+DROP TRIGGER IF EXISTS trg_notify_rent_ledger ON public.rent_ledger;
+CREATE TRIGGER trg_notify_rent_ledger
+AFTER INSERT OR UPDATE ON public.rent_ledger
+FOR EACH ROW EXECUTE FUNCTION private.notify_on_rent_ledger();
 
 CREATE OR REPLACE FUNCTION public.count_pending_outpasses()
 RETURNS integer LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ''
@@ -1631,7 +1832,8 @@ DECLARE
     'ticket_comments',
     'complaints',
     'rent_ledger',
-    'mess_opt_ins'
+    'mess_opt_ins',
+    'notifications'
   ];
 BEGIN
   -- 1. Ensure supabase_realtime publication exists
@@ -1676,6 +1878,18 @@ DO $$ BEGIN
       'expire-due-outpasses',
       '*/15 * * * *',
       'SELECT public.expire_all_due_outpasses();'
+    );
+    BEGIN
+      IF EXISTS (SELECT 1 FROM cron.job WHERE jobname = 'generate-monthly-rent-invoices') THEN
+        PERFORM cron.unschedule('generate-monthly-rent-invoices');
+      END IF;
+    EXCEPTION WHEN OTHERS THEN
+      NULL;
+    END;
+    PERFORM cron.schedule(
+      'generate-monthly-rent-invoices',
+      '5 0 1 * *',
+      'SELECT public.generate_monthly_rent_invoices();'
     );
   END IF;
 EXCEPTION WHEN OTHERS THEN

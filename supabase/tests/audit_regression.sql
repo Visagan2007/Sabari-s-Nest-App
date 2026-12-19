@@ -128,7 +128,8 @@ SELECT audit_tests.reject('SELECT public.generate_monthly_rent_invoices()','4250
 SELECT audit_tests.reject('SELECT public.generate_monthly_rent()','42501','resident cannot call legacy rent RPC');
 
 INSERT INTO public.notifications(user_id,title,message) VALUES (auth.uid(),'Approved','Visible');
-SELECT audit_tests.assert((SELECT count(*)=1 FROM public.notifications),'approved resident can insert and read notifications');
+SELECT audit_tests.assert((SELECT count(*)=1 FROM public.notifications WHERE title='Approved'),'approved resident can insert and read notifications');
+SELECT audit_tests.assert((SELECT count(*)>=1 FROM public.notifications WHERE title='Account Approved'),'approval trigger inserts resident notification');
 INSERT INTO public.complaints(student_id,title,description) VALUES (auth.uid(),'Approved complaint','Valid');
 SELECT audit_tests.assert((SELECT count(*)=1 FROM public.complaints),'approved resident can file complaints');
 
@@ -288,10 +289,74 @@ BEGIN
     ) THEN
       RAISE EXCEPTION 'FAIL: pg_cron job expire-due-outpasses missing or misconfigured';
     END IF;
-    RAISE NOTICE 'PASS: pg_cron job expire-due-outpasses registered';
+    IF NOT EXISTS (
+      SELECT 1 FROM cron.job
+      WHERE jobname = 'generate-monthly-rent-invoices'
+        AND schedule = '5 0 1 * *'
+        AND command = 'SELECT public.generate_monthly_rent_invoices();'
+    ) THEN
+      RAISE EXCEPTION 'FAIL: pg_cron job generate-monthly-rent-invoices missing or misconfigured';
+    END IF;
+    RAISE NOTICE 'PASS: pg_cron jobs registered';
   ELSE
     RAISE NOTICE 'SKIP: pg_cron not installed; cron.job schedule check skipped';
   END IF;
+END $$;
+
+-- Partial/full rent payment RPC, notification triggers & staff billing test
+DO $$
+DECLARE
+  v_invoice_id uuid;
+  v_partial_res jsonb;
+  v_paid_res jsonb;
+  v_resident_notes int;
+  v_staff_notes int;
+BEGIN
+  PERFORM audit_tests.set_actor('00000000-0000-0000-0000-000000000005','authenticated');
+  INSERT INTO public.rent_ledger(id,resident_id,month_year,amount_due,amount_paid,due_date,status)
+  VALUES ('20000000-0000-0000-0000-000000000099','00000000-0000-0000-0000-000000000001','Test Month 2099',9000,0,'2099-01-08','pending')
+  RETURNING id INTO v_invoice_id;
+
+  v_partial_res := public.record_rent_payment(v_invoice_id, 4000, 'UPI', 'UTR-TEST-1');
+  PERFORM audit_tests.assert(v_partial_res->>'status' = 'partial' AND (v_partial_res->>'amount_paid')::numeric = 4000, 'partial payment updates invoice cleanly');
+
+  v_paid_res := public.record_rent_payment(v_invoice_id, 5000, 'Cash', 'REC-TEST-2');
+  PERFORM audit_tests.assert(v_paid_res->>'status' = 'paid' AND (v_paid_res->>'amount_paid')::numeric = 9000, 'remaining payment settles invoice');
+
+  PERFORM audit_tests.reject(
+    format('SELECT public.record_rent_payment(%L::uuid, 0, ''UPI'', NULL)', v_invoice_id),
+    '22023',
+    'non-positive payment rejected'
+  );
+
+  INSERT INTO public.ticket_comments(ticket_id,user_id,is_internal,message)
+  VALUES ('10000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000005',true,'Internal note silent');
+  INSERT INTO public.ticket_comments(ticket_id,user_id,is_internal,message)
+  VALUES ('10000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000005',false,'Public staff reply');
+
+  PERFORM audit_tests.set_actor('00000000-0000-0000-0000-000000000001','authenticated');
+  PERFORM audit_tests.reject(
+    format('SELECT public.record_rent_payment(%L::uuid, 100, ''UPI'', NULL)', v_invoice_id),
+    '42501',
+    'resident cannot call record_rent_payment'
+  );
+
+  SELECT count(*) INTO v_resident_notes
+  FROM public.notifications
+  WHERE user_id='00000000-0000-0000-0000-000000000001'
+    AND title IN ('New Rent Invoice','Payment Recorded','New Reply on Ticket');
+  PERFORM audit_tests.assert(v_resident_notes >= 3, 'resident receives invoice, payment, and public reply notifications');
+
+  PERFORM audit_tests.set_actor('00000000-0000-0000-0000-000000000001','authenticated');
+  INSERT INTO public.ticket_comments(ticket_id,user_id,is_internal,message)
+  VALUES ('10000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000001',false,'Resident follow-up');
+
+  PERFORM audit_tests.set_actor('00000000-0000-0000-0000-000000000005','authenticated');
+  SELECT count(*) INTO v_staff_notes
+  FROM public.notifications
+  WHERE user_id='00000000-0000-0000-0000-000000000005'
+    AND title = 'Resident Reply on Ticket';
+  PERFORM audit_tests.assert(v_staff_notes >= 1, 'staff notified on resident ticket comment');
 END $$;
 
 ROLLBACK;

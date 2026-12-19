@@ -10,6 +10,7 @@ import '../core/theme/motion.dart';
 import '../shared/widgets/app_state_widgets.dart';
 import 'auth_fluid_background.dart';
 import 'input_validation.dart';
+import 'password_recovery_sheet.dart';
 import 'signup_screen.dart';
 
 class LoginScreen extends StatefulWidget {
@@ -373,7 +374,23 @@ class _LoginScreenState extends State<LoginScreen>
                                 textInputAction: TextInputAction.done,
                                 onSubmitted: (_) => _handleSignIn(),
                               ),
-                              const SizedBox(height: 22),
+                              Align(
+                                alignment: AlignmentDirectional.centerEnd,
+                                child: TextButton(
+                                  style: TextButton.styleFrom(
+                                    minimumSize: const Size(48, 48),
+                                  ),
+                                  onPressed: isLoading
+                                      ? null
+                                      : () => showForgotPasswordSheet(
+                                          context,
+                                          initialEmail: _emailController.text
+                                              .trim(),
+                                        ),
+                                  child: const Text('Forgot password?'),
+                                ),
+                              ),
+                              const SizedBox(height: 8),
 
                               // Feedback & Error Display
                               ListenableBuilder(

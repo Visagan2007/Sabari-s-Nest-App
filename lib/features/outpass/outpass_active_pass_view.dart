@@ -1324,6 +1324,7 @@ class OutpassActivePassView extends StatelessWidget {
             width: double.infinity,
             child: CustomPaint(
               painter: BarcodeCustomPainter(
+                data: token,
                 color: isDark
                     ? Colors.white.withValues(alpha: 0.88)
                     : palette.ink900,

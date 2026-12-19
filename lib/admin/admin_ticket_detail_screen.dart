@@ -11,6 +11,7 @@ import '../core/state/refresh_coordinator.dart';
 import '../core/theme/app_theme.dart';
 import '../core/theme/motion.dart';
 import '../features/tickets/ticket_activity_panel.dart';
+import '../features/tickets/ticket_comments_panel.dart';
 import '../shared/widgets/app_avatar.dart';
 import '../shared/widgets/app_state_widgets.dart';
 
@@ -35,6 +36,7 @@ class _AdminTicketDetailScreenState extends State<AdminTicketDetailScreen> {
   late final _refresh = RefreshCoordinator(_loadData);
   Map<String, dynamic>? _ticket;
   int _activityRevision = 0;
+  int _commentsRevision = 0;
   RealtimeChannel? _ticketChannel;
   RealtimeChannel? _profileChannel;
   String? _subscribedStudentId;
@@ -91,6 +93,19 @@ class _AdminTicketDetailScreenState extends State<AdminTicketDetailScreen> {
           ),
           callback: (_) {
             if (mounted) _refresh.schedule();
+          },
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'ticket_comments',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'ticket_id',
+            value: widget.ticketId,
+          ),
+          callback: (_) {
+            if (mounted) setState(() => _commentsRevision++);
           },
         );
     _subscribeWithReconnect(_ticketChannel!);
@@ -210,6 +225,7 @@ class _AdminTicketDetailScreenState extends State<AdminTicketDetailScreen> {
       setState(() {
         _ticket = ticketRes;
         _activityRevision++;
+        _commentsRevision++;
         if (ambiguityAtStart == _ticketAmbiguityRevision) {
           _requiresTicketRefresh = false;
         }
@@ -813,6 +829,12 @@ class _AdminTicketDetailScreenState extends State<AdminTicketDetailScreen> {
                         TicketActivityPanel(
                           ticketId: widget.ticketId,
                           revision: _activityRevision,
+                        ),
+                        const SizedBox(height: 24),
+                        TicketCommentsPanel(
+                          ticketId: widget.ticketId,
+                          isStaff: true,
+                          revision: _commentsRevision,
                         ),
                       ],
                     ),

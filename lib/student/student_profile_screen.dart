@@ -18,6 +18,7 @@ import '../core/theme/motion.dart';
 import '../shared/glass/frosted_glass_card.dart';
 import '../shared/utils/bed_number.dart';
 import '../shared/widgets/app_state_widgets.dart';
+import '../shared/widgets/edit_profile_dialog.dart';
 import '../shared/widgets/theme_mode_slider.dart';
 import 'payments/payments_models.dart';
 import 'payments/widgets/payments_theme.dart';
@@ -51,6 +52,8 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
   late final _refresh = RefreshCoordinator(_loadProfile);
   bool _isUploadingAvatar = false;
   bool _avatarWriteUncertain = false;
+  bool _isSavingProfile = false;
+  bool _profileWriteUncertain = false;
   bool _confirmingSignOut = false;
   bool _isSigningOut = false;
   Map<String, dynamic>? _profile;
@@ -127,7 +130,7 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
         _supabase
             .from('profiles')
             .select(
-              'name, phone, institution, avatar_url, room_no, bed_no, created_at, deposit_paid, security_deposit, role',
+              'name, phone, institution, guardian_name, guardian_phone, avatar_url, room_no, bed_no, created_at, deposit_paid, security_deposit, role',
             )
             .eq('id', user.id)
             .maybeSingle(),
@@ -185,6 +188,7 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
           _monthlyTariff = tariff;
           _dbFloorNumber = floorNumber;
           _avatarWriteUncertain = false;
+          _profileWriteUncertain = false;
         });
         _load.succeed(empty: res == null);
       }
@@ -200,6 +204,84 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
       } else {
         _load.fail(e);
       }
+    }
+  }
+
+  Future<void> _editProfileDetails({
+    required bool includeResidentFields,
+  }) async {
+    if (_isSavingProfile || _profileWriteUncertain || _profile == null) return;
+    final user = _supabase.auth.currentUser;
+    if (user == null) {
+      showAppFailure(context, const AppSessionExpiredException());
+      return;
+    }
+
+    final edited = await showEditProfileDialog(
+      context,
+      initialName: _nonEmptyOrNull(_profile?['name']) ?? '',
+      initialPhone: _nonEmptyOrNull(_profile?['phone']) ?? '',
+      initialInstitution: _nonEmptyOrNull(_profile?['institution']),
+      initialGuardianName: _nonEmptyOrNull(_profile?['guardian_name']),
+      initialGuardianPhone: _nonEmptyOrNull(_profile?['guardian_phone']),
+      includeResidentFields: includeResidentFields,
+    );
+    if (edited == null || !mounted) return;
+
+    final current = _supabase.auth.currentUser;
+    if (current == null || current.id != user.id) {
+      showAppFailure(context, const AppSessionExpiredException());
+      return;
+    }
+
+    setState(() => _isSavingProfile = true);
+    final payload = <String, dynamic>{
+      'name': edited.name,
+      'phone': edited.phone,
+      if (includeResidentFields) ...{
+        'institution': edited.institution,
+        'guardian_name': edited.guardianName,
+        'guardian_phone': edited.guardianPhone,
+      },
+    };
+    try {
+      await _supabase
+          .from('profiles')
+          .update(payload)
+          .eq('id', user.id)
+          .select('id')
+          .single()
+          .timeout(const Duration(seconds: 15));
+
+      if (mounted && _supabase.auth.currentUser?.id == user.id) {
+        setState(() {
+          if (_profile != null) {
+            _profile = {..._profile!, ...payload};
+          }
+          _profileWriteUncertain = false;
+        });
+      }
+      await _fetchProfile();
+      if (mounted) {
+        unawaited(HapticFeedback.lightImpact());
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Profile details updated.')),
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        if (AppFailure.from(error).isConnectionFailure) {
+          setState(() => _profileWriteUncertain = true);
+        }
+        showActionFailure(
+          context,
+          error,
+          fallback:
+              'Could not update profile details. Refresh before trying again.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isSavingProfile = false);
     }
   }
 
@@ -537,6 +619,9 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
         final phone = rawPhone ?? 'Not provided';
         final institution =
             _nonEmptyOrNull(_profile?['institution']) ?? 'Not Provided';
+        final guardianName =
+            _nonEmptyOrNull(_profile?['guardian_name']) ?? 'Not provided';
+        final guardianPhone = _nonEmptyOrNull(_profile?['guardian_phone']);
         final email = _nonEmptyOrNull(user?.email) ?? 'Not provided';
         final roomNo = _nonEmptyOrNull(_profile?['room_no']);
         final bedNo = _nonEmptyOrNull(_profile?['bed_no']);
@@ -974,6 +1059,46 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                                         : 'Email & Workplace',
                                     value: email,
                                     subtext: isAdmin ? null : institution,
+                                  ),
+                                  if (!isAdmin) ...[
+                                    const SizedBox(height: 8),
+                                    ProfileDetailRow(
+                                      label: 'Guardian / Emergency Contact',
+                                      value: guardianName,
+                                      subtext: guardianPhone,
+                                    ),
+                                  ],
+                                  const SizedBox(height: 12),
+                                  Align(
+                                    alignment: AlignmentDirectional.centerEnd,
+                                    child: TextButton.icon(
+                                      key: const ValueKey(
+                                        'edit-profile-button',
+                                      ),
+                                      style: TextButton.styleFrom(
+                                        minimumSize: const Size(48, 48),
+                                      ),
+                                      onPressed:
+                                          (_isSavingProfile ||
+                                              _profileWriteUncertain)
+                                          ? null
+                                          : () => _editProfileDetails(
+                                              includeResidentFields: !isAdmin,
+                                            ),
+                                      icon: _isSavingProfile
+                                          ? const SizedBox(
+                                              width: 16,
+                                              height: 16,
+                                              child: CircularProgressIndicator(
+                                                strokeWidth: 2,
+                                              ),
+                                            )
+                                          : const Icon(
+                                              Icons.edit_outlined,
+                                              size: 18,
+                                            ),
+                                      label: const Text('Edit Details'),
+                                    ),
                                   ),
                                 ],
                               ),

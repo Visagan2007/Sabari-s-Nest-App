@@ -43,6 +43,8 @@ void main() {
             body = {'collected_amount': 750, 'pending_amount': 250};
           case 'today_diner_summary':
             body = {'total_residents': 7, 'opted_out': 5};
+          case 'notifications':
+            body = <Object>[];
           default:
             throw StateError('Unexpected dashboard read: ${request.url}');
         }

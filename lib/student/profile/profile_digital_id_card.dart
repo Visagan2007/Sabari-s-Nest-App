@@ -1,8 +1,10 @@
+import 'package:barcode/barcode.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../shared/glass/frosted_glass_card.dart';
 import '../../shared/utils/bed_number.dart';
+import '../../shared/widgets/barcode_painter.dart';
 import '../home/curfew_policy.dart';
 
 /// Resident Digital ID pass card embedded on the profile screen.
@@ -148,11 +150,24 @@ class ProfileDigitalIdCard extends StatelessWidget {
                   color: Colors.white,
                   borderRadius: BorderRadius.circular(8),
                 ),
-                child: const Icon(
-                  Icons.qr_code_2,
-                  size: 56,
-                  color: Colors.black87,
-                ),
+                child: userId.trim().isEmpty
+                    ? const Icon(
+                        Icons.qr_code_2,
+                        size: 56,
+                        color: Colors.black87,
+                      )
+                    : SizedBox.square(
+                        dimension: 56,
+                        child: CustomPaint(
+                          key: const ValueKey('digital-id-qr-code'),
+                          painter: EncodedBarcodePainter(
+                            data: 'SN-RES:${userId.trim()}',
+                            barcode: Barcode.qrCode(),
+                            color: Colors.black87,
+                            padding: const EdgeInsets.all(2),
+                          ),
+                        ),
+                      ),
               ),
             ],
           ),

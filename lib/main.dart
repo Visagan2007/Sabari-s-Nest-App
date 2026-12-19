@@ -13,6 +13,7 @@ import 'app/secure_auth_storage.dart';
 import 'app/startup_gate.dart';
 import 'app/theme_preferences.dart';
 import 'auth/login_screen.dart';
+import 'auth/password_recovery_sheet.dart';
 import 'auth/pending_approval_screen.dart';
 import 'core/network/app_connectivity.dart';
 import 'core/network/app_error_handler.dart';
@@ -396,7 +397,10 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
 
   void _syncSessionState() {
     final session = _authState.session;
-    final usableSession = _authState.expired || _sessionRecovery.value
+    final usableSession =
+        _authState.expired ||
+            _sessionRecovery.value ||
+            _authState.isPasswordRecovery
         ? null
         : session;
     final userId = usableSession?.user.id;
@@ -652,6 +656,13 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
     if (_authState.expired || _sessionRecovery.value) {
       return const Scaffold(
         body: AppFailureView(error: AppSessionExpiredException()),
+      );
+    }
+    if (_authState.isPasswordRecovery) {
+      return ResetPasswordScreen(
+        key: ValueKey('password-recovery-$_profileRevision'),
+        onComplete: _authState.clearPasswordRecovery,
+        onSignOut: _signOut,
       );
     }
     if (_profileUserId == null) return const LoginScreen();
