@@ -1,0 +1,33 @@
+[package]
+name = "hostel_core"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[dependencies]
+base64 = "0.22"
+color_quant = "2.0.0"
+ed25519-dalek = { version = "2", default-features = false, features = ["std", "fast"] }
+flutter_rust_bridge = "=2.13.0"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
+krilla = { version = "0.8.2", default-features = false }
+oxipng = { version = "10.2.1", default-features = false }
+rustybuzz = "0.20.1"
+rxing = { version = "0.9.4", default-features = false, features = ["decoders", "encoding_rs", "qrcode", "oned"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+
+[dev-dependencies]
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+rxing = { version = "0.9.4", default-features = false, features = ["decoders", "encoders", "encoding_rs", "qrcode", "oned"] }
+
+[build-dependencies]
+cc = "1"
+sqlite3mc-src = "208.0.0"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(frb_expand)'] }

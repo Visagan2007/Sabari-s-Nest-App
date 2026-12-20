@@ -16,14 +16,108 @@ jobs:
         with:
           channel: stable
           cache: true
+      - name: Cache rustup toolchain and targets
+        uses: actions/cache@v4
+        with:
+          path: ~/.rustup
+          key: ${{ runner.os }}-rustup-1.100.0-${{ hashFiles('rust/hostel_core/rust-toolchain.toml') }}
+      - uses: dtolnay/rust-toolchain@1.100.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust -> target
       - name: Install dependencies
         run: flutter pub get
+      - name: Run Rust core unit tests
+        run: cargo test --manifest-path rust/Cargo.toml -p hostel_core
       - name: Check formatting
-        run: dart format --output=none --set-exit-if-changed lib test
+        run: dart format --output=none --set-exit-if-changed lib test hook/build.dart
       - name: Analyze codebase
         run: flutter analyze --no-pub
       - name: Run Flutter tests
         run: flutter test --no-pub
+
+  rust_worker:
+    name: Rust Workspace Lint, E2E Tests & Worker Image
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: hostel_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache rustup toolchain and components
+        uses: actions/cache@v4
+        with:
+          path: ~/.rustup
+          key: ${{ runner.os }}-rustup-1.100.0-worker-${{ hashFiles('rust/hostel_core/rust-toolchain.toml') }}
+      - uses: dtolnay/rust-toolchain@1.100.0
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust -> target
+      - name: Install PostgreSQL client
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client
+      - name: Bootstrap PostgreSQL schema for E2E tests
+        env:
+          PGPASSWORD: postgres
+        run: |
+          psql -X -h localhost -U postgres -d hostel_test -v ON_ERROR_STOP=1 -f supabase/tests/data_api_fresh_restore.sql
+          psql -X -h localhost -U postgres -d hostel_test -v ON_ERROR_STOP=1 -c "ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS email text;"
+      - name: Check Rust formatting
+        run: cargo fmt --manifest-path rust/Cargo.toml --check
+      - name: Run Clippy across workspace
+        run: cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets -- -D warnings
+      - name: Run Rust workspace unit and Postgres E2E tests
+        env:
+          TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/hostel_test
+        run: cargo test --manifest-path rust/Cargo.toml --workspace
+      - name: Build and smoke-test hostel_worker Docker image
+        run: |
+          docker build --file rust/services/hostel_worker/Dockerfile --tag hostel_worker:ci rust
+          docker run --rm hostel_worker:ci --help
+
+  ios_rust_ci:
+    name: iOS Rust Core & Build Check
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Cache rustup toolchain and targets
+        uses: actions/cache@v4
+        with:
+          path: ~/.rustup
+          key: ${{ runner.os }}-rustup-1.100.0-clippy-${{ hashFiles('rust/hostel_core/rust-toolchain.toml') }}
+      - uses: dtolnay/rust-toolchain@1.100.0
+        with:
+          components: clippy
+          targets: aarch64-apple-ios, aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust -> target
+      - name: Lint hostel_core with Clippy
+        run: cargo clippy --manifest-path rust/Cargo.toml -p hostel_core -- -D warnings
+      - name: Build hostel_core for iOS device and simulator
+        run: |
+          cargo build --manifest-path rust/Cargo.toml -p hostel_core --target aarch64-apple-ios --release
+          cargo build --manifest-path rust/Cargo.toml -p hostel_core --target aarch64-apple-ios-sim --release
+      - name: Install dependencies
+        run: flutter pub get
+      - name: Build iOS app without codesigning
+        run: flutter build ios --no-codesign
 
   postgres:
     name: Supabase SQL Audit & Restore Tests
@@ -46,16 +140,91 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install PostgreSQL client
         run: sudo apt-get update && sudo apt-get install -y postgresql-client
-      - name: Verify fresh schema restore & audit regressions
+      - name: Verify fresh schema restore, sequential upgrade path & audit regressions
         env:
           PGPASSWORD: postgres
         run: |
-          psql -h localhost -U postgres -d hostel_test -v ON_ERROR_STOP=1 -f supabase/combined_schema_backup.sql
-          psql -h localhost -U postgres -d hostel_test -v ON_ERROR_STOP=1 -f supabase/tests/data_api_fresh_restore.sql
-          psql -h localhost -U postgres -d hostel_test -v ON_ERROR_STOP=1 -f supabase/tests/audit_regression.sql
-          psql -h localhost -U postgres -d hostel_test -c "DROP SCHEMA public, private, audit_tests CASCADE; CREATE SCHEMA public;" -v ON_ERROR_STOP=1
-          psql -h localhost -U postgres -d hostel_test -v ON_ERROR_STOP=1 -f supabase/tests/audit_fixture.sql
-          psql -h localhost -U postgres -d hostel_test -v ON_ERROR_STOP=1 -f supabase/migrations/20261016000000_add_resident_approval.sql
-          psql -h localhost -U postgres -d hostel_test -v ON_ERROR_STOP=1 -f supabase/migrations/20261214000000_audit_hardening_and_bed_rpcs.sql
-          psql -h localhost -U postgres -d hostel_test -v ON_ERROR_STOP=1 -f supabase/migrations/20261218000000_notifications_cron_and_rent_payment.sql
-          psql -h localhost -U postgres -d hostel_test -v ON_ERROR_STOP=1 -f supabase/tests/audit_regression.sql
+          set -euo pipefail
+          # 1. Fresh restore path (combined_schema_backup.sql on empty DB without automatic grants)
+          psql -X -h localhost -U postgres -d hostel_test -v ON_ERROR_STOP=1 -f supabase/tests/data_api_fresh_restore.sql
+          psql -X -h localhost -U postgres -d hostel_test -v ON_ERROR_STOP=1 -c "GRANT SELECT, INSERT, UPDATE, DELETE ON storage.objects TO authenticated;"
+          psql -X -h localhost -U postgres -d hostel_test -v ON_ERROR_STOP=1 -f supabase/tests/audit_regression.sql
+
+          # 2. Sequential upgrade path onto a pre-20261219 database + 20261219 idempotency
+          psql -X -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE hostel_upgrade;"
+          psql -X -h localhost -U postgres -d hostel_upgrade -v ON_ERROR_STOP=1 -f supabase/tests/audit_fixture.sql
+          psql -X -h localhost -U postgres -d hostel_upgrade -v ON_ERROR_STOP=1 <<'SQL'
+          -- Minimal pre-20261214 baseline objects absent from the legacy audit_fixture.sql dump.
+          CREATE SCHEMA IF NOT EXISTS private;
+          REVOKE ALL ON SCHEMA private FROM PUBLIC, anon;
+          GRANT USAGE ON SCHEMA private TO authenticated, service_role;
+          CREATE SEQUENCE IF NOT EXISTS public.ticket_display_sequence START 1000;
+          CREATE OR REPLACE FUNCTION private.can_edit_meal(meal_date date, meal text)
+          RETURNS boolean LANGUAGE sql STABLE SECURITY INVOKER SET search_path = ''
+          AS $$
+            SELECT meal_date = (now() AT TIME ZONE 'Asia/Kolkata')::date + 1 OR
+              (meal_date = (now() AT TIME ZONE 'Asia/Kolkata')::date AND meal = 'dinner'
+                AND (now() AT TIME ZONE 'Asia/Kolkata')::time < time '16:00');
+          $$;
+          REVOKE ALL ON FUNCTION private.can_edit_meal(date, text) FROM PUBLIC, anon;
+          GRANT EXECUTE ON FUNCTION private.can_edit_meal(date, text) TO authenticated;
+          CREATE OR REPLACE VIEW public.current_month_rent_summary WITH (security_invoker = true) AS
+            SELECT to_char(now() AT TIME ZONE 'Asia/Kolkata', 'FMMonth YYYY') AS month_year;
+          CREATE OR REPLACE VIEW public.today_diner_summary WITH (security_invoker = true) AS
+            SELECT count(*) AS total_residents FROM public.profiles WHERE role IN ('student', 'professional');
+          CREATE OR REPLACE VIEW public.occupancy_summary WITH (security_invoker = true) AS
+            SELECT count(*) AS occupied_beds FROM public.profiles WHERE role IN ('student', 'professional') AND room_no IS NOT NULL AND trim(room_no) <> '';
+          CREATE OR REPLACE VIEW public.admin_active_outpasses WITH (security_invoker = true) AS
+            SELECT id, student_id, status FROM public.outpasses WHERE lower(status) IN ('pending', 'approved') AND return_time > now();
+          DROP POLICY IF EXISTS "Students can create their own outpass requests" ON public.outpasses;
+          CREATE POLICY outpasses_withdraw ON public.outpasses FOR UPDATE TO authenticated
+            USING (student_id = (SELECT auth.uid()) AND lower(status) = 'pending')
+            WITH CHECK (student_id = (SELECT auth.uid()) AND lower(status) = 'rejected');
+          CREATE OR REPLACE FUNCTION private.guard_outpass_update()
+          RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path = ''
+          AS $$
+          BEGIN
+            IF CURRENT_USER IN ('authenticated', 'anon') AND NOT private.is_staff() AND
+              (lower(OLD.status) <> 'pending' OR lower(NEW.status) <> 'rejected' OR
+                (to_jsonb(NEW) - ARRAY['status', 'updated_at']) IS DISTINCT FROM (to_jsonb(OLD) - ARRAY['status', 'updated_at'])) THEN
+              RAISE EXCEPTION 'Residents may only withdraw pending requests' USING ERRCODE = '42501';
+            END IF;
+            RETURN NEW;
+          END $$;
+          REVOKE ALL ON FUNCTION private.guard_outpass_update() FROM PUBLIC, anon, authenticated;
+          DROP TRIGGER IF EXISTS audit_outpass_guard ON public.outpasses;
+          CREATE TRIGGER audit_outpass_guard
+            BEFORE UPDATE ON public.outpasses
+            FOR EACH ROW EXECUTE FUNCTION private.guard_outpass_update();
+          SQL
+          psql -X -h localhost -U postgres -d hostel_upgrade -v ON_ERROR_STOP=1 -f supabase/migrations/20261016000000_add_resident_approval.sql
+          psql -X -h localhost -U postgres -d hostel_upgrade -v ON_ERROR_STOP=1 -f supabase/migrations/20261214000000_audit_hardening_and_bed_rpcs.sql
+          psql -X -h localhost -U postgres -d hostel_upgrade -v ON_ERROR_STOP=1 -f supabase/migrations/20261218000000_notifications_cron_and_rent_payment.sql
+          psql -X -h localhost -U postgres -d hostel_upgrade -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$ BEGIN
+            IF to_regclass('private.push_outbox') IS NOT NULL
+               OR to_regclass('private.payment_webhook_events') IS NOT NULL
+               OR to_regclass('public.signing_keys') IS NOT NULL
+               OR EXISTS (
+                 SELECT 1 FROM information_schema.columns
+                 WHERE table_schema = 'public' AND table_name = 'outpasses'
+                   AND column_name IN ('qr_signature', 'signed_kid')
+               ) THEN
+              RAISE EXCEPTION 'Task 7 objects unexpectedly existed prior to 20261219000000';
+            END IF;
+          END $$;
+          SQL
+          # Apply 20261219000000 twice: first run creates all objects on a pre-20261219 DB; second verifies idempotency.
+          psql -X -h localhost -U postgres -d hostel_upgrade -v ON_ERROR_STOP=1 -f supabase/migrations/20261219000000_rust_worker_outbox_and_signatures.sql
+          psql -X -h localhost -U postgres -d hostel_upgrade -v ON_ERROR_STOP=1 -f supabase/migrations/20261219000000_rust_worker_outbox_and_signatures.sql
+          # Execute the Task 7 regression assertions from audit_regression.sql against the upgraded DB.
+          {
+            sed '/-- TASK7_HELPER_END/q' supabase/tests/audit_regression.sql
+            cat <<'SQL'
+          INSERT INTO auth.users(id,raw_user_meta_data) VALUES ('00000000-0000-0000-0000-000000000001','{"name":"Resident A","role":"student"}');
+          UPDATE public.profiles SET is_approved = true WHERE id = '00000000-0000-0000-0000-000000000001';
+          INSERT INTO public.rent_ledger(id,resident_id,month_year,amount_due,amount_paid,due_date,status)
+            VALUES ('20000000-0000-0000-0000-000000000099','00000000-0000-0000-0000-000000000001','Test 2099',1000,0,'2099-02-08','pending');
+          SQL
+            sed -n '/-- TASK7_ASSERTIONS_START/,$p' supabase/tests/audit_regression.sql
+          } | psql -X -h localhost -U postgres -d hostel_upgrade -v ON_ERROR_STOP=1

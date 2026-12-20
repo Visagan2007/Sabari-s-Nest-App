@@ -11,10 +11,28 @@ class RefreshCoordinator with WidgetsBindingObserver {
   RefreshCoordinator(
     this._load, {
     this.delay = const Duration(milliseconds: 300),
+    this.onConnectivityRecovered,
   });
+
+  static final Set<Future<void> Function()> _connectivityRecoveryListeners = {};
+
+  /// Registers a callback invoked when connectivity transitions offline -> available.
+  static void registerConnectivityRecoveryListener(
+    Future<void> Function() listener,
+  ) {
+    _connectivityRecoveryListeners.add(listener);
+  }
+
+  /// Removes a previously registered connectivity recovery listener.
+  static void unregisterConnectivityRecoveryListener(
+    Future<void> Function() listener,
+  ) {
+    _connectivityRecoveryListeners.remove(listener);
+  }
 
   final Future<void> Function() _load;
   final Duration delay;
+  final Future<void> Function()? onConnectivityRecovered;
   Future<void>? _inFlight;
   Timer? _timer;
   bool _queued = false;
@@ -46,8 +64,37 @@ class RefreshCoordinator with WidgetsBindingObserver {
     if (previous == NetworkAvailability.offline &&
         _availability == NetworkAvailability.available) {
       _dirty = true;
+      _notifyConnectivityRecovered();
     }
     setActive(TabActivityScope.isActiveOf(context));
+  }
+
+  void _notifyConnectivityRecovered() {
+    final instanceCallback = onConnectivityRecovered;
+    if (instanceCallback != null) {
+      unawaited(
+        instanceCallback().catchError((Object error, StackTrace stack) {
+          reportAppError(
+            error,
+            source: 'Connectivity recovery callback',
+            stackTrace: stack,
+          );
+        }),
+      );
+    }
+    for (final listener in List<Future<void> Function()>.of(
+      _connectivityRecoveryListeners,
+    )) {
+      unawaited(
+        listener().catchError((Object error, StackTrace stack) {
+          reportAppError(
+            error,
+            source: 'Connectivity recovery listener',
+            stackTrace: stack,
+          );
+        }),
+      );
+    }
   }
 
   void setActive(bool active) {

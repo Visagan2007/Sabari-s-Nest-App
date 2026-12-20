@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:barcode/barcode.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
@@ -10,7 +11,9 @@ import '../../core/theme/motion.dart';
 import '../../shared/glass/frosted_glass_card.dart';
 import '../../shared/utils/bed_number.dart';
 import '../../shared/widgets/app_avatar.dart';
+import '../../shared/widgets/barcode_painter.dart';
 import '../../shared/widgets/bouncing_button.dart';
+import '../../shared/widgets/qr_code_dialog.dart';
 import 'outpass_format.dart';
 import 'outpass_painters.dart';
 
@@ -344,6 +347,7 @@ class OutpassActivePassView extends StatelessWidget {
     required this.onCopyToken,
     required this.onWithdraw,
     required this.onShowHelp,
+    this.signedToken,
   });
 
   static final _dayMonthFormat = DateFormat('EEE, dd MMM');
@@ -354,6 +358,21 @@ class OutpassActivePassView extends StatelessWidget {
   final ValueChanged<String> onCopyToken;
   final ValueChanged<String> onWithdraw;
   final VoidCallback onShowHelp;
+
+  /// Optional server-signed `SN2.` pass token; also detected from
+  /// `activePass['qr_code_data']` when it starts with `'SN2.'`.
+  final String? signedToken;
+
+  static String? _resolvedSignedToken(
+    String? explicit,
+    Map<String, dynamic> pass,
+  ) {
+    for (final candidate in [explicit, pass['qr_code_data']?.toString()]) {
+      final trimmed = candidate?.trim() ?? '';
+      if (trimmed.startsWith('SN2.')) return trimmed;
+    }
+    return null;
+  }
 
   static String _nonEmptyText(Object? value, String fallback) {
     final text = value?.toString().trim();
@@ -571,9 +590,14 @@ class OutpassActivePassView extends StatelessWidget {
                       ),
                       const SizedBox(height: 14),
                       _buildBarcodeBox(
+                        context: context,
                         palette: palette,
                         isDark: isDark,
                         token: token,
+                        signedQrToken: _resolvedSignedToken(
+                          signedToken,
+                          activePass,
+                        ),
                       ),
                     ],
                   ),
@@ -1259,9 +1283,11 @@ class OutpassActivePassView extends StatelessWidget {
   }
 
   Widget _buildBarcodeBox({
+    required BuildContext context,
     required AppPalette palette,
     required bool isDark,
     required String token,
+    String? signedQrToken,
   }) {
     return Container(
       padding: const EdgeInsets.all(12),
@@ -1319,18 +1345,63 @@ class OutpassActivePassView extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 10),
-          SizedBox(
-            height: 38,
-            width: double.infinity,
-            child: CustomPaint(
-              painter: BarcodeCustomPainter(
-                data: token,
-                color: isDark
-                    ? Colors.white.withValues(alpha: 0.88)
-                    : palette.ink900,
+          if (signedQrToken != null) ...[
+            Semantics(
+              button: true,
+              label: 'Enlarge outpass QR code',
+              child: Tooltip(
+                message: 'Tap to enlarge QR code',
+                child: Material(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(12),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(12),
+                    onTap: () => showExpandedQrDialog(
+                      context,
+                      data: signedQrToken,
+                      title: 'Outpass QR Code',
+                      subtitle: token,
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.all(10),
+                      child: SizedBox.square(
+                        dimension: 180,
+                        child: CustomPaint(
+                          key: const ValueKey('outpass-signed-qr-code'),
+                          painter: EncodedBarcodePainter(
+                            data: signedQrToken,
+                            barcode: Barcode.qrCode(),
+                            color: Colors.black,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
               ),
             ),
-          ),
+            const SizedBox(height: 6),
+            Text(
+              'Tap QR to enlarge for gate scanner',
+              style: TextStyle(
+                fontSize: 10,
+                fontWeight: FontWeight.w600,
+                color: palette.brand700,
+              ),
+            ),
+          ] else
+            SizedBox(
+              height: 38,
+              width: double.infinity,
+              child: CustomPaint(
+                painter: BarcodeCustomPainter(
+                  data: token,
+                  color: isDark
+                      ? Colors.white.withValues(alpha: 0.88)
+                      : palette.ink900,
+                ),
+              ),
+            ),
           const SizedBox(height: 6),
           Text(
             '* $token *',

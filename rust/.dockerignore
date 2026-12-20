@@ -1,0 +1,9 @@
+target/
+**/target/
+rust-toolchain.toml
+**/rust-toolchain.toml
+hostel_core/src/
+hostel_core/tests/
+hostel_core/build.rs
+services/hostel_worker/tests/
+.gitignore

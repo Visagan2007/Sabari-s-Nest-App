@@ -14,6 +14,8 @@
 --   - 20261007120000_enable_realtime.sql
 --   - 20261016000000_add_resident_approval.sql
 --   - 20261214000000_audit_hardening_and_bed_rpcs.sql
+--   - 20261218000000_notifications_cron_and_rent_payment.sql
+--   - 20261219000000_rust_worker_outbox_and_signatures.sql
 --
 -- Includes base tables, relations, indexes, security-hardened RPCs, triggers,
 -- IST-aware views, consolidated RLS policies, seed configuration, and Realtime publication.
@@ -129,6 +131,8 @@ CREATE TABLE IF NOT EXISTS public.outpasses (
   status TEXT NOT NULL DEFAULT 'pending'
     CONSTRAINT outpasses_status_check CHECK (lower(status) IN ('pending', 'approved', 'rejected', 'completed', 'expired')),
   qr_code_data TEXT,
+  qr_signature TEXT,
+  signed_kid TEXT,
   approved_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
   created_at TIMESTAMPTZ DEFAULT now() NOT NULL,
   updated_at TIMESTAMPTZ DEFAULT now() NOT NULL,
@@ -218,7 +222,47 @@ CREATE TABLE IF NOT EXISTS public.notifications (
   created_at TIMESTAMPTZ DEFAULT now() NOT NULL
 );
 
--- 3.11 Storage Buckets
+-- 3.11 Ed25519 Signing Keys Registry
+CREATE TABLE IF NOT EXISTS public.signing_keys (
+  kid TEXT PRIMARY KEY CHECK (length(trim(kid)) > 0),
+  algorithm TEXT NOT NULL DEFAULT 'ed25519'
+    CHECK (algorithm = 'ed25519'),
+  public_key_b64 TEXT NOT NULL
+    CHECK (length(trim(public_key_b64)) > 0),
+  is_active BOOLEAN NOT NULL DEFAULT true,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- 3.12 Private Worker Outbox & Webhook Idempotency Log
+CREATE TABLE IF NOT EXISTS private.push_outbox (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  notification_id UUID REFERENCES public.notifications(id) ON DELETE CASCADE,
+  user_id UUID,
+  title TEXT,
+  message TEXT,
+  status TEXT NOT NULL DEFAULT 'pending'
+    CHECK (status IN ('pending', 'sent', 'failed')),
+  attempts INTEGER NOT NULL DEFAULT 0
+    CHECK (attempts >= 0),
+  next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_error TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS private.payment_webhook_events (
+  provider TEXT NOT NULL CHECK (length(trim(provider)) > 0),
+  event_id TEXT NOT NULL CHECK (length(trim(event_id)) > 0),
+  invoice_id UUID REFERENCES public.rent_ledger(id) ON DELETE SET NULL,
+  amount NUMERIC CHECK (
+    amount IS NULL OR (
+      amount >= 0 AND amount::text NOT IN ('NaN', 'Infinity', '-Infinity')
+    )
+  ),
+  received_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (provider, event_id)
+);
+
+-- 3.13 Storage Buckets
 INSERT INTO storage.buckets (id, name, public)
 VALUES ('avatars', 'avatars', true)
 ON CONFLICT (id) DO NOTHING;
@@ -421,6 +465,17 @@ CREATE INDEX IF NOT EXISTS idx_mess_opt_ins_date_meal
 -- Notifications Indexes
 CREATE INDEX IF NOT EXISTS idx_notifications_user_id
   ON public.notifications (user_id);
+
+-- Private Worker Queue & Webhook Indexes
+CREATE INDEX IF NOT EXISTS idx_push_outbox_pending
+  ON private.push_outbox (next_attempt_at, created_at)
+  WHERE status = 'pending';
+
+CREATE INDEX IF NOT EXISTS idx_push_outbox_notification_id
+  ON private.push_outbox (notification_id);
+
+CREATE INDEX IF NOT EXISTS idx_payment_webhook_events_invoice_id
+  ON private.payment_webhook_events (invoice_id);
 
 -- ============================================================================
 -- 6. FUNCTIONS & TRIGGERS
@@ -1503,6 +1558,25 @@ CREATE TRIGGER trg_notify_rent_ledger
 AFTER INSERT OR UPDATE ON public.rent_ledger
 FOR EACH ROW EXECUTE FUNCTION private.notify_on_rent_ledger();
 
+CREATE OR REPLACE FUNCTION private.enqueue_push_outbox()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
+AS $$
+BEGIN
+  INSERT INTO private.push_outbox (notification_id, user_id, title, message, status)
+  VALUES (NEW.id, NEW.user_id, NEW.title, NEW.message, 'pending');
+
+  PERFORM pg_catalog.pg_notify('push_outbox_wakeup', NEW.id::text);
+  RETURN NEW;
+END;
+$$;
+REVOKE ALL ON FUNCTION private.enqueue_push_outbox() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION private.enqueue_push_outbox() TO service_role;
+
+DROP TRIGGER IF EXISTS trg_notifications_enqueue_push_outbox ON public.notifications;
+CREATE TRIGGER trg_notifications_enqueue_push_outbox
+AFTER INSERT ON public.notifications
+FOR EACH ROW EXECUTE FUNCTION private.enqueue_push_outbox();
+
 CREATE OR REPLACE FUNCTION public.count_pending_outpasses()
 RETURNS integer LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ''
 AS $$
@@ -1578,6 +1652,9 @@ ALTER TABLE public.ticket_comments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.ticket_activity ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.mess_opt_ins ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.notifications ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.signing_keys ENABLE ROW LEVEL SECURITY;
+ALTER TABLE private.push_outbox ENABLE ROW LEVEL SECURITY;
+ALTER TABLE private.payment_webhook_events ENABLE ROW LEVEL SECURITY;
 ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;
 
 -- Clean drop of previous/legacy policies on all application tables
@@ -1586,7 +1663,7 @@ DO $$ DECLARE pol record; BEGIN
     WHERE schemaname = 'public' AND tablename IN (
       'profiles', 'rooms', 'beds', 'categories', 'rent_ledger', 'outpasses',
       'complaints', 'tickets', 'ticket_comments', 'ticket_activity',
-      'mess_opt_ins', 'notifications'
+      'mess_opt_ins', 'notifications', 'signing_keys'
     )
   LOOP
     EXECUTE format('DROP POLICY %I ON public.%I', pol.policyname, pol.tablename);
@@ -1629,6 +1706,8 @@ CREATE POLICY outpasses_insert ON public.outpasses FOR INSERT TO authenticated
     AND student_id = (SELECT auth.uid())
     AND lower(status) = 'pending'
     AND approved_by IS NULL
+    AND qr_signature IS NULL
+    AND signed_kid IS NULL
     AND return_time > departure_time
     AND return_time > now()
     AND departure_time >= now() - interval '1 minute'
@@ -1748,7 +1827,11 @@ CREATE POLICY notifications_update ON public.notifications FOR UPDATE TO authent
     AND (SELECT private.is_approved_or_staff())
   );
 
--- 8.11 Storage Objects (Strict Avatar Scoping)
+-- 8.11 Ed25519 Signing Keys (read-only active keys for approved residents & staff)
+CREATE POLICY signing_keys_read ON public.signing_keys FOR SELECT TO authenticated
+  USING ((SELECT private.is_approved_or_staff()) AND is_active = true);
+
+-- 8.12 Storage Objects (Strict Avatar Scoping)
 DO $$ DECLARE pol record; BEGIN
   FOR pol IN SELECT policyname FROM pg_policies
     WHERE schemaname = 'storage' AND tablename = 'objects' AND policyname LIKE 'avatars_%'
@@ -1793,15 +1876,20 @@ REVOKE ALL ON
   public.ticket_comments,
   public.ticket_activity,
   public.mess_opt_ins,
-  public.notifications FROM PUBLIC, anon, authenticated;
+  public.notifications,
+  public.signing_keys FROM PUBLIC, anon, authenticated;
 
 GRANT SELECT, UPDATE ON public.profiles TO authenticated;
-GRANT SELECT ON public.rooms, public.beds, public.categories TO authenticated;
+GRANT SELECT ON public.rooms, public.beds, public.categories, public.signing_keys TO authenticated;
 GRANT SELECT, INSERT, UPDATE, DELETE ON
   public.rent_ledger, public.outpasses, public.complaints TO authenticated;
 GRANT SELECT, INSERT, UPDATE ON public.tickets, public.notifications TO authenticated;
 GRANT SELECT, INSERT ON public.ticket_comments, public.ticket_activity TO authenticated;
 GRANT SELECT, INSERT, DELETE ON public.mess_opt_ins TO authenticated;
+
+REVOKE ALL ON TABLE private.push_outbox, private.payment_webhook_events
+  FROM PUBLIC, anon, authenticated;
+GRANT ALL ON TABLE private.push_outbox, private.payment_webhook_events TO service_role;
 
 REVOKE ALL ON
   public.current_month_rent_summary,

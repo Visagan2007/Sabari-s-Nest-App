@@ -2,7 +2,7 @@
 -- Every assertion runs with an actual PostgREST role and a synthetic JWT UID.
 BEGIN;
 CREATE SCHEMA audit_tests;
-GRANT USAGE ON SCHEMA audit_tests TO authenticated,anon;
+GRANT USAGE ON SCHEMA audit_tests TO authenticated,anon,service_role;
 CREATE FUNCTION audit_tests.assert(ok boolean,label text) RETURNS void LANGUAGE plpgsql AS $$
 BEGIN IF ok IS DISTINCT FROM true THEN RAISE EXCEPTION 'FAIL: %',label; END IF;
 RAISE NOTICE 'PASS: %',label; END $$;
@@ -15,7 +15,13 @@ BEGIN
   END;
   RAISE EXCEPTION 'FAIL: %: statement unexpectedly allowed',label;
 END $$;
-GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA audit_tests TO authenticated,anon;
+CREATE FUNCTION audit_tests.set_actor(p_uid text, p_role text) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM set_config('request.jwt.claim.sub', COALESCE(p_uid, ''), true);
+  EXECUTE format('SET LOCAL ROLE %I', p_role);
+END $$;
+GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA audit_tests TO authenticated,anon,service_role;
+-- TASK7_HELPER_END
 
 INSERT INTO auth.users(id,raw_user_meta_data) VALUES
 ('00000000-0000-0000-0000-000000000001','{"name":"Resident A","role":"admin","is_approved":true}'),
@@ -195,19 +201,19 @@ SELECT audit_tests.assert((SELECT status='Resolved' FROM public.tickets WHERE id
 SELECT audit_tests.assert((SELECT resolved_at IS NOT NULL FROM public.tickets WHERE id='10000000-0000-0000-0000-000000000001'),'ticket resolution records its timestamp');
 SELECT audit_tests.reject('SELECT public.delete_user_by_id(''00000000-0000-0000-0000-000000000003'')','42501','staff self deletion blocked');
 SELECT audit_tests.reject('SELECT public.delete_user_by_id(''00000000-0000-0000-0000-000000000005'')','42501','privileged account deletion blocked');
-SELECT audit_tests.reject('INSERT INTO public.rent_ledger(resident_id,month_year,amount_due) VALUES(''00000000-0000-0000-0000-000000000001'',''Bad'',-1)','23514','negative invoice blocked');
+SELECT audit_tests.reject('INSERT INTO public.rent_ledger(resident_id,month_year,amount_due,due_date) VALUES(''00000000-0000-0000-0000-000000000001'',''Bad'',-1,CURRENT_DATE)','23514','negative invoice blocked');
 
 SET LOCAL request.jwt.claim.sub = '00000000-0000-0000-0000-000000000001';
 SELECT audit_tests.reject('UPDATE public.tickets SET status=''Closed'' WHERE id=''10000000-0000-0000-0000-000000000002''','42501','resident cannot close assigned ticket');
 SELECT audit_tests.reject('UPDATE public.tickets SET status=''Closed'' WHERE id=''10000000-0000-0000-0000-000000000001''','42501','resident cannot close resolved ticket');
 
 SET LOCAL request.jwt.claim.sub = '00000000-0000-0000-0000-000000000003';
-INSERT INTO public.rent_ledger(resident_id,month_year,amount_due,amount_paid,status) VALUES
-('00000000-0000-0000-0000-000000000001','Older',100.50,20.25,NULL),
-('00000000-0000-0000-0000-000000000001','Paid',1000,75,'paid'),
-('00000000-0000-0000-0000-000000000001','Overpaid',50,75,'pending'),
-('00000000-0000-0000-0000-000000000002','Other',999,0,'pending');
-SELECT audit_tests.reject('INSERT INTO public.rent_ledger(resident_id,month_year,amount_due) VALUES(''00000000-0000-0000-0000-000000000001'',''Paid'',1000)','23505','duplicate billing month blocked');
+INSERT INTO public.rent_ledger(resident_id,month_year,amount_due,amount_paid,status,due_date) VALUES
+('00000000-0000-0000-0000-000000000001','Older',100.50,20.25,NULL,CURRENT_DATE),
+('00000000-0000-0000-0000-000000000001','Paid',1000,75,'paid',CURRENT_DATE),
+('00000000-0000-0000-0000-000000000001','Overpaid',50,75,'pending',CURRENT_DATE),
+('00000000-0000-0000-0000-000000000002','Other',999,0,'pending',CURRENT_DATE);
+SELECT audit_tests.reject('INSERT INTO public.rent_ledger(resident_id,month_year,amount_due,due_date) VALUES(''00000000-0000-0000-0000-000000000001'',''Paid'',1000,CURRENT_DATE)','23505','duplicate billing month blocked');
 SET LOCAL request.jwt.claim.sub = '00000000-0000-0000-0000-000000000001';
 SELECT audit_tests.assert((public.get_my_payment_summary()->>'total_due')::numeric=80.25,'null status dues and overpayment clamp');
 SELECT audit_tests.assert((public.get_my_payment_summary()->>'total_paid')::numeric=1095.25,'legacy paid marker and partial collection totals');
@@ -358,5 +364,235 @@ BEGIN
     AND title = 'Resident Reply on Ticket';
   PERFORM audit_tests.assert(v_staff_notes >= 1, 'staff notified on resident ticket comment');
 END $$;
+
+-- TASK7_ASSERTIONS_START
+-- ============================================================================
+-- Task 7: private push outbox, webhook idempotency, signing_keys RLS, and outpass signature guard
+-- ============================================================================
+RESET ROLE;
+
+-- Seed unapproved resident for signing_keys gating check.
+INSERT INTO auth.users(id,raw_user_meta_data) VALUES
+('00000000-0000-0000-0000-000000000006','{"name":"Pending Resident","role":"student"}');
+
+-- Seed active and inactive Ed25519 public keys as table owner.
+INSERT INTO public.signing_keys(kid,algorithm,public_key_b64,is_active) VALUES
+('k-active-1','ed25519','AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',true),
+('k-retired-1','ed25519','BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=',false);
+
+-- Notification insert triggers pending row in private.push_outbox + pg_notify wakeup.
+INSERT INTO public.notifications(id,user_id,title,message) VALUES
+('30000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000001','Outbox Trigger Test','Push wakeup');
+SELECT audit_tests.assert(
+  EXISTS (
+    SELECT 1 FROM private.push_outbox
+    WHERE notification_id = '30000000-0000-0000-0000-000000000001'
+      AND user_id = '00000000-0000-0000-0000-000000000001'
+      AND title = 'Outbox Trigger Test'
+      AND message = 'Push wakeup'
+      AND status = 'pending'
+      AND attempts = 0
+      AND next_attempt_at IS NOT NULL
+  ),
+  'notification insert enqueues pending row in private.push_outbox'
+);
+SELECT audit_tests.assert(
+  EXISTS (
+    SELECT 1 FROM pg_trigger t
+    JOIN pg_class c ON c.oid = t.tgrelid
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public' AND c.relname = 'notifications'
+      AND t.tgname = 'trg_notifications_enqueue_push_outbox'
+      AND NOT t.tgisinternal
+  )
+  AND pg_get_functiondef('private.enqueue_push_outbox()'::regprocedure) ILIKE '%push_outbox_wakeup%',
+  'enqueue_push_outbox trigger installed and emits push_outbox_wakeup'
+);
+SELECT audit_tests.reject(
+  $$INSERT INTO private.push_outbox(title,status) VALUES('Bad status','queued')$$,
+  '23514',
+  'push_outbox rejects invalid status'
+);
+
+-- Webhook event idempotency PK and non-negative amount check.
+INSERT INTO private.payment_webhook_events(provider,event_id,invoice_id,amount) VALUES
+('razorpay','evt_test_1','20000000-0000-0000-0000-000000000099',500);
+SELECT audit_tests.reject(
+  $$INSERT INTO private.payment_webhook_events(provider,event_id,invoice_id,amount) VALUES('razorpay','evt_test_1','20000000-0000-0000-0000-000000000099',500)$$,
+  '23505',
+  'payment_webhook_events rejects duplicate provider+event_id'
+);
+SELECT audit_tests.reject(
+  $$INSERT INTO private.payment_webhook_events(provider,event_id,amount) VALUES('razorpay','evt_neg',-1)$$,
+  '23514',
+  'payment_webhook_events rejects negative amount'
+);
+INSERT INTO public.rent_ledger(id,resident_id,month_year,amount_due,amount_paid,due_date,status) VALUES
+('20000000-0000-0000-0000-000000000098','00000000-0000-0000-0000-000000000001','Disposable 2099',100,0,'2099-02-08','pending');
+INSERT INTO private.payment_webhook_events(provider,event_id,invoice_id,amount) VALUES
+('razorpay','evt_fk_set_null','20000000-0000-0000-0000-000000000098',100);
+DELETE FROM public.rent_ledger WHERE id = '20000000-0000-0000-0000-000000000098';
+SELECT audit_tests.assert(
+  EXISTS (
+    SELECT 1 FROM private.payment_webhook_events
+    WHERE provider = 'razorpay' AND event_id = 'evt_fk_set_null' AND invoice_id IS NULL
+  ),
+  'deleting rent_ledger invoice preserves webhook event with null invoice_id'
+);
+
+-- Approved resident: notification trigger works without private grant; outbox/webhook isolated; signing_keys read-only active only.
+SET LOCAL ROLE authenticated;
+SET LOCAL request.jwt.claim.sub = '00000000-0000-0000-0000-000000000001';
+INSERT INTO public.notifications(id,user_id,title,message) VALUES
+('30000000-0000-0000-0000-000000000002',auth.uid(),'Resident Note','Triggers outbox');
+SELECT audit_tests.assert(
+  (SELECT count(*) = 1 FROM public.signing_keys)
+  AND EXISTS (SELECT 1 FROM public.signing_keys WHERE kid = 'k-active-1' AND is_active = true)
+  AND NOT EXISTS (SELECT 1 FROM public.signing_keys WHERE kid = 'k-retired-1'),
+  'approved resident reads only active signing_keys'
+);
+SELECT audit_tests.reject(
+  $$INSERT INTO public.signing_keys(kid,public_key_b64) VALUES('k-evil','CCCC')$$,
+  '42501',
+  'resident cannot insert signing_keys'
+);
+SELECT audit_tests.reject(
+  $$UPDATE public.signing_keys SET is_active = false WHERE kid = 'k-active-1'$$,
+  '42501',
+  'resident cannot update signing_keys'
+);
+SELECT audit_tests.reject(
+  $$DELETE FROM public.signing_keys WHERE kid = 'k-active-1'$$,
+  '42501',
+  'resident cannot delete signing_keys'
+);
+SELECT audit_tests.reject(
+  $$SELECT 1 FROM private.push_outbox$$,
+  '42501',
+  'authenticated resident cannot read private.push_outbox'
+);
+SELECT audit_tests.reject(
+  $$INSERT INTO private.push_outbox(title) VALUES('forged')$$,
+  '42501',
+  'authenticated resident cannot insert private.push_outbox'
+);
+SELECT audit_tests.reject(
+  $$SELECT 1 FROM private.payment_webhook_events$$,
+  '42501',
+  'authenticated resident cannot read private.payment_webhook_events'
+);
+SELECT audit_tests.reject(
+  $$INSERT INTO private.payment_webhook_events(provider,event_id) VALUES('razorpay','forged')$$,
+  '42501',
+  'authenticated resident cannot insert private.payment_webhook_events'
+);
+SELECT audit_tests.reject(
+  $$SELECT private.enqueue_push_outbox()$$,
+  '42501',
+  'authenticated resident cannot execute private.enqueue_push_outbox'
+);
+
+-- Outpass signature forge guards for residents.
+UPDATE public.outpasses
+SET status = 'rejected'
+WHERE student_id = auth.uid() AND lower(status) = 'pending';
+SELECT audit_tests.reject(
+  $$INSERT INTO public.outpasses(student_id,destination,departure_time,return_time,qr_signature) VALUES(auth.uid(),'Mall',now()+interval '1 hour',now()+interval '2 hours','forged-sig')$$,
+  '42501',
+  'resident cannot forge qr_signature on outpass insert'
+);
+SELECT audit_tests.reject(
+  $$INSERT INTO public.outpasses(student_id,destination,departure_time,return_time,signed_kid) VALUES(auth.uid(),'Mall',now()+interval '1 hour',now()+interval '2 hours','k-active-1')$$,
+  '42501',
+  'resident cannot forge signed_kid on outpass insert'
+);
+INSERT INTO public.outpasses(id,student_id,destination,departure_time,return_time) VALUES
+('20000000-0000-0000-0000-000000000088',auth.uid(),'Station',now()+interval '1 hour',now()+interval '2 hours');
+SELECT audit_tests.reject(
+  $$UPDATE public.outpasses SET qr_signature = 'forged-sig' WHERE id = '20000000-0000-0000-0000-000000000088'$$,
+  '42501',
+  'resident cannot forge qr_signature on outpass update'
+);
+SELECT audit_tests.reject(
+  $$UPDATE public.outpasses SET signed_kid = 'k-active-1' WHERE id = '20000000-0000-0000-0000-000000000088'$$,
+  '42501',
+  'resident cannot forge signed_kid on outpass update'
+);
+
+-- Unapproved resident cannot see signing_keys.
+SET LOCAL request.jwt.claim.sub = '00000000-0000-0000-0000-000000000006';
+SELECT audit_tests.assert(
+  (SELECT count(*) = 0 FROM public.signing_keys),
+  'unapproved resident cannot read signing_keys'
+);
+
+-- Anon cannot access signing_keys or private tables.
+RESET ROLE;
+SET LOCAL ROLE anon;
+SET LOCAL request.jwt.claim.sub = '';
+SELECT audit_tests.reject(
+  $$SELECT 1 FROM public.signing_keys$$,
+  '42501',
+  'anon cannot read signing_keys'
+);
+SELECT audit_tests.reject(
+  $$SELECT 1 FROM private.push_outbox$$,
+  '42501',
+  'anon cannot read private.push_outbox'
+);
+SELECT audit_tests.reject(
+  $$SELECT 1 FROM private.payment_webhook_events$$,
+  '42501',
+  'anon cannot read private.payment_webhook_events'
+);
+
+-- Table owner confirms resident notification enqueued and deletes cleanly via CASCADE.
+RESET ROLE;
+SELECT audit_tests.assert(
+  EXISTS (
+    SELECT 1 FROM private.push_outbox
+    WHERE notification_id = '30000000-0000-0000-0000-000000000002'
+      AND status = 'pending'
+  ),
+  'resident notification insert enqueues pending row in private.push_outbox'
+);
+DELETE FROM public.notifications WHERE id = '30000000-0000-0000-0000-000000000002';
+SELECT audit_tests.assert(
+  NOT EXISTS (
+    SELECT 1 FROM private.push_outbox
+    WHERE notification_id = '30000000-0000-0000-0000-000000000002'
+  ),
+  'deleting notification cascades to private.push_outbox'
+);
+
+-- service_role has full access to signing_keys, private outbox, webhook events, and outpass signature columns.
+SET LOCAL ROLE service_role;
+SELECT audit_tests.assert(
+  (SELECT count(*) = 2 FROM public.signing_keys),
+  'service_role reads active and retired signing_keys'
+);
+UPDATE private.push_outbox
+SET status = 'sent', attempts = attempts + 1
+WHERE notification_id = '30000000-0000-0000-0000-000000000001';
+SELECT audit_tests.assert(
+  EXISTS (
+    SELECT 1 FROM private.push_outbox
+    WHERE notification_id = '30000000-0000-0000-0000-000000000001'
+      AND status = 'sent' AND attempts = 1
+  ),
+  'service_role updates private.push_outbox'
+);
+UPDATE public.outpasses
+SET qr_signature = 'ed25519-sig-b64', signed_kid = 'k-active-1'
+WHERE id = '20000000-0000-0000-0000-000000000088';
+SELECT audit_tests.assert(
+  EXISTS (
+    SELECT 1 FROM public.outpasses
+    WHERE id = '20000000-0000-0000-0000-000000000088'
+      AND qr_signature = 'ed25519-sig-b64' AND signed_kid = 'k-active-1'
+  ),
+  'service_role writes outpass signature metadata'
+);
+RESET ROLE;
 
 ROLLBACK;

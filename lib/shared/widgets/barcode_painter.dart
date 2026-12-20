@@ -48,6 +48,7 @@ class EncodedBarcodePainter extends CustomPainter {
 
     final paint = Paint()
       ..color = color
+      ..isAntiAlias = false
       ..style = PaintingStyle.fill;
 
     for (final element in elements) {

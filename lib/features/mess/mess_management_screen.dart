@@ -7,6 +7,8 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../core/network/app_error_handler.dart';
 import '../../core/network/app_failure.dart';
 import '../../core/network/external_uri.dart';
+import '../../core/services/offline_sync_service.dart';
+import '../../core/services/student_read_cache.dart';
 import '../../core/services/time_service.dart';
 import '../../core/state/load_state.dart';
 import '../../core/state/refresh_coordinator.dart';
@@ -18,9 +20,14 @@ import '../../shared/widgets/bouncing_button.dart';
 import '../../shared/widgets/page_content.dart';
 
 class MessManagementScreen extends StatefulWidget {
-  const MessManagementScreen({super.key, @visibleForTesting this.client});
+  const MessManagementScreen({
+    super.key,
+    @visibleForTesting this.client,
+    @visibleForTesting this.offlineSyncService,
+  });
 
   final SupabaseClient? client;
+  final OfflineSyncService? offlineSyncService;
 
   @override
   State<MessManagementScreen> createState() => _MessManagementScreenState();
@@ -29,8 +36,12 @@ class MessManagementScreen extends StatefulWidget {
 class _MessManagementScreenState extends State<MessManagementScreen> {
   static final _isoDateFormat = DateFormat('yyyy-MM-dd');
   static final _displayDateFormat = DateFormat('EEEE, MMM d, yyyy');
+  static const _snapshotCollection = 'mess_opt_ins_snapshot';
+  static const _searchCollection = 'mess_opt_ins_residents';
 
   SupabaseClient get _supabase => widget.client ?? Supabase.instance.client;
+  OfflineSyncService get _offlineSync =>
+      widget.offlineSyncService ?? OfflineSyncService.instance;
   final _loadState = LoadStateController();
   late final _refresh = RefreshCoordinator(_loadData);
 
@@ -39,6 +50,7 @@ class _MessManagementScreenState extends State<MessManagementScreen> {
   int _breakfastOptIns = 0;
   int _lunchOptIns = 0;
   int _dinnerOptIns = 0;
+  bool _isShowingOfflineSnapshot = false;
 
   List<Map<String, dynamic>> _optInUsers = [];
   RealtimeChannel? _realtimeChannel;
@@ -155,9 +167,10 @@ class _MessManagementScreenState extends State<MessManagementScreen> {
       _loadState.begin();
     }
     final userId = _supabase.auth.currentUser?.id;
+    final scope = StudentReadCache.scopeFor(_supabase.auth.currentSession);
+    final dateStr = _isoDateFormat.format(selectedDate);
     try {
       if (userId == null) throw const AppSessionExpiredException();
-      final dateStr = _isoDateFormat.format(selectedDate);
 
       final results = await Future.wait([
         _supabase.from('profiles').select('id, name, avatar_url').inFilter(
@@ -240,16 +253,151 @@ class _MessManagementScreenState extends State<MessManagementScreen> {
         _lunchOptIns = ln;
         _dinnerOptIns = dn;
         _optInUsers = optInList;
+        _isShowingOfflineSnapshot = false;
       });
       // The summary remains meaningful when there are no opted-in residents.
       _loadState.succeed();
+      if (scope != null) {
+        unawaited(
+          _persistOfflineSnapshot(
+            scope: scope,
+            dateStr: dateStr,
+            totalResidents: totalResidents,
+            breakfast: bf,
+            lunch: ln,
+            dinner: dn,
+            optInList: optInList,
+          ),
+        );
+      }
     } catch (e) {
+      if (scope != null &&
+          AppFailure.from(e).isConnectionFailure &&
+          await _restoreOfflineSnapshot(
+            scope: scope,
+            dateStr: dateStr,
+            version: version,
+            selectedDate: selectedDate,
+          )) {
+        return;
+      }
       if (mounted &&
           version == _fetchVersion &&
           _selectedDate == selectedDate) {
+        if (_isShowingOfflineSnapshot) {
+          setState(() => _isShowingOfflineSnapshot = false);
+        }
         _loadState.fail(e);
       }
     }
+  }
+
+  Future<void> _persistOfflineSnapshot({
+    required String scope,
+    required String dateStr,
+    required int totalResidents,
+    required int breakfast,
+    required int lunch,
+    required int dinner,
+    required List<Map<String, dynamic>> optInList,
+  }) async {
+    await _offlineSync.upsertSnapshot(
+      scope: scope,
+      collection: _snapshotCollection,
+      rows: [
+        (
+          id: dateStr,
+          searchText: dateStr,
+          payload: {
+            'date': dateStr,
+            'total_residents': totalResidents,
+            'breakfast': breakfast,
+            'lunch': lunch,
+            'dinner': dinner,
+            'opt_ins': optInList,
+          },
+        ),
+      ],
+    );
+    if (optInList.isNotEmpty) {
+      await _offlineSync.upsertSnapshot(
+        scope: scope,
+        collection: _searchCollection,
+        rows: [
+          for (final entry in optInList)
+            (
+              id: '$dateStr:${entry['id']}',
+              searchText:
+                  '$dateStr ${entry['name']} ${(entry['meals'] as List<String>).join(' ')}',
+              payload: entry,
+            ),
+        ],
+      );
+    }
+  }
+
+  Future<bool> _restoreOfflineSnapshot({
+    required String scope,
+    required String dateStr,
+    required int version,
+    required DateTime selectedDate,
+  }) async {
+    final hits = await _offlineSync.searchSnapshot(
+      scope: scope,
+      collection: _snapshotCollection,
+      query: dateStr,
+      limit: 5,
+    );
+    if (!mounted ||
+        version != _fetchVersion ||
+        _selectedDate != selectedDate ||
+        StudentReadCache.scopeFor(_supabase.auth.currentSession) != scope) {
+      return false;
+    }
+    for (final hit in hits) {
+      if (hit.id != dateStr) continue;
+      final data = hit.tryDecodePayload();
+      if (data == null) continue;
+      final total = data['total_residents'];
+      final bf = data['breakfast'];
+      final ln = data['lunch'];
+      final dn = data['dinner'];
+      final rawOptIns = data['opt_ins'];
+      if (total is! int ||
+          bf is! int ||
+          ln is! int ||
+          dn is! int ||
+          rawOptIns is! List) {
+        continue;
+      }
+      final optIns = <Map<String, dynamic>>[];
+      for (final item in rawOptIns) {
+        if (item is! Map) continue;
+        final id = item['id']?.toString() ?? '';
+        final name = item['name']?.toString() ?? 'Unknown Resident';
+        final rawMeals = item['meals'];
+        final meals = rawMeals is List
+            ? rawMeals.map((m) => m.toString()).toList(growable: false)
+            : const <String>[];
+        optIns.add({
+          'id': id,
+          'name': name,
+          'avatar_url': parseHttpsUri(item['avatar_url'])?.toString(),
+          'meals': meals,
+        });
+      }
+      setState(() {
+        _totalResidents = total;
+        _breakfastOptIns = bf;
+        _lunchOptIns = ln;
+        _dinnerOptIns = dn;
+        _optInUsers = optIns;
+        _isShowingOfflineSnapshot = true;
+      });
+      _loadState.succeed();
+      return true;
+    }
+    return false;
   }
 
   Future<void> _selectDate(BuildContext context) async {
@@ -308,6 +456,7 @@ class _MessManagementScreenState extends State<MessManagementScreen> {
       _lunchOptIns = 0;
       _dinnerOptIns = 0;
       _optInUsers = [];
+      _isShowingOfflineSnapshot = false;
     });
     await _fetchData();
   }
@@ -552,6 +701,44 @@ class _MessManagementScreenState extends State<MessManagementScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
+                            if (_isShowingOfflineSnapshot) ...[
+                              Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 10,
+                                ),
+                                margin: const EdgeInsets.only(bottom: 16),
+                                decoration: BoxDecoration(
+                                  color: palette.surface50,
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(color: palette.borderCard),
+                                ),
+                                child: Row(
+                                  children: [
+                                    Icon(
+                                      Icons.cloud_off_rounded,
+                                      size: 18,
+                                      color: palette.ink700,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        'Showing saved offline snapshot. Refresh when online for latest counts.',
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          color: palette.ink700,
+                                        ),
+                                      ),
+                                    ),
+                                    TextButton(
+                                      onPressed: _fetchData,
+                                      child: const Text('Retry'),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
                             // Date Selector
                             MotionEntrance(
                               child: BouncingButton(

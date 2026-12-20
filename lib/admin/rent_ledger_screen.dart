@@ -6,6 +6,8 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../core/network/app_error_handler.dart';
 import '../core/network/app_failure.dart';
+import '../core/services/offline_sync_service.dart';
+import '../core/services/student_read_cache.dart';
 import '../core/services/time_service.dart';
 import '../core/state/admin_actions_bus.dart';
 import '../core/state/load_state.dart';
@@ -20,9 +22,14 @@ import 'rent/rent_ledger_repository.dart';
 import 'rent/rent_ledger_widgets.dart';
 
 class RentLedgerScreen extends StatefulWidget {
-  const RentLedgerScreen({super.key, @visibleForTesting this.adminActionsBus});
+  const RentLedgerScreen({
+    super.key,
+    @visibleForTesting this.adminActionsBus,
+    @visibleForTesting this.offlineSyncService,
+  });
 
   final AdminActionsBus? adminActionsBus;
+  final OfflineSyncService? offlineSyncService;
 
   @override
   State<RentLedgerScreen> createState() => _RentLedgerScreenState();
@@ -30,6 +37,8 @@ class RentLedgerScreen extends StatefulWidget {
 
 class _RentLedgerScreenState extends State<RentLedgerScreen> {
   final _supabase = Supabase.instance.client;
+  OfflineSyncService get _offlineSync =>
+      widget.offlineSyncService ?? OfflineSyncService.instance;
   late final _repository = RentLedgerRepository(
     _supabase,
     adminActionsBus: widget.adminActionsBus,
@@ -40,6 +49,7 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
 
   bool _financeBusy = false;
   bool _requiresFinanceRefresh = false;
+  bool _isShowingOfflineSnapshot = false;
   int _loadRevision = 0;
   int _financeAmbiguityRevision = 0;
   bool get _monthSwitchDisabled => _financeBusy || _isSaving;
@@ -62,7 +72,13 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
     return _selectedDate.year == now.year && _selectedDate.month == now.month;
   }
 
+  static const _snapshotCollection = 'rent_ledger_snapshot';
+  static const _searchCollection = 'rent_ledger_residents';
+
   String _searchQuery = '';
+  String? _ftsSearchKey;
+  Set<String>? _ftsMatchedIds;
+  int _ftsRevision = 0;
   String _selectedStatusFilter = 'all';
   String _selectedFloor = 'All';
 
@@ -78,7 +94,45 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
     if (!mounted) return;
     final next = _searchController.text.trim().toLowerCase();
     if (next == _searchQuery) return;
-    setState(() => _searchQuery = next);
+    final rev = ++_ftsRevision;
+    setState(() {
+      _searchQuery = next;
+      _ftsSearchKey = null;
+      _ftsMatchedIds = null;
+    });
+    if (next.isEmpty || !_offlineSync.isInitialized) return;
+    final scope = StudentReadCache.scopeFor(_supabase.auth.currentSession);
+    if (scope == null) return;
+    unawaited(_runFtsResidentSearch(scope, _currentMonthStr, next, rev));
+  }
+
+  Future<void> _runFtsResidentSearch(
+    String scope,
+    String month,
+    String query,
+    int revision,
+  ) async {
+    final hits = await _offlineSync.searchSnapshot(
+      scope: scope,
+      collection: _searchCollection,
+      query: '$month $query',
+      limit: 200,
+    );
+    if (!mounted ||
+        revision != _ftsRevision ||
+        month != _currentMonthStr ||
+        StudentReadCache.scopeFor(_supabase.auth.currentSession) != scope) {
+      return;
+    }
+    final prefix = '$month:';
+    final matched = <String>{
+      for (final hit in hits)
+        if (hit.id.startsWith(prefix)) hit.id.substring(prefix.length),
+    };
+    setState(() {
+      _ftsSearchKey = '$month\n$query';
+      _ftsMatchedIds = matched;
+    });
   }
 
   void _setupRealtime() {
@@ -166,6 +220,7 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
     if (_monthSwitchDisabled) return;
     _loadState.reset();
     setState(() {
+      _isShowingOfflineSnapshot = false;
       _selectedDate = DateTime(
         _selectedDate.year,
         _selectedDate.month + delta,
@@ -179,6 +234,7 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
     if (_monthSwitchDisabled) return;
     _loadState.reset();
     setState(() {
+      _isShowingOfflineSnapshot = false;
       _selectedDate = TimeService.now();
     });
     unawaited(_fetchData());
@@ -188,6 +244,7 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
     if (!mounted) return;
     final revision = ++_loadRevision;
     final month = _currentMonthStr;
+    final scope = StudentReadCache.scopeFor(_supabase.auth.currentSession);
     _loadState.begin();
     final ambiguityAtStart = _financeAmbiguityRevision;
     try {
@@ -199,18 +256,131 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
         if (ambiguityAtStart == _financeAmbiguityRevision) {
           _requiresFinanceRefresh = false;
         }
+        _isShowingOfflineSnapshot = false;
         _residents = result.residents;
         _currentMonthInvoices
           ..clear()
           ..addAll(result.invoicesByResidentId);
       });
       _loadState.succeed(empty: _residents.isEmpty);
+      if (scope != null) {
+        unawaited(
+          _persistOfflineSnapshot(
+            scope: scope,
+            month: month,
+            residents: result.residents,
+            invoices: result.invoicesByResidentId,
+          ),
+        );
+      }
     } catch (e) {
+      if (scope != null &&
+          AppFailure.from(e).isConnectionFailure &&
+          await _restoreOfflineSnapshot(
+            scope: scope,
+            month: month,
+            revision: revision,
+          )) {
+        return;
+      }
       reportAppError(e, source: 'Admin fetch rent ledger');
       if (mounted && revision == _loadRevision && month == _currentMonthStr) {
+        if (_isShowingOfflineSnapshot) {
+          setState(() => _isShowingOfflineSnapshot = false);
+        }
         _loadState.fail(e);
       }
     }
+  }
+
+  Future<void> _persistOfflineSnapshot({
+    required String scope,
+    required String month,
+    required List<Map<String, dynamic>> residents,
+    required Map<String, Map<String, dynamic>> invoices,
+  }) async {
+    await _offlineSync.upsertSnapshot(
+      scope: scope,
+      collection: _snapshotCollection,
+      rows: [
+        (
+          id: month,
+          searchText: month,
+          payload: {
+            'month': month,
+            'residents': residents,
+            'invoices': invoices,
+          },
+        ),
+      ],
+    );
+    if (residents.isNotEmpty) {
+      await _offlineSync.upsertSnapshot(
+        scope: scope,
+        collection: _searchCollection,
+        rows: [
+          for (final resident in residents)
+            () {
+              final id = (resident['id'] ?? '').toString().trim();
+              final invoice = invoices[id];
+              final status = invoice?['status']?.toString() ?? 'unbilled';
+              return (
+                id: '$month:$id',
+                searchText:
+                    '$month ${resident['name'] ?? ''} ${resident['room_no'] ?? ''} ${resident['bed_no'] ?? ''} $status',
+                payload: {...resident, 'invoice': ?invoice},
+              );
+            }(),
+        ],
+      );
+    }
+  }
+
+  Future<bool> _restoreOfflineSnapshot({
+    required String scope,
+    required String month,
+    required int revision,
+  }) async {
+    final hits = await _offlineSync.searchSnapshot(
+      scope: scope,
+      collection: _snapshotCollection,
+      query: month,
+      limit: 5,
+    );
+    if (!mounted ||
+        revision != _loadRevision ||
+        month != _currentMonthStr ||
+        StudentReadCache.scopeFor(_supabase.auth.currentSession) != scope) {
+      return false;
+    }
+    for (final hit in hits) {
+      if (hit.id != month) continue;
+      final data = hit.tryDecodePayload();
+      if (data == null) continue;
+      final rawResidents = data['residents'];
+      final rawInvoices = data['invoices'];
+      if (rawResidents is! List || rawInvoices is! Map) continue;
+      final residents = <Map<String, dynamic>>[
+        for (final item in rawResidents)
+          if (item is Map) Map<String, dynamic>.from(item),
+      ];
+      final invoices = <String, Map<String, dynamic>>{
+        for (final entry in rawInvoices.entries)
+          if (entry.value is Map)
+            entry.key.toString(): Map<String, dynamic>.from(entry.value as Map),
+      };
+      setState(() {
+        _isShowingOfflineSnapshot = true;
+        _requiresFinanceRefresh = true;
+        _residents = residents;
+        _currentMonthInvoices
+          ..clear()
+          ..addAll(invoices);
+      });
+      _loadState.succeed(empty: _residents.isEmpty);
+      return true;
+    }
+    return false;
   }
 
   Future<void> _runFinanceAction(Future<void> Function() action) async {
@@ -537,6 +707,9 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
       invoicesByResidentId: _currentMonthInvoices,
     );
 
+    final activeFtsIds = _ftsSearchKey == '$_currentMonthStr\n$_searchQuery'
+        ? _ftsMatchedIds
+        : null;
     final filteredResidents = _residents
         .where((r) {
           final residentId = (r['id'] ?? '').toString().trim();
@@ -554,7 +727,8 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
                 name.contains(_searchQuery) ||
                 room.contains(_searchQuery) ||
                 bed.contains(_searchQuery) ||
-                rawBed.contains(_searchQuery);
+                rawBed.contains(_searchQuery) ||
+                (activeFtsIds != null && activeFtsIds.contains(residentId));
             if (!matches) return false;
           }
 
@@ -594,7 +768,41 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
             MotionSwitcher(
               animateSize: true,
               retainOutgoing: false,
-              child: _requiresFinanceRefresh
+              child: _isShowingOfflineSnapshot
+                  ? Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 10,
+                      ),
+                      color: palette.surface50,
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.cloud_off_rounded,
+                            color: palette.ink700,
+                            size: 20,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Showing saved offline snapshot. Refresh when online before making changes.',
+                              style: TextStyle(
+                                color: palette.ink700,
+                                fontSize: 13,
+                              ),
+                            ),
+                          ),
+                          MotionPress(
+                            child: TextButton(
+                              onPressed: _fetchData,
+                              child: const Text('Retry'),
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                  : _requiresFinanceRefresh
                   ? Container(
                       width: double.infinity,
                       padding: const EdgeInsets.symmetric(

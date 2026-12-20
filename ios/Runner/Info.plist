@@ -68,6 +68,8 @@
 	</array>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Sabari's Nest needs access to your photos to upload your profile avatar.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Sabari's Nest needs access to your camera to scan student gate passes and digital ID QR codes.</string>
 	<key>LSApplicationQueriesSchemes</key>
 	<array>
 		<string>tel</string>

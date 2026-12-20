@@ -16,6 +16,7 @@ import '../../core/theme/motion.dart';
 import '../../shared/glass/frosted_glass_card.dart';
 import '../../shared/widgets/app_state_widgets.dart';
 import '../../shared/widgets/page_content.dart';
+import 'gate_scanner_screen.dart';
 import 'outpass_actions.dart';
 import 'outpass_active_pass_view.dart';
 import 'outpass_help_sheet.dart';
@@ -665,6 +666,56 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
                               ),
                             ),
                           ),
+                          if (_isAdmin)
+                            SliverToBoxAdapter(
+                              child: Padding(
+                                padding: const EdgeInsets.fromLTRB(
+                                  20,
+                                  4,
+                                  20,
+                                  8,
+                                ),
+                                child: Align(
+                                  alignment: AlignmentDirectional.centerEnd,
+                                  child: MotionPress(
+                                    child: FilledButton.icon(
+                                      key: const ValueKey('scan-gate-pass-cta'),
+                                      onPressed: () {
+                                        unawaited(
+                                          Navigator.of(context).push(
+                                            MaterialPageRoute<void>(
+                                              builder: (_) => GateScannerScreen(
+                                                client: widget.client,
+                                              ),
+                                            ),
+                                          ),
+                                        );
+                                      },
+                                      style: FilledButton.styleFrom(
+                                        backgroundColor: palette.brand700,
+                                        foregroundColor: palette.onBrand,
+                                        minimumSize: const Size(48, 48),
+                                        shape: RoundedRectangleBorder(
+                                          borderRadius: BorderRadius.circular(
+                                            12,
+                                          ),
+                                        ),
+                                      ),
+                                      icon: const Icon(
+                                        Icons.qr_code_scanner_rounded,
+                                        size: 18,
+                                      ),
+                                      label: const Text(
+                                        'Scan Gate Pass',
+                                        style: TextStyle(
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
                           ..._buildTabSlivers(palette, effectiveTab),
                           const SliverToBoxAdapter(
                             child: SizedBox(height: 100),

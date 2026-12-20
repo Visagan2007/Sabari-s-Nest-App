@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 
 import 'package:crop_image/crop_image.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hostel_admin/core/native/hostel_rust_bridge.dart';
 import 'package:hostel_admin/core/theme/app_theme.dart';
 import 'package:hostel_admin/student/profile/avatar_crop_dialog.dart';
 import 'package:hostel_admin/student/profile/profile_cards.dart';
@@ -29,6 +30,106 @@ Future<Uint8List> _createTestPngBytes(WidgetTester tester) async {
     bytes = data!.buffer.asUint8List();
   });
   return bytes;
+}
+
+class _FakeAvatarRustApi implements HostelRustApi {
+  _FakeAvatarRustApi({this.onOptimize});
+
+  final Future<Uint8List> Function(Uint8List bytes, int maxDimension)?
+  onOptimize;
+  int calls = 0;
+  int? lastMaxDimension;
+
+  @override
+  bool get isNativeAvailable => false;
+
+  @override
+  Future<String> ping() async => 'hostel_core:fake:0.1.0';
+
+  @override
+  Future<Uint8List> optimizeAvatarPng(
+    Uint8List bytes, {
+    int maxDimension = 512,
+  }) async {
+    calls++;
+    lastMaxDimension = maxDimension;
+    final handler = onOptimize;
+    if (handler != null) {
+      return handler(bytes, maxDimension);
+    }
+    return bytes;
+  }
+
+  @override
+  Future<QrVerificationOutcome> verifySignedQr({
+    required String token,
+    required List<QrPublicKeyEntry> keys,
+    List<String> revokedIds = const [],
+    required int nowUnixS,
+    int maxSkewS = 60,
+  }) async =>
+      const QrVerificationOutcome(valid: false, reason: 'native_unavailable');
+
+  @override
+  Future<DecodedBarcodeFrame?> decodeLumaFrame(
+    Uint8List lumaBytes, {
+    required int width,
+    required int height,
+    required int rowStride,
+  }) async => null;
+
+  @override
+  Future<void> initOfflineStore({
+    required String dbPath,
+    required String hexKey,
+    required String accountScope,
+  }) async {}
+
+  @override
+  Future<int> upsertOfflineRecords({
+    required String scope,
+    required String collection,
+    required String rowsJson,
+  }) async => 0;
+
+  @override
+  Future<String> searchOfflineRecords({
+    required String scope,
+    required String collection,
+    required String query,
+    int limit = 20,
+  }) async => '[]';
+
+  @override
+  Future<void> enqueueOfflineMutation({
+    required String scope,
+    required String opId,
+    required String opType,
+    required String payloadJson,
+    required int createdAtMs,
+  }) async {}
+
+  @override
+  Future<String> peekOfflineMutations({
+    required String scope,
+    int limit = 50,
+  }) async => '[]';
+
+  @override
+  Future<void> ackOfflineMutation({
+    required String scope,
+    required String opId,
+  }) async {}
+
+  @override
+  Future<void> wipeOfflineScope({required String scope}) async {}
+
+  @override
+  Future<Uint8List> buildBulkRentLedgerPdf({
+    required String reportJson,
+    required Uint8List fontRegularBytes,
+    required Uint8List fontBoldBytes,
+  }) async => Uint8List(0);
 }
 
 void main() {
@@ -323,5 +424,57 @@ void main() {
         }
       },
     );
+  });
+
+  group('HostelRustBridge.optimizeAvatarPng', () {
+    tearDown(() => HostelRustBridge.overrideForTesting(null));
+
+    testWidgets(
+      'native bridge optimizes valid PNG bytes and rejects corrupt input',
+      (tester) async {
+        final pngBytes = await _createTestPngBytes(tester);
+        await tester.runAsync(() async {
+          final optimized = await HostelRustBridge.instance.optimizeAvatarPng(
+            pngBytes,
+            maxDimension: 512,
+          );
+          expect(optimized.length, greaterThanOrEqualTo(8));
+          expect(optimized.sublist(0, 8), [
+            0x89,
+            0x50,
+            0x4E,
+            0x47,
+            0x0D,
+            0x0A,
+            0x1A,
+            0x0A,
+          ]);
+
+          await expectLater(
+            () => HostelRustBridge.instance.optimizeAvatarPng(
+              Uint8List.fromList([1, 2, 3]),
+              maxDimension: 512,
+            ),
+            throwsA(anything),
+          );
+        });
+      },
+    );
+
+    test('overrideForTesting routes optimizeAvatarPng calls to fake', () async {
+      final expected = Uint8List.fromList([0x89, 0x50, 0x4E, 0x47]);
+      final fake = _FakeAvatarRustApi(
+        onOptimize: (bytes, maxDim) async => expected,
+      );
+      HostelRustBridge.overrideForTesting(fake);
+
+      final result = await HostelRustBridge.instance.optimizeAvatarPng(
+        Uint8List.fromList([9, 8, 7]),
+        maxDimension: 256,
+      );
+      expect(result, expected);
+      expect(fake.calls, 1);
+      expect(fake.lastMaxDimension, 256);
+    });
   });
 }

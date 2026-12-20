@@ -5,6 +5,7 @@ import '../../core/theme/app_theme.dart';
 import '../../shared/glass/frosted_glass_card.dart';
 import '../../shared/utils/bed_number.dart';
 import '../../shared/widgets/barcode_painter.dart';
+import '../../shared/widgets/qr_code_dialog.dart';
 import '../home/curfew_policy.dart';
 
 /// Resident Digital ID pass card embedded on the profile screen.
@@ -15,12 +16,16 @@ class ProfileDigitalIdCard extends StatelessWidget {
     required this.userId,
     required this.roomNo,
     required this.bedNo,
+    this.signedToken,
   });
 
   final String name;
   final String userId;
   final String? roomNo;
   final String? bedNo;
+
+  /// Optional server-signed `SN2.` digital ID token; falls back to `SN-RES:<uid>`.
+  final String? signedToken;
 
   @override
   Widget build(BuildContext context) {
@@ -144,31 +149,82 @@ class ProfileDigitalIdCard extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 12),
-              Container(
-                padding: const EdgeInsets.all(4),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: userId.trim().isEmpty
-                    ? const Icon(
-                        Icons.qr_code_2,
-                        size: 56,
-                        color: Colors.black87,
-                      )
-                    : SizedBox.square(
-                        dimension: 56,
-                        child: CustomPaint(
-                          key: const ValueKey('digital-id-qr-code'),
-                          painter: EncodedBarcodePainter(
-                            data: 'SN-RES:${userId.trim()}',
-                            barcode: Barcode.qrCode(),
-                            color: Colors.black87,
-                            padding: const EdgeInsets.all(2),
+              () {
+                final trimmedSigned = signedToken?.trim() ?? '';
+                final trimmedUserId = userId.trim();
+                final isSignedQr = trimmedSigned.startsWith('SN2.');
+                final qrPayload = isSignedQr
+                    ? trimmedSigned
+                    : (trimmedUserId.isNotEmpty ? 'SN-RES:$trimmedUserId' : '');
+                if (qrPayload.isEmpty) {
+                  return Container(
+                    padding: const EdgeInsets.all(4),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: const Icon(
+                      Icons.qr_code_2,
+                      size: 56,
+                      color: Colors.black87,
+                    ),
+                  );
+                }
+                final qrDimension = isSignedQr ? 76.0 : 56.0;
+                return Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Semantics(
+                      button: true,
+                      label: 'Enlarge digital ID QR code',
+                      child: Tooltip(
+                        message: 'Tap to enlarge QR code',
+                        child: Material(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(8),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(8),
+                            onTap: () => showExpandedQrDialog(
+                              context,
+                              data: qrPayload,
+                              title: 'Digital Resident ID',
+                              subtitle: 'UID: $residentId',
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.all(4),
+                              child: SizedBox.square(
+                                dimension: qrDimension,
+                                child: CustomPaint(
+                                  key: const ValueKey('digital-id-qr-code'),
+                                  painter: EncodedBarcodePainter(
+                                    data: qrPayload,
+                                    barcode: Barcode.qrCode(),
+                                    color: isSignedQr
+                                        ? Colors.black
+                                        : Colors.black87,
+                                    padding: EdgeInsets.all(isSignedQr ? 0 : 2),
+                                  ),
+                                ),
+                              ),
+                            ),
                           ),
                         ),
                       ),
-              ),
+                    ),
+                    if (isSignedQr) ...[
+                      const SizedBox(height: 4),
+                      const Text(
+                        'Tap to enlarge',
+                        style: TextStyle(
+                          color: Colors.white70,
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ],
+                );
+              }(),
             ],
           ),
           const SizedBox(height: 12),

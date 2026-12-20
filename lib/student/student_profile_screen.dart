@@ -6,6 +6,7 @@ import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../core/native/hostel_rust_bridge.dart';
 import '../core/network/app_error_handler.dart';
 import '../core/network/app_failure.dart';
 import '../core/network/external_uri.dart';
@@ -336,13 +337,23 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
     }
 
     try {
+      Uint8List uploadBytes = croppedBytes;
+      try {
+        uploadBytes = await HostelRustBridge.instance.optimizeAvatarPng(
+          croppedBytes,
+        );
+      } catch (_) {
+        uploadBytes = croppedBytes;
+      }
+      if (!mounted || _supabase.auth.currentUser?.id != user.id) return;
+
       final filePath = '${user.id}_avatar.png';
 
       await _supabase.storage
           .from('avatars')
           .uploadBinary(
             filePath,
-            croppedBytes,
+            uploadBytes,
             fileOptions: const FileOptions(
               upsert: true,
               contentType: 'image/png',

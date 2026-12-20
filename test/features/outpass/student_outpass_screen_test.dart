@@ -837,4 +837,88 @@ void main() {
       }
     },
   );
+
+  testWidgets('shows Scan Gate Pass CTA only when _isAdmin is true', (
+    tester,
+  ) async {
+    TimeService.configureForTesting(
+      clock: () => DateTime.utc(2026, 10, 12, 4, 30),
+    );
+    final residentTransport = MockClient((request) async {
+      if (request.url.path.endsWith('/profiles')) {
+        return jsonResponse(request, {
+          'name': 'Resident',
+          'role': 'student',
+          'room_no': '101',
+          'bed_no': '1',
+          'avatar_url': null,
+        });
+      }
+      return jsonResponse(request, <Object>[]);
+    });
+    final adminTransport = MockClient((request) async {
+      if (request.url.path.endsWith('/profiles')) {
+        return jsonResponse(request, {
+          'name': 'Warden Admin',
+          'role': 'admin',
+          'room_no': null,
+          'bed_no': null,
+          'avatar_url': null,
+        });
+      }
+      return jsonResponse(request, <Object>[]);
+    });
+
+    late SupabaseClient residentInner;
+    late SupabaseClient adminInner;
+    await tester.runAsync(() async {
+      residentInner = await createClient(residentTransport);
+      adminInner = await createClient(adminTransport, userId: adminId);
+    });
+    final residentClient = _TestSupabaseClient(residentInner);
+    final adminClient = _TestSupabaseClient(adminInner);
+
+    try {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.light),
+          home: StudentOutpassScreen(client: residentClient),
+        ),
+      );
+      await waitUntil(
+        tester,
+        () => find.text('No Active Gate Pass').evaluate().isNotEmpty,
+      );
+      expect(find.text('Scan Gate Pass'), findsNothing);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.light),
+          home: StudentOutpassScreen(client: adminClient),
+        ),
+      );
+      await waitUntil(
+        tester,
+        () => find
+            .text('No students have active gate passes.')
+            .evaluate()
+            .isNotEmpty,
+      );
+      await tester.pumpAndSettle();
+      final cta = find.text('Scan Gate Pass');
+      expect(cta, findsOneWidget);
+      expect(
+        tester.getSize(find.byKey(const ValueKey('scan-gate-pass-cta'))).height,
+        greaterThanOrEqualTo(48),
+      );
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.runAsync(() async {
+        await residentInner.dispose();
+        await adminInner.dispose();
+        residentTransport.close();
+        adminTransport.close();
+      });
+    }
+  });
 }

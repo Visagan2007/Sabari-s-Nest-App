@@ -6,6 +6,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../network/app_error_handler.dart';
+import 'offline_sync_service.dart';
 
 /// Small, best-effort snapshots of successful resident reads. Each feature has
 /// one encrypted slot on native platforms and one in-memory slot on the web.
@@ -14,8 +15,11 @@ class StudentReadCache {
     DateTime Function()? clock,
     FlutterSecureStorage? storage,
     this.storageTimeout = const Duration(seconds: 2),
+    Future<void> Function(String scope)? onClearScope,
   }) : _clock = clock ?? DateTime.now,
-       _storage = storage ?? defaultStorage;
+       _storage = storage ?? defaultStorage,
+       _onClearScope =
+           onClearScope ?? OfflineSyncService.instance.wipeScopeIfInitialized;
 
   static final instance = StudentReadCache();
   static const requestTimeout = Duration(seconds: 8);
@@ -35,6 +39,7 @@ class StudentReadCache {
   final DateTime Function() _clock;
   final FlutterSecureStorage _storage;
   final Duration storageTimeout;
+  final Future<void> Function(String scope) _onClearScope;
   final _memory = <String, String>{};
   final _writes = <String, Future<void>>{};
 
@@ -161,6 +166,11 @@ class StudentReadCache {
 
   Future<void> clearScope(String scope) async {
     await Future.wait([for (final key in _keys) remove(scope, key)]);
+    try {
+      await _onClearScope(scope);
+    } catch (error) {
+      reportAppError(error, source: 'Offline cache scope wipe');
+    }
   }
 
   static String _slot(String key) {

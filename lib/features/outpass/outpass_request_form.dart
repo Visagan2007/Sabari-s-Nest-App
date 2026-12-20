@@ -27,6 +27,9 @@ class NewOutpassRequestForm extends StatefulWidget {
   final bool enabled;
   final SupabaseClient? client;
 
+  /// Optional server-issued `SN2.` pass envelope embedded into `qr_code_data`.
+  final String? signedQrToken;
+
   const NewOutpassRequestForm({
     super.key,
     required this.profile,
@@ -36,6 +39,7 @@ class NewOutpassRequestForm extends StatefulWidget {
     required this.onSubmitted,
     this.enabled = true,
     this.client,
+    this.signedQrToken,
   });
 
   @override
@@ -436,16 +440,19 @@ class _NewOutpassRequestFormState extends State<NewOutpassRequestForm> {
       return;
     }
 
-    final qrPayload = json.encode({
-      'student_id': user.id,
-      'student_name': _nonEmptyText(widget.profile?['name'], 'Unknown'),
-      'room_no': widget.profile?['room_no']?.toString().trim() ?? '',
-      'destination': destination,
-      'departure': departure.toIso8601String(),
-      'return': returnDt.toIso8601String(),
-      'leave_type': leaveType,
-      'issued_at': nowUtc.toIso8601String(),
-    });
+    final explicitSignedToken = widget.signedQrToken?.trim() ?? '';
+    final qrPayload = explicitSignedToken.startsWith('SN2.')
+        ? explicitSignedToken
+        : json.encode({
+            'student_id': user.id,
+            'student_name': _nonEmptyText(widget.profile?['name'], 'Unknown'),
+            'room_no': widget.profile?['room_no']?.toString().trim() ?? '',
+            'destination': destination,
+            'departure': departure.toIso8601String(),
+            'return': returnDt.toIso8601String(),
+            'leave_type': leaveType,
+            'issued_at': nowUtc.toIso8601String(),
+          });
 
     final palette = AppPalette.of(context);
 

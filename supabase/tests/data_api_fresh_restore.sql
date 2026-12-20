@@ -53,6 +53,7 @@ BEGIN
       WHEN 'ticket_comments' THEN ARRAY['SELECT', 'INSERT']
       WHEN 'ticket_activity' THEN ARRAY['SELECT', 'INSERT']
       WHEN 'mess_opt_ins' THEN ARRAY['SELECT', 'INSERT', 'DELETE']
+      WHEN 'signing_keys' THEN ARRAY['SELECT']
       ELSE ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE'] END;
     FOREACH operation IN ARRAY ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'] LOOP
       IF has_table_privilege('anon', tbl.oid, operation) THEN
