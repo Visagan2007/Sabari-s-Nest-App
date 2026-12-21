@@ -318,7 +318,7 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
       var activeQuery = _supabase
           .from('outpasses')
           .select(
-            'id, student_id, status, destination, purpose, leave_type, departure_time, return_time, created_at, profiles!outpasses_student_id_fkey(name, room_no)',
+            'id, student_id, status, destination, purpose, leave_type, departure_time, return_time, created_at, qr_code_data, qr_signature, signed_kid, profiles!outpasses_student_id_fkey(name, room_no)',
           )
           .or(
             'status.eq.pending,status.eq.approved,status.eq.Pending,status.eq.Approved',

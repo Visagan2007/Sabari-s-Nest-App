@@ -559,7 +559,7 @@ fn validate_and_truncate(item: &OutboxItem) -> Option<(Uuid, &str, &str)> {
     ))
 }
 
-fn truncate_utf8(input: &str, max_bytes: usize) -> &str {
+pub(crate) fn truncate_utf8(input: &str, max_bytes: usize) -> &str {
     if input.len() <= max_bytes {
         return input;
     }
@@ -632,29 +632,50 @@ pub async fn run_listener_loop<S: PushOutboxStore>(
     fallback_interval: Duration,
     shutdown: CancellationToken,
 ) {
+    let drain_shutdown = shutdown.clone();
+    run_pg_notify_listener_loop(
+        db_url,
+        PUSH_OUTBOX_CHANNEL,
+        fallback_interval,
+        shutdown,
+        || drain_backlog(&dispatcher, &store, &drain_shutdown),
+    )
+    .await;
+}
+
+pub(crate) async fn run_pg_notify_listener_loop<F, Fut>(
+    db_url: String,
+    channel: &'static str,
+    fallback_interval: Duration,
+    shutdown: CancellationToken,
+    mut drain: F,
+) where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = ()>,
+{
     let mut reconnect_backoff = INITIAL_RECONNECT_BACKOFF;
     let mut ticker = tokio::time::interval(fallback_interval);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     // Drain any items already queued before starting the listener stream.
-    drain_backlog(&dispatcher, &store, &shutdown).await;
+    drain().await;
 
     while !shutdown.is_cancelled() {
         let listener_res = tokio::select! {
             biased;
             _ = shutdown.cancelled() => return,
-            res = connect_listener(&db_url) => res,
+            res = connect_listener(&db_url, channel) => res,
         };
         let mut listener = match listener_res {
             Ok(listener) => {
                 reconnect_backoff = INITIAL_RECONNECT_BACKOFF;
-                tracing::info!(channel = PUSH_OUTBOX_CHANNEL, "Connected PgListener");
-                drain_backlog(&dispatcher, &store, &shutdown).await;
+                tracing::info!(channel, "Connected PgListener");
+                drain().await;
                 listener
             }
             Err(()) => {
                 tracing::warn!(
-                    channel = PUSH_OUTBOX_CHANNEL,
+                    channel,
                     backoff_secs = reconnect_backoff.as_secs(),
                     "PgListener connect failed; retrying after backoff"
                 );
@@ -662,7 +683,7 @@ pub async fn run_listener_loop<S: PushOutboxStore>(
                     biased;
                     _ = shutdown.cancelled() => return,
                     _ = ticker.tick() => {
-                        drain_backlog(&dispatcher, &store, &shutdown).await;
+                        drain().await;
                     }
                     _ = tokio::time::sleep(reconnect_backoff) => {}
                 }
@@ -676,16 +697,16 @@ pub async fn run_listener_loop<S: PushOutboxStore>(
                 biased;
                 _ = shutdown.cancelled() => return,
                 _ = ticker.tick() => {
-                    drain_backlog(&dispatcher, &store, &shutdown).await;
+                    drain().await;
                 }
                 notification = listener.recv() => {
                     match notification {
                         Ok(_) => {
-                            drain_backlog(&dispatcher, &store, &shutdown).await;
+                            drain().await;
                         }
                         Err(_) => {
                             tracing::warn!(
-                                channel = PUSH_OUTBOX_CHANNEL,
+                                channel,
                                 "PgListener stream interrupted; reconnecting"
                             );
                             break;
@@ -697,8 +718,8 @@ pub async fn run_listener_loop<S: PushOutboxStore>(
     }
 }
 
-async fn connect_listener(db_url: &str) -> Result<PgListener, ()> {
+async fn connect_listener(db_url: &str, channel: &str) -> Result<PgListener, ()> {
     let mut listener = PgListener::connect(db_url).await.map_err(|_| ())?;
-    listener.listen(PUSH_OUTBOX_CHANNEL).await.map_err(|_| ())?;
+    listener.listen(channel).await.map_err(|_| ())?;
     Ok(listener)
 }

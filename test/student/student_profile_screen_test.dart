@@ -10,6 +10,9 @@ import 'package:hostel_admin/core/native/hostel_rust_bridge.dart';
 import 'package:hostel_admin/core/network/app_connectivity.dart';
 import 'package:hostel_admin/core/network/app_error_handler.dart';
 import 'package:hostel_admin/core/theme/app_theme.dart';
+import 'package:hostel_admin/features/outpass/digital_id_token_service.dart';
+import 'package:hostel_admin/shared/widgets/barcode_painter.dart';
+import 'package:hostel_admin/student/profile/profile_digital_id_card.dart';
 import 'package:hostel_admin/student/student_profile_screen.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -182,6 +185,7 @@ void main() {
             storageDeletes.add(request);
             return jsonResponse(request, [
               {'name': '${userId}_avatar.png'},
+              {'name': '${userId}_avatar_thumb.png'},
             ]);
           }
           if (request.url.path.endsWith('/profiles')) {
@@ -208,7 +212,10 @@ void main() {
         expect(storageDeletes, hasLength(1));
         final body =
             jsonDecode(storageDeletes.single.body) as Map<String, dynamic>;
-        expect(body['prefixes'], ['${userId}_avatar.png']);
+        expect(body['prefixes'], [
+          '${userId}_avatar.png',
+          '${userId}_avatar_thumb.png',
+        ]);
         expect(find.text('Profile photo removed.'), findsOneWidget);
       } finally {
         await closeSupabase(tester, transport);
@@ -561,6 +568,7 @@ void main() {
             await storageGate.future;
             return jsonResponse(request, [
               {'name': '${userId}_avatar.png'},
+              {'name': '${userId}_avatar_thumb.png'},
             ]);
           }
           if (request.url.path.endsWith('/profiles')) {
@@ -740,10 +748,10 @@ void main() {
   );
 
   testWidgets(
-    'StudentProfileScreen optimizes cropped avatar via Rust bridge and falls back cleanly on error',
+    'StudentProfileScreen optimizes raw RGBA avatar via Rust bridge, uploads thumb in parallel, and handles fallbacks',
     (tester) async {
       final pngBytes = await createTestPngBytes(tester);
-      final optimizedMarker = Uint8List.fromList([
+      final optimizedFullMarker = Uint8List.fromList([
         0x89,
         0x50,
         0x4E,
@@ -757,20 +765,43 @@ void main() {
         3,
         4,
       ]);
-      final uploadedBodies = <Uint8List>[];
-      final uploadedHeaders = <String>[];
-      final uploadedPaths = <String>[];
+      final optimizedThumbMarker = Uint8List.fromList([
+        0x89,
+        0x50,
+        0x4E,
+        0x47,
+        0x0D,
+        0x0A,
+        0x1A,
+        0x0A,
+        5,
+        6,
+      ]);
+      final uploads = <String, Uint8List>{};
+      final uploadedHeaders = <String, String>{};
+      final patchedAvatarUrls = <String>[];
       var bridgeCalls = 0;
       var shouldThrow = false;
-      Uint8List? lastBridgeInput;
+      var failThumbUpload = false;
+      int? lastWidth;
+      int? lastHeight;
+      int? lastRgbaLen;
 
       HostelRustBridge.overrideForTesting(
         _FakeAvatarBridge(
-          onOptimize: (bytes, maxDim) async {
+          onOptimizeRgba: (rgbaBytes, width, height, maxDim, thumbDim) async {
             bridgeCalls++;
-            lastBridgeInput = bytes;
+            lastWidth = width;
+            lastHeight = height;
+            lastRgbaLen = rgbaBytes.length;
+            expect(maxDim, 512);
+            expect(thumbDim, 128);
+            expect(rgbaBytes.length, width * height * 4);
             if (shouldThrow) throw StateError('corrupt image');
-            return optimizedMarker;
+            return AvatarAssetPair(
+              fullPng: optimizedFullMarker,
+              thumbPng: optimizedThumbMarker,
+            );
           },
         ),
       );
@@ -780,16 +811,19 @@ void main() {
         handler: (request) async {
           if (request.url.path.contains('/storage/v1/object/avatars/') &&
               request.method == 'POST') {
-            uploadedPaths.add(request.url.path);
+            final name = request.url.pathSegments.last;
+            if (failThumbUpload && name.endsWith('_avatar_thumb.png')) {
+              return jsonResponse(request, {'error': 'Forbidden'}, status: 403);
+            }
             final part = _extractMultipartFile(request);
-            uploadedHeaders.add(part.header);
-            uploadedBodies.add(part.bytes);
-            return jsonResponse(request, {
-              'Key': 'avatars/${userId}_avatar.png',
-            });
+            uploadedHeaders[name] = part.header;
+            uploads[name] = part.bytes;
+            return jsonResponse(request, {'Key': 'avatars/$name'});
           }
           if (request.url.path.endsWith('/profiles') &&
               request.method == 'PATCH') {
+            final body = jsonDecode(request.body) as Map<String, dynamic>;
+            patchedAvatarUrls.add(body['avatar_url'] as String);
             return jsonResponse(request, {'id': userId});
           }
           if (request.url.path.endsWith('/profiles')) {
@@ -799,7 +833,7 @@ void main() {
         },
       );
 
-      Future<void> uploadOnce(int expectedUploads) async {
+      Future<void> uploadOnce(int expectedPatches) async {
         await tester.tap(find.byType(CircleAvatar).first);
         await tester.pumpAndSettle();
         await tester.tap(find.text('Change Photo'));
@@ -819,9 +853,9 @@ void main() {
         await tester.runAsync(() => Future<void>.delayed(Duration.zero));
         await tester.pump(const Duration(milliseconds: 200));
         await tester.pump(const Duration(milliseconds: 300));
-        final uploadWatch = Stopwatch()..start();
-        while (uploadedBodies.length < expectedUploads &&
-            uploadWatch.elapsed < const Duration(seconds: 5)) {
+        final patchWatch = Stopwatch()..start();
+        while (patchedAvatarUrls.length < expectedPatches &&
+            patchWatch.elapsed < const Duration(seconds: 5)) {
           await tester.runAsync(() => Future<void>.delayed(Duration.zero));
           await tester.pump(const Duration(milliseconds: 30));
         }
@@ -836,31 +870,163 @@ void main() {
         );
         await waitForFinder(tester, find.text('Ananya'));
 
-        // 1) Bridge succeeds -> uploads optimized bytes to *_avatar.png.
+        // 1) Bridge succeeds -> uploads full & thumb in parallel and sets has_thumb=1.
         await uploadOnce(1);
         expect(bridgeCalls, 1);
-        expect(uploadedPaths.single, endsWith('/${userId}_avatar.png'));
+        expect(lastWidth, greaterThan(0));
+        expect(lastHeight, greaterThan(0));
+        expect(lastRgbaLen, lastWidth! * lastHeight! * 4);
+        expect(uploads.keys, {
+          '${userId}_avatar.png',
+          '${userId}_avatar_thumb.png',
+        });
+        expect(uploads['${userId}_avatar.png'], optimizedFullMarker);
+        expect(uploads['${userId}_avatar_thumb.png'], optimizedThumbMarker);
         expect(
-          uploadedHeaders.single.toLowerCase(),
+          uploadedHeaders['${userId}_avatar.png']!.toLowerCase(),
           contains('content-type: image/png'),
         );
-        expect(uploadedBodies.single, optimizedMarker);
+        expect(
+          uploadedHeaders['${userId}_avatar_thumb.png']!.toLowerCase(),
+          contains('content-type: image/png'),
+        );
+        expect(
+          Uri.parse(patchedAvatarUrls.last).queryParameters['has_thumb'],
+          '1',
+        );
 
+        uploads.clear();
         ScaffoldMessenger.of(tester.element(find.byType(StudentProfileScreen)))
             .clearSnackBars();
         await tester.pumpAndSettle();
 
-        // 2) Bridge throws -> falls back cleanly to original croppedBytes.
-        shouldThrow = true;
+        // 2) Bridge succeeds, thumb upload fails (older backend RLS) -> saves URL without has_thumb.
+        failThumbUpload = true;
         await uploadOnce(2);
         expect(bridgeCalls, 2);
-        expect(uploadedPaths.last, endsWith('/${userId}_avatar.png'));
+        expect(uploads.keys, {'${userId}_avatar.png'});
         expect(
-          uploadedHeaders.last.toLowerCase(),
-          contains('content-type: image/png'),
+          Uri.parse(patchedAvatarUrls.last).queryParameters,
+          isNot(contains('has_thumb')),
         );
-        expect(uploadedBodies.last, lastBridgeInput);
-        expect(uploadedBodies.last.isNotEmpty, isTrue);
+
+        uploads.clear();
+        failThumbUpload = false;
+        ScaffoldMessenger.of(tester.element(find.byType(StudentProfileScreen)))
+            .clearSnackBars();
+        await tester.pumpAndSettle();
+
+        // 3) Bridge throws -> falls back to Dart PNG encode, uploads full only without has_thumb.
+        shouldThrow = true;
+        await uploadOnce(3);
+        expect(bridgeCalls, 3);
+        expect(uploads.keys, {'${userId}_avatar.png'});
+        expect(uploads['${userId}_avatar.png']!.sublist(0, 8), [
+          0x89,
+          0x50,
+          0x4E,
+          0x47,
+          0x0D,
+          0x0A,
+          0x1A,
+          0x0A,
+        ]);
+        expect(
+          Uri.parse(patchedAvatarUrls.last).queryParameters,
+          isNot(contains('has_thumb')),
+        );
+      } finally {
+        await closeSupabase(tester, transport);
+      }
+    },
+  );
+
+  testWidgets(
+    'StudentProfileScreen passes signedToken to ProfileDigitalIdCard for approved resident and falls back when unapproved or null',
+    (tester) async {
+      final nowUnix = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
+      final signedToken =
+          'SN2.${base64UrlEncode(utf8.encode(jsonEncode({'v': 2, 'kind': 'id', 'sub': userId, 'kid': 'k-1', 'nbf': nowUnix - 10, 'exp': nowUnix + 86400}))).replaceAll('=', '')}.mocksig';
+      var isApproved = true;
+      String? profileSelect;
+      final tokenHttp = MockClient(
+        (req) async => http.Response(
+          jsonEncode({'token': signedToken, 'kid': 'k-1'}),
+          200,
+        ),
+      );
+      addTearDown(tokenHttp.close);
+
+      final transport = await initializeSupabase(
+        tester,
+        handler: (request) async {
+          if (request.url.path.endsWith('/profiles')) {
+            profileSelect = request.url.queryParameters['select'];
+            return jsonResponse(request, {
+              'name': 'Ananya',
+              'role': 'student',
+              'room_no': '204',
+              'bed_no': '1',
+              'is_approved': isApproved,
+            });
+          }
+          return jsonResponse(request, <Object>[]);
+        },
+      );
+
+      final tokenService = DigitalIdTokenService(
+        httpClient: tokenHttp,
+        workerBaseUrl: 'https://worker.example.com',
+      );
+
+      try {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: StudentProfileScreen(digitalIdTokenService: tokenService),
+          ),
+        );
+        await waitForFinder(tester, find.text('Ananya'));
+        expect(profileSelect, contains('is_approved'));
+
+        await tester.ensureVisible(find.text('View Resident Digital ID Pass'));
+        await tester.tap(find.text('View Resident Digital ID Pass'));
+        await tester.pumpAndSettle();
+
+        final card = tester.widget<ProfileDigitalIdCard>(
+          find.byType(ProfileDigitalIdCard),
+        );
+        expect(card.signedToken, signedToken);
+        final qrPaint = tester.widget<CustomPaint>(
+          find.byKey(const ValueKey('digital-id-qr-code')),
+        );
+        expect((qrPaint.painter as EncodedBarcodePainter).data, signedToken);
+        expect(find.text('Tap to enlarge'), findsOneWidget);
+
+        // Unapproved resident clears signedToken and falls back to SN-RES:<uid>.
+        isApproved = false;
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpWidget(
+          MaterialApp(
+            home: StudentProfileScreen(digitalIdTokenService: tokenService),
+          ),
+        );
+        await waitForFinder(tester, find.text('Ananya'));
+        await tester.ensureVisible(find.text('View Resident Digital ID Pass'));
+        await tester.tap(find.text('View Resident Digital ID Pass'));
+        await tester.pumpAndSettle();
+
+        final unapprovedCard = tester.widget<ProfileDigitalIdCard>(
+          find.byType(ProfileDigitalIdCard),
+        );
+        expect(unapprovedCard.signedToken, isNull);
+        final fallbackQr = tester.widget<CustomPaint>(
+          find.byKey(const ValueKey('digital-id-qr-code')),
+        );
+        expect(
+          (fallbackQr.painter as EncodedBarcodePainter).data,
+          'SN-RES:$userId',
+        );
+        expect(find.text('Tap to enlarge'), findsNothing);
       } finally {
         await closeSupabase(tester, transport);
       }
@@ -869,13 +1035,28 @@ void main() {
 }
 
 class _FakeAvatarBridge implements HostelRustApi {
-  _FakeAvatarBridge({required this.onOptimize});
+  _FakeAvatarBridge({required this.onOptimizeRgba});
 
-  final Future<Uint8List> Function(Uint8List bytes, int maxDimension)
-  onOptimize;
+  final Future<AvatarAssetPair> Function(
+    Uint8List rgbaBytes,
+    int width,
+    int height,
+    int maxDimension,
+    int thumbDimension,
+  )
+  onOptimizeRgba;
 
   @override
   bool get isNativeAvailable => false;
+
+  @override
+  bool get isComputeAvailable => true;
+
+  @override
+  bool get isOfflineStoreAvailable => false;
+
+  @override
+  Future<bool> ensureComputeAvailable() async => true;
 
   @override
   Future<String> ping() async => 'hostel_core:fake:0.1.0';
@@ -884,7 +1065,23 @@ class _FakeAvatarBridge implements HostelRustApi {
   Future<Uint8List> optimizeAvatarPng(
     Uint8List bytes, {
     int maxDimension = 512,
-  }) => onOptimize(bytes, maxDimension);
+  }) async => bytes;
+
+  @override
+  Future<AvatarAssetPair> optimizeAvatarRgba({
+    required Uint8List rgbaBytes,
+    required int width,
+    required int height,
+    int maxDimension = 512,
+    int thumbDimension = 128,
+  }) => onOptimizeRgba(rgbaBytes, width, height, maxDimension, thumbDimension);
+
+  @override
+  Future<AvatarAssetPair> optimizeAvatarPngPair(
+    Uint8List bytes, {
+    int maxDimension = 512,
+    int thumbDimension = 128,
+  }) async => AvatarAssetPair(fullPng: bytes, thumbPng: bytes);
 
   @override
   Future<QrVerificationOutcome> verifySignedQr({
@@ -905,6 +1102,18 @@ class _FakeAvatarBridge implements HostelRustApi {
   }) async => null;
 
   @override
+  Future<DecodedBarcodeFrame?> decodeBgraFrame(
+    Uint8List bgraBytes, {
+    required int width,
+    required int height,
+    required int rowStride,
+    int? cropLeft,
+    int? cropTop,
+    int? cropWidth,
+    int? cropHeight,
+  }) async => null;
+
+  @override
   Future<void> initOfflineStore({
     required String dbPath,
     required String hexKey,
@@ -919,6 +1128,13 @@ class _FakeAvatarBridge implements HostelRustApi {
   }) async => 0;
 
   @override
+  Future<int> upsertOfflineRecordsTyped({
+    required String scope,
+    required String collection,
+    required List<OfflineRecordInput> rows,
+  }) async => 0;
+
+  @override
   Future<String> searchOfflineRecords({
     required String scope,
     required String collection,
@@ -927,7 +1143,38 @@ class _FakeAvatarBridge implements HostelRustApi {
   }) async => '[]';
 
   @override
+  Future<List<OfflineRecordHit>> searchOfflineRecordsTyped({
+    required String scope,
+    required String collection,
+    required String query,
+    int limit = 20,
+  }) async => const [];
+
+  @override
+  Future<OfflineRecordHit?> getOfflineRecordExact({
+    required String scope,
+    required String collection,
+    required String recordId,
+  }) async => null;
+
+  @override
+  Future<void> deleteOfflineRecord({
+    required String scope,
+    required String collection,
+    required String recordId,
+  }) async {}
+
+  @override
   Future<void> enqueueOfflineMutation({
+    required String scope,
+    required String opId,
+    required String opType,
+    required String payloadJson,
+    required int createdAtMs,
+  }) async {}
+
+  @override
+  Future<void> replaceOfflineMutation({
     required String scope,
     required String opId,
     required String opType,
@@ -956,6 +1203,16 @@ class _FakeAvatarBridge implements HostelRustApi {
     required Uint8List fontRegularBytes,
     required Uint8List fontBoldBytes,
   }) async => Uint8List(0);
+
+  @override
+  Future<Uint8List> buildReceiptPdf({
+    required String receiptJson,
+    required Uint8List fontRegularBytes,
+    required Uint8List fontBoldBytes,
+  }) async => Uint8List(0);
+
+  @override
+  Future<String> exportRentLedgerCsv(List<LedgerCsvRowInput> rows) async => '';
 }
 
 ({String header, Uint8List bytes}) _extractMultipartFile(http.Request request) {

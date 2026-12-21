@@ -116,4 +116,102 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  group('AppAvatar thumbnail resolution', () {
+    test('resolveAvatarUri rewrites *_avatar.png only when <=128px and has_thumb=1', () {
+      final tagged = Uri.parse(
+        'https://cdn.example.com/storage/v1/object/public/avatars/uid_avatar.png?t=123&has_thumb=1',
+      );
+      expect(
+        AppAvatar.resolveAvatarUri(tagged, 128).toString(),
+        'https://cdn.example.com/storage/v1/object/public/avatars/uid_avatar_thumb.png?t=123&has_thumb=1',
+      );
+      expect(
+        AppAvatar.resolveAvatarUri(tagged, 128.1).toString(),
+        tagged.toString(),
+      );
+
+      final legacy = Uri.parse(
+        'https://cdn.example.com/storage/v1/object/public/avatars/uid_avatar.png?t=123',
+      );
+      expect(
+        AppAvatar.resolveAvatarUri(legacy, 80).toString(),
+        legacy.toString(),
+      );
+
+      final thumbOff = Uri.parse(
+        'https://cdn.example.com/storage/v1/object/public/avatars/uid_avatar.png?t=123&has_thumb=0',
+      );
+      expect(
+        AppAvatar.resolveAvatarUri(thumbOff, 80).toString(),
+        thumbOff.toString(),
+      );
+
+      final nonAvatar = Uri.parse(
+        'https://cdn.example.com/storage/v1/object/public/avatars/custom.png?has_thumb=1',
+      );
+      expect(
+        AppAvatar.resolveAvatarUri(nonAvatar, 80).toString(),
+        nonAvatar.toString(),
+      );
+
+      final alreadyThumb = Uri.parse(
+        'https://cdn.example.com/storage/v1/object/public/avatars/uid_avatar_thumb.png?t=123&has_thumb=1',
+      );
+      expect(
+        AppAvatar.resolveAvatarUri(alreadyThumb, 80).toString(),
+        alreadyThumb.toString(),
+      );
+    });
+
+    testWidgets(
+      'AppAvatar switches to _avatar_thumb.png when radius * dpr <= 64 and leaves legacy URLs untouched',
+      (tester) async {
+        const taggedUrl =
+            'https://cdn.example.com/storage/v1/object/public/avatars/uid_avatar.png?t=123&has_thumb=1';
+        const legacyUrl =
+            'https://cdn.example.com/storage/v1/object/public/avatars/uid_avatar.png?t=123';
+
+        await tester.pumpWidget(
+          const MaterialApp(
+            home: MediaQuery(
+              data: MediaQueryData(devicePixelRatio: 2),
+              child: Scaffold(
+                body: Column(
+                  children: [
+                    // radius 32 * dpr 2 = 64 => 128px (exact boundary -> thumb)
+                    AppAvatar(name: 'T', radius: 32, imageUrl: taggedUrl),
+                    // radius 33 * dpr 2 = 66 => 132px (above boundary -> full)
+                    AppAvatar(name: 'F', radius: 33, imageUrl: taggedUrl),
+                    // legacy URL without has_thumb=1 -> stays full even at 80px
+                    AppAvatar(name: 'L', radius: 20, imageUrl: legacyUrl),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+
+        final avatars = tester
+            .widgetList<CircleAvatar>(find.byType(CircleAvatar))
+            .toList();
+        final thumbProvider =
+            (avatars[0].foregroundImage! as ResizeImage).imageProvider
+                as NetworkImage;
+        final fullProvider =
+            (avatars[1].foregroundImage! as ResizeImage).imageProvider
+                as NetworkImage;
+        final legacyProvider =
+            (avatars[2].foregroundImage! as ResizeImage).imageProvider
+                as NetworkImage;
+
+        expect(
+          thumbProvider.url,
+          'https://cdn.example.com/storage/v1/object/public/avatars/uid_avatar_thumb.png?t=123&has_thumb=1',
+        );
+        expect(fullProvider.url, taggedUrl);
+        expect(legacyProvider.url, legacyUrl);
+      },
+    );
+  });
 }

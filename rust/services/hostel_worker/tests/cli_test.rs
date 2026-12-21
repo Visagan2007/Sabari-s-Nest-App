@@ -299,7 +299,8 @@ async fn rotate_signing_key_generates_distinct_keys_verifiable_by_hostel_core() 
         vec![],
         now,
         60,
-    );
+    )
+    .await;
     assert!(outcome.valid);
     assert_eq!(outcome.reason, "ok");
 
@@ -701,7 +702,8 @@ async fn postgres_cli_end_to_end_when_test_db_url_set() {
         vec![],
         now.timestamp(),
         60,
-    );
+    )
+    .await;
     assert!(verification.valid);
 
     // 2. Export ledger CSV & verify formula injection neutralization

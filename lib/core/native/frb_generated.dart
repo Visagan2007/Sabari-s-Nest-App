@@ -5,9 +5,11 @@
 
 import 'api.dart';
 import 'api/bulk_pdf.dart';
+import 'api/csv_export.dart';
 import 'api/imaging.dart';
 import 'api/offline_store.dart';
 import 'api/qr_crypto.dart';
+import 'api/receipt_pdf.dart';
 import 'api/scanner.dart';
 
 import 'dart:async';
@@ -80,7 +82,7 @@ class HostelRustCore
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => -1430831351;
+  int get rustContentHash => -14497772;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -103,7 +105,21 @@ abstract class HostelRustCoreApi extends BaseApi {
     required List<int> fontBoldBytes,
   });
 
+  Future<Uint8List> crateApiReceiptPdfBuildReceiptPdf({
+    required String receiptJson,
+    required List<int> fontRegularBytes,
+    required List<int> fontBoldBytes,
+  });
+
   Future<String> crateApiCoreHealthPing();
+
+  Future<DecodedBarcodeFrame?> crateApiScannerDecodeBgraFrame({
+    required List<int> bgraBytes,
+    required int width,
+    required int height,
+    required int rowStride,
+    ScanCropRect? crop,
+  });
 
   Future<DecodedBarcodeFrame?> crateApiScannerDecodeLumaFrame({
     required List<int> lumaBytes,
@@ -112,12 +128,28 @@ abstract class HostelRustCoreApi extends BaseApi {
     required int rowStride,
   });
 
+  Future<void> crateApiOfflineStoreDeleteRecord({
+    required String scope,
+    required String collection,
+    required String recordId,
+  });
+
   Future<void> crateApiOfflineStoreEnqueueMutation({
     required String scope,
     required String opId,
     required String opType,
     required String payloadJson,
     required PlatformInt64 createdAtMs,
+  });
+
+  Future<String> crateApiCsvExportExportRentLedgerCsv({
+    required List<LedgerCsvRowInput> rows,
+  });
+
+  Future<OfflineRecordHit?> crateApiOfflineStoreGetRecordExact({
+    required String scope,
+    required String collection,
+    required String recordId,
   });
 
   Future<void> crateApiInitApp();
@@ -133,12 +165,41 @@ abstract class HostelRustCoreApi extends BaseApi {
     required int maxDimension,
   });
 
+  Future<AvatarAssetPair> crateApiImagingOptimizeAvatarPngPair({
+    required List<int> rawBytes,
+    required int maxDimension,
+    required int thumbDimension,
+  });
+
+  Future<AvatarAssetPair> crateApiImagingOptimizeAvatarRgba({
+    required List<int> rgbaBytes,
+    required int width,
+    required int height,
+    required int maxDimension,
+    required int thumbDimension,
+  });
+
   Future<String> crateApiOfflineStorePeekPendingMutations({
     required String scope,
     required int limit,
   });
 
+  Future<void> crateApiOfflineStoreReplaceMutation({
+    required String scope,
+    required String opId,
+    required String opType,
+    required String payloadJson,
+    required PlatformInt64 createdAtMs,
+  });
+
   Future<String> crateApiOfflineStoreSearchRecords({
+    required String scope,
+    required String collection,
+    required String query,
+    required int limit,
+  });
+
+  Future<List<OfflineRecordHit>> crateApiOfflineStoreSearchRecordsTyped({
     required String scope,
     required String collection,
     required String query,
@@ -149,6 +210,12 @@ abstract class HostelRustCoreApi extends BaseApi {
     required String scope,
     required String collection,
     required String rowsJson,
+  });
+
+  Future<int> crateApiOfflineStoreUpsertRecordsTyped({
+    required String scope,
+    required String collection,
+    required List<OfflineRecordInput> rows,
   });
 
   Future<VerificationOutcome> crateApiQrCryptoVerifySignedQr({
@@ -244,6 +311,43 @@ class HostelRustCoreApiImpl extends HostelRustCoreApiImplPlatform
       );
 
   @override
+  Future<Uint8List> crateApiReceiptPdfBuildReceiptPdf({
+    required String receiptJson,
+    required List<int> fontRegularBytes,
+    required List<int> fontBoldBytes,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(receiptJson, serializer);
+          sse_encode_list_prim_u_8_loose(fontRegularBytes, serializer);
+          sse_encode_list_prim_u_8_loose(fontBoldBytes, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 3,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_prim_u_8_strict,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiReceiptPdfBuildReceiptPdfConstMeta,
+        argValues: [receiptJson, fontRegularBytes, fontBoldBytes],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiReceiptPdfBuildReceiptPdfConstMeta =>
+      const TaskConstMeta(
+        debugName: "build_receipt_pdf",
+        argNames: ["receiptJson", "fontRegularBytes", "fontBoldBytes"],
+      );
+
+  @override
   Future<String> crateApiCoreHealthPing() {
     return handler.executeNormal(
       NormalTask(
@@ -252,7 +356,7 @@ class HostelRustCoreApiImpl extends HostelRustCoreApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 3,
+            funcId: 4,
             port: port_,
           );
         },
@@ -269,6 +373,47 @@ class HostelRustCoreApiImpl extends HostelRustCoreApiImplPlatform
 
   TaskConstMeta get kCrateApiCoreHealthPingConstMeta =>
       const TaskConstMeta(debugName: "core_health_ping", argNames: []);
+
+  @override
+  Future<DecodedBarcodeFrame?> crateApiScannerDecodeBgraFrame({
+    required List<int> bgraBytes,
+    required int width,
+    required int height,
+    required int rowStride,
+    ScanCropRect? crop,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_list_prim_u_8_loose(bgraBytes, serializer);
+          sse_encode_u_32(width, serializer);
+          sse_encode_u_32(height, serializer);
+          sse_encode_u_32(rowStride, serializer);
+          sse_encode_opt_box_autoadd_scan_crop_rect(crop, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 5,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_opt_box_autoadd_decoded_barcode_frame,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiScannerDecodeBgraFrameConstMeta,
+        argValues: [bgraBytes, width, height, rowStride, crop],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiScannerDecodeBgraFrameConstMeta =>
+      const TaskConstMeta(
+        debugName: "decode_bgra_frame",
+        argNames: ["bgraBytes", "width", "height", "rowStride", "crop"],
+      );
 
   @override
   Future<DecodedBarcodeFrame?> crateApiScannerDecodeLumaFrame({
@@ -288,7 +433,7 @@ class HostelRustCoreApiImpl extends HostelRustCoreApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 4,
+            funcId: 6,
             port: port_,
           );
         },
@@ -307,6 +452,43 @@ class HostelRustCoreApiImpl extends HostelRustCoreApiImplPlatform
       const TaskConstMeta(
         debugName: "decode_luma_frame",
         argNames: ["lumaBytes", "width", "height", "rowStride"],
+      );
+
+  @override
+  Future<void> crateApiOfflineStoreDeleteRecord({
+    required String scope,
+    required String collection,
+    required String recordId,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(scope, serializer);
+          sse_encode_String(collection, serializer);
+          sse_encode_String(recordId, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 7,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiOfflineStoreDeleteRecordConstMeta,
+        argValues: [scope, collection, recordId],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiOfflineStoreDeleteRecordConstMeta =>
+      const TaskConstMeta(
+        debugName: "delete_record",
+        argNames: ["scope", "collection", "recordId"],
       );
 
   @override
@@ -329,7 +511,7 @@ class HostelRustCoreApiImpl extends HostelRustCoreApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 5,
+            funcId: 8,
             port: port_,
           );
         },
@@ -351,6 +533,76 @@ class HostelRustCoreApiImpl extends HostelRustCoreApiImplPlatform
       );
 
   @override
+  Future<String> crateApiCsvExportExportRentLedgerCsv({
+    required List<LedgerCsvRowInput> rows,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_list_ledger_csv_row_input(rows, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 9,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiCsvExportExportRentLedgerCsvConstMeta,
+        argValues: [rows],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiCsvExportExportRentLedgerCsvConstMeta =>
+      const TaskConstMeta(
+        debugName: "export_rent_ledger_csv",
+        argNames: ["rows"],
+      );
+
+  @override
+  Future<OfflineRecordHit?> crateApiOfflineStoreGetRecordExact({
+    required String scope,
+    required String collection,
+    required String recordId,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(scope, serializer);
+          sse_encode_String(collection, serializer);
+          sse_encode_String(recordId, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 10,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_opt_box_autoadd_offline_record_hit,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiOfflineStoreGetRecordExactConstMeta,
+        argValues: [scope, collection, recordId],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiOfflineStoreGetRecordExactConstMeta =>
+      const TaskConstMeta(
+        debugName: "get_record_exact",
+        argNames: ["scope", "collection", "recordId"],
+      );
+
+  @override
   Future<void> crateApiInitApp() {
     return handler.executeNormal(
       NormalTask(
@@ -359,7 +611,7 @@ class HostelRustCoreApiImpl extends HostelRustCoreApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 6,
+            funcId: 11,
             port: port_,
           );
         },
@@ -393,7 +645,7 @@ class HostelRustCoreApiImpl extends HostelRustCoreApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 7,
+            funcId: 12,
             port: port_,
           );
         },
@@ -428,7 +680,7 @@ class HostelRustCoreApiImpl extends HostelRustCoreApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 8,
+            funcId: 13,
             port: port_,
           );
         },
@@ -450,6 +702,90 @@ class HostelRustCoreApiImpl extends HostelRustCoreApiImplPlatform
       );
 
   @override
+  Future<AvatarAssetPair> crateApiImagingOptimizeAvatarPngPair({
+    required List<int> rawBytes,
+    required int maxDimension,
+    required int thumbDimension,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_list_prim_u_8_loose(rawBytes, serializer);
+          sse_encode_u_32(maxDimension, serializer);
+          sse_encode_u_32(thumbDimension, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 14,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_avatar_asset_pair,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiImagingOptimizeAvatarPngPairConstMeta,
+        argValues: [rawBytes, maxDimension, thumbDimension],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiImagingOptimizeAvatarPngPairConstMeta =>
+      const TaskConstMeta(
+        debugName: "optimize_avatar_png_pair",
+        argNames: ["rawBytes", "maxDimension", "thumbDimension"],
+      );
+
+  @override
+  Future<AvatarAssetPair> crateApiImagingOptimizeAvatarRgba({
+    required List<int> rgbaBytes,
+    required int width,
+    required int height,
+    required int maxDimension,
+    required int thumbDimension,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_list_prim_u_8_loose(rgbaBytes, serializer);
+          sse_encode_u_32(width, serializer);
+          sse_encode_u_32(height, serializer);
+          sse_encode_u_32(maxDimension, serializer);
+          sse_encode_u_32(thumbDimension, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 15,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_avatar_asset_pair,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiImagingOptimizeAvatarRgbaConstMeta,
+        argValues: [rgbaBytes, width, height, maxDimension, thumbDimension],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiImagingOptimizeAvatarRgbaConstMeta =>
+      const TaskConstMeta(
+        debugName: "optimize_avatar_rgba",
+        argNames: [
+          "rgbaBytes",
+          "width",
+          "height",
+          "maxDimension",
+          "thumbDimension",
+        ],
+      );
+
+  @override
   Future<String> crateApiOfflineStorePeekPendingMutations({
     required String scope,
     required int limit,
@@ -463,7 +799,7 @@ class HostelRustCoreApiImpl extends HostelRustCoreApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 9,
+            funcId: 16,
             port: port_,
           );
         },
@@ -485,6 +821,47 @@ class HostelRustCoreApiImpl extends HostelRustCoreApiImplPlatform
       );
 
   @override
+  Future<void> crateApiOfflineStoreReplaceMutation({
+    required String scope,
+    required String opId,
+    required String opType,
+    required String payloadJson,
+    required PlatformInt64 createdAtMs,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(scope, serializer);
+          sse_encode_String(opId, serializer);
+          sse_encode_String(opType, serializer);
+          sse_encode_String(payloadJson, serializer);
+          sse_encode_i_64(createdAtMs, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 17,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiOfflineStoreReplaceMutationConstMeta,
+        argValues: [scope, opId, opType, payloadJson, createdAtMs],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiOfflineStoreReplaceMutationConstMeta =>
+      const TaskConstMeta(
+        debugName: "replace_mutation",
+        argNames: ["scope", "opId", "opType", "payloadJson", "createdAtMs"],
+      );
+
+  @override
   Future<String> crateApiOfflineStoreSearchRecords({
     required String scope,
     required String collection,
@@ -502,7 +879,7 @@ class HostelRustCoreApiImpl extends HostelRustCoreApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 10,
+            funcId: 18,
             port: port_,
           );
         },
@@ -524,6 +901,45 @@ class HostelRustCoreApiImpl extends HostelRustCoreApiImplPlatform
       );
 
   @override
+  Future<List<OfflineRecordHit>> crateApiOfflineStoreSearchRecordsTyped({
+    required String scope,
+    required String collection,
+    required String query,
+    required int limit,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(scope, serializer);
+          sse_encode_String(collection, serializer);
+          sse_encode_String(query, serializer);
+          sse_encode_u_32(limit, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 19,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_offline_record_hit,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiOfflineStoreSearchRecordsTypedConstMeta,
+        argValues: [scope, collection, query, limit],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiOfflineStoreSearchRecordsTypedConstMeta =>
+      const TaskConstMeta(
+        debugName: "search_records_typed",
+        argNames: ["scope", "collection", "query", "limit"],
+      );
+
+  @override
   Future<int> crateApiOfflineStoreUpsertRecords({
     required String scope,
     required String collection,
@@ -539,7 +955,7 @@ class HostelRustCoreApiImpl extends HostelRustCoreApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 11,
+            funcId: 20,
             port: port_,
           );
         },
@@ -558,6 +974,43 @@ class HostelRustCoreApiImpl extends HostelRustCoreApiImplPlatform
       const TaskConstMeta(
         debugName: "upsert_records",
         argNames: ["scope", "collection", "rowsJson"],
+      );
+
+  @override
+  Future<int> crateApiOfflineStoreUpsertRecordsTyped({
+    required String scope,
+    required String collection,
+    required List<OfflineRecordInput> rows,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(scope, serializer);
+          sse_encode_String(collection, serializer);
+          sse_encode_list_offline_record_input(rows, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 21,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_u_32,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiOfflineStoreUpsertRecordsTypedConstMeta,
+        argValues: [scope, collection, rows],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiOfflineStoreUpsertRecordsTypedConstMeta =>
+      const TaskConstMeta(
+        debugName: "upsert_records_typed",
+        argNames: ["scope", "collection", "rows"],
       );
 
   @override
@@ -580,7 +1033,7 @@ class HostelRustCoreApiImpl extends HostelRustCoreApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 12,
+            funcId: 22,
             port: port_,
           );
         },
@@ -611,7 +1064,7 @@ class HostelRustCoreApiImpl extends HostelRustCoreApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 13,
+            funcId: 23,
             port: port_,
           );
         },
@@ -636,6 +1089,18 @@ class HostelRustCoreApiImpl extends HostelRustCoreApiImplPlatform
   }
 
   @protected
+  AvatarAssetPair dco_decode_avatar_asset_pair(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    return AvatarAssetPair(
+      fullPng: dco_decode_list_prim_u_8_strict(arr[0]),
+      thumbPng: dco_decode_list_prim_u_8_strict(arr[1]),
+    );
+  }
+
+  @protected
   bool dco_decode_bool(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw as bool;
@@ -653,6 +1118,18 @@ class HostelRustCoreApiImpl extends HostelRustCoreApiImplPlatform
   PlatformInt64 dco_decode_box_autoadd_i_64(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_i_64(raw);
+  }
+
+  @protected
+  OfflineRecordHit dco_decode_box_autoadd_offline_record_hit(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_offline_record_hit(raw);
+  }
+
+  @protected
+  ScanCropRect dco_decode_box_autoadd_scan_crop_rect(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_scan_crop_rect(raw);
   }
 
   @protected
@@ -674,9 +1151,48 @@ class HostelRustCoreApiImpl extends HostelRustCoreApiImplPlatform
   }
 
   @protected
+  LedgerCsvRowInput dco_decode_ledger_csv_row_input(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 11)
+      throw Exception('unexpected arr length: expect 11 but see ${arr.length}');
+    return LedgerCsvRowInput(
+      roomNo: dco_decode_String(arr[0]),
+      bedNo: dco_decode_String(arr[1]),
+      residentId: dco_decode_String(arr[2]),
+      residentName: dco_decode_String(arr[3]),
+      monthYear: dco_decode_String(arr[4]),
+      status: dco_decode_String(arr[5]),
+      amountDue: dco_decode_String(arr[6]),
+      amountPaid: dco_decode_String(arr[7]),
+      dueDate: dco_decode_String(arr[8]),
+      paymentMethod: dco_decode_String(arr[9]),
+      upiReference: dco_decode_String(arr[10]),
+    );
+  }
+
+  @protected
   List<String> dco_decode_list_String(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_String).toList();
+  }
+
+  @protected
+  List<LedgerCsvRowInput> dco_decode_list_ledger_csv_row_input(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_ledger_csv_row_input).toList();
+  }
+
+  @protected
+  List<OfflineRecordHit> dco_decode_list_offline_record_hit(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_offline_record_hit).toList();
+  }
+
+  @protected
+  List<OfflineRecordInput> dco_decode_list_offline_record_input(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_offline_record_input).toList();
   }
 
   @protected
@@ -695,6 +1211,33 @@ class HostelRustCoreApiImpl extends HostelRustCoreApiImplPlatform
   List<PublicKeyEntry> dco_decode_list_public_key_entry(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_public_key_entry).toList();
+  }
+
+  @protected
+  OfflineRecordHit dco_decode_offline_record_hit(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 3)
+      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    return OfflineRecordHit(
+      id: dco_decode_String(arr[0]),
+      payloadJson: dco_decode_String(arr[1]),
+      updatedAtMs: dco_decode_i_64(arr[2]),
+    );
+  }
+
+  @protected
+  OfflineRecordInput dco_decode_offline_record_input(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    return OfflineRecordInput(
+      id: dco_decode_String(arr[0]),
+      searchText: dco_decode_String(arr[1]),
+      payloadJson: dco_decode_String(arr[2]),
+      updatedAtMs: dco_decode_i_64(arr[3]),
+    );
   }
 
   @protected
@@ -720,6 +1263,18 @@ class HostelRustCoreApiImpl extends HostelRustCoreApiImplPlatform
   }
 
   @protected
+  OfflineRecordHit? dco_decode_opt_box_autoadd_offline_record_hit(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_offline_record_hit(raw);
+  }
+
+  @protected
+  ScanCropRect? dco_decode_opt_box_autoadd_scan_crop_rect(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_scan_crop_rect(raw);
+  }
+
+  @protected
   PublicKeyEntry dco_decode_public_key_entry(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
@@ -728,6 +1283,20 @@ class HostelRustCoreApiImpl extends HostelRustCoreApiImplPlatform
     return PublicKeyEntry(
       kid: dco_decode_String(arr[0]),
       publicKeyB64: dco_decode_String(arr[1]),
+    );
+  }
+
+  @protected
+  ScanCropRect dco_decode_scan_crop_rect(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    return ScanCropRect(
+      left: dco_decode_u_32(arr[0]),
+      top: dco_decode_u_32(arr[1]),
+      width: dco_decode_u_32(arr[2]),
+      height: dco_decode_u_32(arr[3]),
     );
   }
 
@@ -773,6 +1342,14 @@ class HostelRustCoreApiImpl extends HostelRustCoreApiImplPlatform
   }
 
   @protected
+  AvatarAssetPair sse_decode_avatar_asset_pair(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_fullPng = sse_decode_list_prim_u_8_strict(deserializer);
+    var var_thumbPng = sse_decode_list_prim_u_8_strict(deserializer);
+    return AvatarAssetPair(fullPng: var_fullPng, thumbPng: var_thumbPng);
+  }
+
+  @protected
   bool sse_decode_bool(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return deserializer.buffer.getUint8() != 0;
@@ -793,6 +1370,22 @@ class HostelRustCoreApiImpl extends HostelRustCoreApiImplPlatform
   }
 
   @protected
+  OfflineRecordHit sse_decode_box_autoadd_offline_record_hit(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_offline_record_hit(deserializer));
+  }
+
+  @protected
+  ScanCropRect sse_decode_box_autoadd_scan_crop_rect(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_scan_crop_rect(deserializer));
+  }
+
+  @protected
   DecodedBarcodeFrame sse_decode_decoded_barcode_frame(
     SseDeserializer deserializer,
   ) {
@@ -809,6 +1402,37 @@ class HostelRustCoreApiImpl extends HostelRustCoreApiImplPlatform
   }
 
   @protected
+  LedgerCsvRowInput sse_decode_ledger_csv_row_input(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_roomNo = sse_decode_String(deserializer);
+    var var_bedNo = sse_decode_String(deserializer);
+    var var_residentId = sse_decode_String(deserializer);
+    var var_residentName = sse_decode_String(deserializer);
+    var var_monthYear = sse_decode_String(deserializer);
+    var var_status = sse_decode_String(deserializer);
+    var var_amountDue = sse_decode_String(deserializer);
+    var var_amountPaid = sse_decode_String(deserializer);
+    var var_dueDate = sse_decode_String(deserializer);
+    var var_paymentMethod = sse_decode_String(deserializer);
+    var var_upiReference = sse_decode_String(deserializer);
+    return LedgerCsvRowInput(
+      roomNo: var_roomNo,
+      bedNo: var_bedNo,
+      residentId: var_residentId,
+      residentName: var_residentName,
+      monthYear: var_monthYear,
+      status: var_status,
+      amountDue: var_amountDue,
+      amountPaid: var_amountPaid,
+      dueDate: var_dueDate,
+      paymentMethod: var_paymentMethod,
+      upiReference: var_upiReference,
+    );
+  }
+
+  @protected
   List<String> sse_decode_list_String(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
@@ -816,6 +1440,48 @@ class HostelRustCoreApiImpl extends HostelRustCoreApiImplPlatform
     var ans_ = <String>[];
     for (var idx_ = 0; idx_ < len_; ++idx_) {
       ans_.add(sse_decode_String(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<LedgerCsvRowInput> sse_decode_list_ledger_csv_row_input(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <LedgerCsvRowInput>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_ledger_csv_row_input(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<OfflineRecordHit> sse_decode_list_offline_record_hit(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <OfflineRecordHit>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_offline_record_hit(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<OfflineRecordInput> sse_decode_list_offline_record_input(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <OfflineRecordInput>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_offline_record_input(deserializer));
     }
     return ans_;
   }
@@ -846,6 +1512,36 @@ class HostelRustCoreApiImpl extends HostelRustCoreApiImplPlatform
       ans_.add(sse_decode_public_key_entry(deserializer));
     }
     return ans_;
+  }
+
+  @protected
+  OfflineRecordHit sse_decode_offline_record_hit(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_id = sse_decode_String(deserializer);
+    var var_payloadJson = sse_decode_String(deserializer);
+    var var_updatedAtMs = sse_decode_i_64(deserializer);
+    return OfflineRecordHit(
+      id: var_id,
+      payloadJson: var_payloadJson,
+      updatedAtMs: var_updatedAtMs,
+    );
+  }
+
+  @protected
+  OfflineRecordInput sse_decode_offline_record_input(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_id = sse_decode_String(deserializer);
+    var var_searchText = sse_decode_String(deserializer);
+    var var_payloadJson = sse_decode_String(deserializer);
+    var var_updatedAtMs = sse_decode_i_64(deserializer);
+    return OfflineRecordInput(
+      id: var_id,
+      searchText: var_searchText,
+      payloadJson: var_payloadJson,
+      updatedAtMs: var_updatedAtMs,
+    );
   }
 
   @protected
@@ -884,11 +1580,52 @@ class HostelRustCoreApiImpl extends HostelRustCoreApiImplPlatform
   }
 
   @protected
+  OfflineRecordHit? sse_decode_opt_box_autoadd_offline_record_hit(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_offline_record_hit(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  ScanCropRect? sse_decode_opt_box_autoadd_scan_crop_rect(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_scan_crop_rect(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
   PublicKeyEntry sse_decode_public_key_entry(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_kid = sse_decode_String(deserializer);
     var var_publicKeyB64 = sse_decode_String(deserializer);
     return PublicKeyEntry(kid: var_kid, publicKeyB64: var_publicKeyB64);
+  }
+
+  @protected
+  ScanCropRect sse_decode_scan_crop_rect(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_left = sse_decode_u_32(deserializer);
+    var var_top = sse_decode_u_32(deserializer);
+    var var_width = sse_decode_u_32(deserializer);
+    var var_height = sse_decode_u_32(deserializer);
+    return ScanCropRect(
+      left: var_left,
+      top: var_top,
+      width: var_width,
+      height: var_height,
+    );
   }
 
   @protected
@@ -942,6 +1679,16 @@ class HostelRustCoreApiImpl extends HostelRustCoreApiImplPlatform
   }
 
   @protected
+  void sse_encode_avatar_asset_pair(
+    AvatarAssetPair self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_list_prim_u_8_strict(self.fullPng, serializer);
+    sse_encode_list_prim_u_8_strict(self.thumbPng, serializer);
+  }
+
+  @protected
   void sse_encode_bool(bool self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     serializer.buffer.putUint8(self ? 1 : 0);
@@ -966,6 +1713,24 @@ class HostelRustCoreApiImpl extends HostelRustCoreApiImplPlatform
   }
 
   @protected
+  void sse_encode_box_autoadd_offline_record_hit(
+    OfflineRecordHit self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_offline_record_hit(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_scan_crop_rect(
+    ScanCropRect self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_scan_crop_rect(self, serializer);
+  }
+
+  @protected
   void sse_encode_decoded_barcode_frame(
     DecodedBarcodeFrame self,
     SseSerializer serializer,
@@ -982,11 +1747,66 @@ class HostelRustCoreApiImpl extends HostelRustCoreApiImplPlatform
   }
 
   @protected
+  void sse_encode_ledger_csv_row_input(
+    LedgerCsvRowInput self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.roomNo, serializer);
+    sse_encode_String(self.bedNo, serializer);
+    sse_encode_String(self.residentId, serializer);
+    sse_encode_String(self.residentName, serializer);
+    sse_encode_String(self.monthYear, serializer);
+    sse_encode_String(self.status, serializer);
+    sse_encode_String(self.amountDue, serializer);
+    sse_encode_String(self.amountPaid, serializer);
+    sse_encode_String(self.dueDate, serializer);
+    sse_encode_String(self.paymentMethod, serializer);
+    sse_encode_String(self.upiReference, serializer);
+  }
+
+  @protected
   void sse_encode_list_String(List<String> self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_i_32(self.length, serializer);
     for (final item in self) {
       sse_encode_String(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_ledger_csv_row_input(
+    List<LedgerCsvRowInput> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_ledger_csv_row_input(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_offline_record_hit(
+    List<OfflineRecordHit> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_offline_record_hit(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_offline_record_input(
+    List<OfflineRecordInput> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_offline_record_input(item, serializer);
     }
   }
 
@@ -1022,6 +1842,29 @@ class HostelRustCoreApiImpl extends HostelRustCoreApiImplPlatform
     for (final item in self) {
       sse_encode_public_key_entry(item, serializer);
     }
+  }
+
+  @protected
+  void sse_encode_offline_record_hit(
+    OfflineRecordHit self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.id, serializer);
+    sse_encode_String(self.payloadJson, serializer);
+    sse_encode_i_64(self.updatedAtMs, serializer);
+  }
+
+  @protected
+  void sse_encode_offline_record_input(
+    OfflineRecordInput self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.id, serializer);
+    sse_encode_String(self.searchText, serializer);
+    sse_encode_String(self.payloadJson, serializer);
+    sse_encode_i_64(self.updatedAtMs, serializer);
   }
 
   @protected
@@ -1061,6 +1904,32 @@ class HostelRustCoreApiImpl extends HostelRustCoreApiImplPlatform
   }
 
   @protected
+  void sse_encode_opt_box_autoadd_offline_record_hit(
+    OfflineRecordHit? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_offline_record_hit(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_scan_crop_rect(
+    ScanCropRect? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_scan_crop_rect(self, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_public_key_entry(
     PublicKeyEntry self,
     SseSerializer serializer,
@@ -1068,6 +1937,15 @@ class HostelRustCoreApiImpl extends HostelRustCoreApiImplPlatform
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_String(self.kid, serializer);
     sse_encode_String(self.publicKeyB64, serializer);
+  }
+
+  @protected
+  void sse_encode_scan_crop_rect(ScanCropRect self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_u_32(self.left, serializer);
+    sse_encode_u_32(self.top, serializer);
+    sse_encode_u_32(self.width, serializer);
+    sse_encode_u_32(self.height, serializer);
   }
 
   @protected

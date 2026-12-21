@@ -135,6 +135,9 @@ playwright-report/
 test-results/
 .playwright-mcp/
 
+# Generated WebAssembly bindings (rebuilt via tooling/build_web_wasm.ps1 and CI)
+/web/pkg/
+
 # Local-only Graphify knowledge graph (untracked) and agent scratch workspaces
 graphify-out/
 .superpowers/

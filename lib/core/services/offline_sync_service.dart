@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -108,16 +109,36 @@ class OfflineSyncService {
 
   Future<bool>? _initFuture;
   bool _initialized = false;
+  bool _pathProviderUnavailable = false;
   String? _activeScope;
   OfflineMutationSender? _outboxSender;
+  Future<bool> Function()? _beforeOutboxDrain;
   bool _listeningToConnectivity = false;
   final Map<String, Future<int>> _inFlightDrains = {};
+  final Map<String, Future<int>> _inFlightActiveDrains = {};
   final Map<String, int> _scopeGeneration = {};
+  final Map<String, int> _opRevision = {};
+  final Map<String, int> _scopeReplaceSeq = {};
+  final Map<String, Future<void>> _inFlightOpWrites = {};
 
   HostelRustApi get _bridge => _bridgeOverride ?? HostelRustBridge.instance;
 
+  bool get _isUnconfiguredTestHost =>
+      _bridgeOverride == null &&
+      _dbPathResolver == null &&
+      !HostelRustBridge.hasTestOverride &&
+      isPlatformFlutterTestHost;
+
   bool get isInitialized => _initialized;
   String? get activeScope => _activeScope;
+
+  /// Whether native encrypted SQLCipher storage is supported for [scope].
+  bool isSupportedForScope(String scope) =>
+      !kIsWeb &&
+      scope.trim().isNotEmpty &&
+      !_isUnconfiguredTestHost &&
+      !_pathProviderUnavailable &&
+      _bridge.isOfflineStoreAvailable;
 
   int _generationFor(String scope) => _scopeGeneration[scope] ?? 0;
 
@@ -125,10 +146,79 @@ class OfflineSyncService {
     _scopeGeneration[scope] = _generationFor(scope) + 1;
   }
 
+  String _opKey(String scope, String opId) => '$scope\u0000$opId';
+
+  int _opRevisionFor(String scope, String opId) =>
+      _opRevision[_opKey(scope, opId)] ?? 0;
+
+  void _bumpOpRevision(String scope, String opId) {
+    final key = _opKey(scope, opId);
+    _opRevision[key] = (_opRevision[key] ?? 0) + 1;
+    _scopeReplaceSeq[scope] = (_scopeReplaceSeq[scope] ?? 0) + 1;
+  }
+
+  /// Serializes write/ack operations per `(scope, opId)` so rapid user taps
+  /// preserve exact FIFO order and never race with outbox acknowledgements.
+  Future<T> _serializeOpAction<T>(
+    String scope,
+    String opId,
+    Future<T> Function() action,
+  ) {
+    final key = _opKey(scope, opId);
+    final previous = _inFlightOpWrites[key];
+    late final Future<T> current;
+    current = () async {
+      if (previous != null) {
+        try {
+          await previous;
+        } catch (_) {
+          // Prior action failures must not block subsequent queued operations.
+        }
+      }
+      return await action();
+    }();
+    final tracked = current.then<void>((_) {}, onError: (_, _) {});
+    _inFlightOpWrites[key] = tracked;
+    tracked.whenComplete(() {
+      if (identical(_inFlightOpWrites[key], tracked)) {
+        _inFlightOpWrites.remove(key);
+      }
+    });
+    return current;
+  }
+
+  Future<void> _awaitInFlightOpWrite(String scope, String opId) async {
+    final key = _opKey(scope, opId);
+    while (true) {
+      final pending = _inFlightOpWrites[key];
+      if (pending == null) return;
+      await pending;
+    }
+  }
+
+  Future<void> _awaitInFlightScopeWrites(String scope) async {
+    final prefix = '$scope\u0000';
+    while (true) {
+      final pending = [
+        for (final entry in _inFlightOpWrites.entries)
+          if (entry.key.startsWith(prefix)) entry.value,
+      ];
+      if (pending.isEmpty) return;
+      await Future.wait(pending);
+    }
+  }
+
   /// Registers or clears the sender invoked automatically when connectivity
   /// recovers from offline to available via [RefreshCoordinator].
-  void configureOutboxSender(OfflineMutationSender? sender) {
+  ///
+  /// When provided, [beforeDrain] runs before each [drainActiveScope] attempt
+  /// and must return `true` before any pending mutations are dispatched.
+  void configureOutboxSender(
+    OfflineMutationSender? sender, {
+    Future<bool> Function()? beforeDrain,
+  }) {
     _outboxSender = sender;
+    _beforeOutboxDrain = sender == null ? null : beforeDrain;
     if (sender != null && !_listeningToConnectivity) {
       _listeningToConnectivity = true;
       RefreshCoordinator.registerConnectivityRecoveryListener(
@@ -151,7 +241,29 @@ class OfflineSyncService {
     final scope = _activeScope;
     final sender = _outboxSender;
     if (scope == null || sender == null) return Future<int>.value(0);
-    return drainPendingMutations(scope: scope, sender: sender);
+    final existing = _inFlightActiveDrains[scope];
+    if (existing != null) return existing;
+
+    final generationAtStart = _generationFor(scope);
+    final beforeDrain = _beforeOutboxDrain;
+    final future = () async {
+      if (beforeDrain != null) {
+        final allowed = await beforeDrain();
+        if (!allowed ||
+            _generationFor(scope) != generationAtStart ||
+            _activeScope != scope ||
+            _outboxSender != sender) {
+          return 0;
+        }
+      }
+      return drainPendingMutations(scope: scope, sender: sender);
+    }();
+    _inFlightActiveDrains[scope] = future;
+    return future.whenComplete(() {
+      if (identical(_inFlightActiveDrains[scope], future)) {
+        _inFlightActiveDrains.remove(scope);
+      }
+    });
   }
 
   /// Clears in-memory singleton state between tests.
@@ -160,23 +272,34 @@ class OfflineSyncService {
     configureOutboxSender(null);
     _initFuture = null;
     _initialized = false;
+    _pathProviderUnavailable = false;
     _activeScope = null;
     _inFlightDrains.clear();
+    _inFlightActiveDrains.clear();
     _scopeGeneration.clear();
+    _opRevision.clear();
+    _scopeReplaceSeq.clear();
+    _inFlightOpWrites.clear();
   }
 
   /// Ensures the encrypted SQLite store is open and unlocked on native hosts.
   ///
   /// Returns `false` cleanly on Web or when native initialization fails.
-  Future<bool> ensureInitializedForScope(String scope) {
+  Future<bool> ensureInitializedForScope(
+    String scope, {
+    bool setActive = true,
+  }) {
     final trimmedScope = scope.trim();
     if (trimmedScope.isEmpty) return Future<bool>.value(false);
-    if (kIsWeb || !_bridge.isNativeAvailable) {
+    if (kIsWeb ||
+        _isUnconfiguredTestHost ||
+        _pathProviderUnavailable ||
+        !_bridge.isOfflineStoreAvailable) {
       return Future<bool>.value(false);
     }
     final generationAtStart = _generationFor(trimmedScope);
     if (_initialized) {
-      if (_generationFor(trimmedScope) == generationAtStart) {
+      if (setActive && _generationFor(trimmedScope) == generationAtStart) {
         _activeScope = trimmedScope;
       }
       return Future<bool>.value(true);
@@ -184,13 +307,19 @@ class OfflineSyncService {
     final existing = _initFuture;
     if (existing != null) {
       return existing.then((ok) {
-        if (ok && _generationFor(trimmedScope) == generationAtStart) {
+        if (ok &&
+            setActive &&
+            _generationFor(trimmedScope) == generationAtStart) {
           _activeScope = trimmedScope;
         }
         return ok;
       });
     }
-    final future = _initialize(trimmedScope, generationAtStart);
+    final future = _initialize(
+      trimmedScope,
+      generationAtStart,
+      setActive: setActive,
+    );
     _initFuture = future.whenComplete(() {
       _initFuture = null;
     });
@@ -204,10 +333,14 @@ class OfflineSyncService {
         message.contains('sqlite_prepare_failed:26');
   }
 
-  Future<bool> _initialize(String scope, int generationAtStart) async {
+  Future<bool> _initialize(
+    String scope,
+    int generationAtStart, {
+    bool setActive = true,
+  }) async {
     try {
-      final hexKey = await _loadOrCreateHexKey();
       final dbPath = await _resolveDbPath();
+      final hexKey = await _loadOrCreateHexKey();
       try {
         await _bridge.initOfflineStore(
           dbPath: dbPath,
@@ -228,10 +361,15 @@ class OfflineSyncService {
         );
       }
       _initialized = true;
-      if (_generationFor(scope) == generationAtStart) {
+      if (setActive && _generationFor(scope) == generationAtStart) {
         _activeScope = scope;
       }
       return true;
+    } on MissingPluginException {
+      if (_dbPathResolver == null) {
+        _pathProviderUnavailable = true;
+      }
+      return false;
     } catch (error, stack) {
       reportAppError(error, source: 'Offline store init', stackTrace: stack);
       return false;
@@ -274,20 +412,20 @@ class OfflineSyncService {
     if (!ready || _generationFor(scope) != generationAtStart) return 0;
 
     final nowMs = _clock().millisecondsSinceEpoch;
-    final encodedRows = jsonEncode([
+    final typedRows = [
       for (final row in rows)
-        {
-          'id': row.id,
-          'search_text': row.searchText,
-          'payload_json': jsonEncode(row.payload),
-          'updated_at_ms': nowMs,
-        },
-    ]);
+        OfflineRecordInput(
+          id: row.id,
+          searchText: row.searchText,
+          payloadJson: jsonEncode(row.payload),
+          updatedAtMs: nowMs,
+        ),
+    ];
     try {
-      return await _bridge.upsertOfflineRecords(
+      return await _bridge.upsertOfflineRecordsTyped(
         scope: scope,
         collection: collection,
-        rowsJson: encodedRows,
+        rows: typedRows,
       );
     } catch (error, stack) {
       reportAppError(
@@ -311,32 +449,21 @@ class OfflineSyncService {
     if (!ready || _generationFor(scope) != generationAtStart) return const [];
 
     try {
-      final raw = await _bridge.searchOfflineRecords(
+      final rawHits = await _bridge.searchOfflineRecordsTyped(
         scope: scope,
         collection: collection,
         query: query,
         limit: limit,
       );
       if (_generationFor(scope) != generationAtStart) return const [];
-      final decoded = jsonDecode(raw);
-      if (decoded is! List) return const [];
-      final hits = <OfflineSearchHit>[];
-      for (final item in decoded) {
-        if (item is! Map) continue;
-        final id = item['id'];
-        final payloadJson = item['payload_json'];
-        final updatedAtMs = item['updated_at_ms'];
-        if (id is String && payloadJson is String && updatedAtMs is int) {
-          hits.add(
-            OfflineSearchHit(
-              id: id,
-              payloadJson: payloadJson,
-              updatedAtMs: updatedAtMs,
-            ),
-          );
-        }
-      }
-      return hits;
+      return [
+        for (final hit in rawHits)
+          OfflineSearchHit(
+            id: hit.id,
+            payloadJson: hit.payloadJson,
+            updatedAtMs: hit.updatedAtMs,
+          ),
+      ];
     } catch (error, stack) {
       reportAppError(
         error,
@@ -347,26 +474,80 @@ class OfflineSyncService {
     }
   }
 
+  /// Reads a single cached snapshot record by exact `(scope, collection, id)` key.
+  Future<OfflineSearchHit?> readExactSnapshot({
+    required String scope,
+    required String collection,
+    required String id,
+  }) async {
+    if (id.trim().isEmpty || collection.trim().isEmpty) return null;
+    final generationAtStart = _generationFor(scope);
+    final ready = await ensureInitializedForScope(scope);
+    if (!ready || _generationFor(scope) != generationAtStart) return null;
+
+    try {
+      final hit = await _bridge.getOfflineRecordExact(
+        scope: scope,
+        collection: collection,
+        recordId: id,
+      );
+      if (_generationFor(scope) != generationAtStart || hit == null) {
+        return null;
+      }
+      return OfflineSearchHit(
+        id: hit.id,
+        payloadJson: hit.payloadJson,
+        updatedAtMs: hit.updatedAtMs,
+      );
+    } catch (error, stack) {
+      reportAppError(error, source: 'Offline snapshot read', stackTrace: stack);
+      return null;
+    }
+  }
+
+  /// Deletes a single cached snapshot record scoped strictly to `(scope, collection, id)`.
+  Future<void> deleteSnapshotRecord({
+    required String scope,
+    required String collection,
+    required String id,
+  }) async {
+    if (id.trim().isEmpty || collection.trim().isEmpty) return;
+    final generationAtStart = _generationFor(scope);
+    final ready = await ensureInitializedForScope(scope);
+    if (!ready || _generationFor(scope) != generationAtStart) return;
+
+    try {
+      await _bridge.deleteOfflineRecord(
+        scope: scope,
+        collection: collection,
+        recordId: id,
+      );
+    } catch (error, stack) {
+      reportAppError(
+        error,
+        source: 'Offline snapshot delete',
+        stackTrace: stack,
+      );
+    }
+  }
+
   /// Enqueues an idempotent offline mutation keyed by `(scope, opId)`.
+  ///
+  /// When [replace] is `true`, any existing pending mutation with the same
+  /// `(scope, opId)` is atomically overwritten with `attempts` reset to `0`,
+  /// and an in-flight drain of the prior payload will not acknowledge away the
+  /// replacement.
   Future<bool> enqueueMutation({
     required String scope,
     required String opId,
     required String opType,
     required Object? payload,
+    bool replace = false,
   }) async {
     final generationAtStart = _generationFor(scope);
-    final ready = await ensureInitializedForScope(scope);
-    if (!ready || _generationFor(scope) != generationAtStart) return false;
-
+    final String payloadJson;
     try {
-      await _bridge.enqueueOfflineMutation(
-        scope: scope,
-        opId: opId,
-        opType: opType,
-        payloadJson: jsonEncode(payload),
-        createdAtMs: _clock().millisecondsSinceEpoch,
-      );
-      return true;
+      payloadJson = jsonEncode(payload);
     } catch (error, stack) {
       reportAppError(
         error,
@@ -375,6 +556,43 @@ class OfflineSyncService {
       );
       return false;
     }
+    if (replace) {
+      _bumpOpRevision(scope, opId);
+    }
+    final createdAtMs = _clock().millisecondsSinceEpoch;
+    return _serializeOpAction(scope, opId, () async {
+      if (_generationFor(scope) != generationAtStart) return false;
+      final ready = await ensureInitializedForScope(scope);
+      if (!ready || _generationFor(scope) != generationAtStart) return false;
+
+      try {
+        if (replace) {
+          await _bridge.replaceOfflineMutation(
+            scope: scope,
+            opId: opId,
+            opType: opType,
+            payloadJson: payloadJson,
+            createdAtMs: createdAtMs,
+          );
+        } else {
+          await _bridge.enqueueOfflineMutation(
+            scope: scope,
+            opId: opId,
+            opType: opType,
+            payloadJson: payloadJson,
+            createdAtMs: createdAtMs,
+          );
+        }
+        return true;
+      } catch (error, stack) {
+        reportAppError(
+          error,
+          source: 'Offline mutation enqueue',
+          stackTrace: stack,
+        );
+        return false;
+      }
+    });
   }
 
   /// Drains pending FIFO mutations for [scope], deduplicating concurrent drains.
@@ -410,10 +628,11 @@ class OfflineSyncService {
     final ready = await ensureInitializedForScope(scope);
     if (!ready || _generationFor(scope) != generationAtStart) return 0;
 
-    final attempted = <String>{};
+    final attemptedRevisions = <String, int>{};
     var ackedCount = 0;
 
     while (_generationFor(scope) == generationAtStart) {
+      final replaceSeqAtStart = _scopeReplaceSeq[scope] ?? 0;
       List<PendingSyncMutation> batch;
       try {
         final raw = await _bridge.peekOfflineMutations(
@@ -432,14 +651,20 @@ class OfflineSyncService {
 
       if ((_scopeGeneration[scope] ?? 0) != generationAtStart) break;
       final pending = batch
-          .where((item) => !attempted.contains(item.opId))
+          .where(
+            (item) =>
+                attemptedRevisions[item.opId] !=
+                _opRevisionFor(scope, item.opId),
+          )
           .toList(growable: false);
       if (pending.isEmpty) break;
 
       var progressed = false;
+      var superseded = false;
       for (final mutation in pending) {
         if ((_scopeGeneration[scope] ?? 0) != generationAtStart) break;
-        attempted.add(mutation.opId);
+        final revAtStart = _opRevisionFor(scope, mutation.opId);
+        attemptedRevisions[mutation.opId] = revAtStart;
         bool succeeded = false;
         try {
           succeeded = await sender(mutation);
@@ -454,10 +679,44 @@ class OfflineSyncService {
         if (!succeeded) continue;
         if ((_scopeGeneration[scope] ?? 0) != generationAtStart) break;
 
-        try {
-          await _bridge.ackOfflineMutation(scope: scope, opId: mutation.opId);
-          ackedCount++;
+        if (_opRevisionFor(scope, mutation.opId) != revAtStart) {
+          await _awaitInFlightOpWrite(scope, mutation.opId);
+          attemptedRevisions.remove(mutation.opId);
           progressed = true;
+          superseded = true;
+          continue;
+        }
+
+        try {
+          final acked = await _serializeOpAction(
+            scope,
+            mutation.opId,
+            () async {
+              if ((_scopeGeneration[scope] ?? 0) != generationAtStart) {
+                return false;
+              }
+              if (_opRevisionFor(scope, mutation.opId) != revAtStart) {
+                return false;
+              }
+              await _bridge.ackOfflineMutation(
+                scope: scope,
+                opId: mutation.opId,
+              );
+              return true;
+            },
+          );
+          if ((_scopeGeneration[scope] ?? 0) != generationAtStart) break;
+          if (acked) {
+            attemptedRevisions.remove(mutation.opId);
+            ackedCount++;
+            progressed = true;
+          }
+          if (_opRevisionFor(scope, mutation.opId) != revAtStart) {
+            await _awaitInFlightOpWrite(scope, mutation.opId);
+            attemptedRevisions.remove(mutation.opId);
+            progressed = true;
+            superseded = true;
+          }
         } catch (error, stack) {
           reportAppError(
             error,
@@ -467,7 +726,12 @@ class OfflineSyncService {
         }
       }
 
-      if (!progressed || batch.length < batchSize) break;
+      if (progressed && (_scopeReplaceSeq[scope] ?? 0) != replaceSeqAtStart) {
+        await _awaitInFlightScopeWrites(scope);
+        superseded = true;
+      }
+
+      if (!progressed || (batch.length < batchSize && !superseded)) break;
     }
 
     return ackedCount;
@@ -508,6 +772,7 @@ class OfflineSyncService {
     final trimmedScope = scope.trim();
     if (trimmedScope.isEmpty) return;
     _bumpGeneration(trimmedScope);
+    final generationAtStart = _generationFor(trimmedScope);
     if (_activeScope == trimmedScope) {
       _activeScope = null;
     }
@@ -515,7 +780,22 @@ class OfflineSyncService {
     if (pendingInit != null) {
       await pendingInit;
     }
-    if (kIsWeb || !_initialized || !_bridge.isNativeAvailable) return;
+    if (kIsWeb || !isSupportedForScope(trimmedScope)) return;
+    if (!_initialized) {
+      final existing = _initFuture;
+      final initTask =
+          existing ??
+          (_initFuture =
+              _initialize(
+                trimmedScope,
+                generationAtStart,
+                setActive: false,
+              ).whenComplete(() {
+                _initFuture = null;
+              }));
+      final ready = await initTask;
+      if (!ready || !_initialized) return;
+    }
     try {
       await _bridge.wipeOfflineScope(scope: trimmedScope);
     } catch (error, stack) {
@@ -523,7 +803,7 @@ class OfflineSyncService {
     }
   }
 
-  /// Best-effort wipe hook for sign-out cleanup that never boots an unopened DB,
-  /// while still invalidating in-flight operations and awaiting an active init.
+  /// Best-effort wipe hook for sign-out cleanup that ensures persisted
+  /// SQLCipher scope data is wiped without activating the target scope.
   Future<void> wipeScopeIfInitialized(String scope) => wipeScope(scope);
 }

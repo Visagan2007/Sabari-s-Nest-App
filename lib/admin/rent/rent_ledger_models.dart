@@ -261,3 +261,21 @@ DateTime rentDueDateForMonth(DateTime selectedDate) => DateTime(
   selectedDate.month,
   1,
 ).add(const Duration(days: 7));
+
+/// Canonical sort comparator for rent ledger exports (room -> bed -> name).
+int compareRentResidents(Map<String, dynamic> a, Map<String, dynamic> b) {
+  final roomA = (a['room_no'] ?? '').toString().trim();
+  final roomB = (b['room_no'] ?? '').toString().trim();
+  final roomCmp = roomA.compareTo(roomB);
+  if (roomCmp != 0) return roomCmp;
+  final bedA = rentBedLabel(a['bed_no']);
+  final bedB = rentBedLabel(b['bed_no']);
+  final bedCmp = bedA.compareTo(bedB);
+  if (bedCmp != 0) return bedCmp;
+  return (a['name'] ?? '').toString().compareTo((b['name'] ?? '').toString());
+}
+
+/// Returns a new list of [residents] sorted in canonical ledger export order.
+List<Map<String, dynamic>> sortRentResidents(
+  Iterable<Map<String, dynamic>> residents,
+) => [...residents]..sort(compareRentResidents);

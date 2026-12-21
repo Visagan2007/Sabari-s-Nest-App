@@ -7,8 +7,7 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `build_fts_prefix_query`, `clamp_limit`, `ensure_schema`, `payload_value_to_json`, `store_mutex`, `validate_hex_key`, `validate_non_blank`, `with_db`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `PendingMutation`, `SearchHit`, `StoreState`, `UpsertRecordInput`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `eq`, `eq`, `fmt`, `fmt`
 
 /// Opens and unlocks the encrypted SQLCipher v4 offline cache database,
 /// creates the FTS5 and sync outbox schema if absent, and promotes it as the
@@ -33,6 +32,55 @@ Future<int> upsertRecords({
   scope: scope,
   collection: collection,
   rowsJson: rowsJson,
+);
+
+/// Atomically upserts typed cached records and updates their FTS5 index entries
+/// strictly partitioned by `scope` and `collection`.
+Future<int> upsertRecordsTyped({
+  required String scope,
+  required String collection,
+  required List<OfflineRecordInput> rows,
+}) => HostelRustCore.instance.api.crateApiOfflineStoreUpsertRecordsTyped(
+  scope: scope,
+  collection: collection,
+  rows: rows,
+);
+
+/// Runs a sanitized FTS5 prefix search scoped strictly to `scope` and `collection`,
+/// returning typed hit structs without intermediate JSON array serialization.
+Future<List<OfflineRecordHit>> searchRecordsTyped({
+  required String scope,
+  required String collection,
+  required String query,
+  required int limit,
+}) => HostelRustCore.instance.api.crateApiOfflineStoreSearchRecordsTyped(
+  scope: scope,
+  collection: collection,
+  query: query,
+  limit: limit,
+);
+
+/// Reads a single cached record by exact `(scope, collection, record_id)` key.
+Future<OfflineRecordHit?> getRecordExact({
+  required String scope,
+  required String collection,
+  required String recordId,
+}) => HostelRustCore.instance.api.crateApiOfflineStoreGetRecordExact(
+  scope: scope,
+  collection: collection,
+  recordId: recordId,
+);
+
+/// Deletes a single cached record and its FTS5 index entry scoped strictly to
+/// `(scope, collection, record_id)`.
+Future<void> deleteRecord({
+  required String scope,
+  required String collection,
+  required String recordId,
+}) => HostelRustCore.instance.api.crateApiOfflineStoreDeleteRecord(
+  scope: scope,
+  collection: collection,
+  recordId: recordId,
 );
 
 /// Runs a sanitized FTS5 prefix search scoped strictly to `scope` and `collection`.
@@ -64,6 +112,22 @@ Future<void> enqueueMutation({
   createdAtMs: createdAtMs,
 );
 
+/// Inserts or atomically replaces a pending offline mutation keyed by `(scope, op_id)`,
+/// resetting `attempts` to `0` so latest-state toggles replay cleanly.
+Future<void> replaceMutation({
+  required String scope,
+  required String opId,
+  required String opType,
+  required String payloadJson,
+  required PlatformInt64 createdAtMs,
+}) => HostelRustCore.instance.api.crateApiOfflineStoreReplaceMutation(
+  scope: scope,
+  opId: opId,
+  opType: opType,
+  payloadJson: payloadJson,
+  createdAtMs: createdAtMs,
+);
+
 /// Returns up to `limit` pending mutations in FIFO order for `scope`.
 Future<String> peekPendingMutations({
   required String scope,
@@ -84,3 +148,60 @@ Future<void> ackMutation({required String scope, required String opId}) =>
 /// without affecting any other scope.
 Future<void> wipeScope({required String scope}) =>
     HostelRustCore.instance.api.crateApiOfflineStoreWipeScope(scope: scope);
+
+/// Search or exact-key hit returned from the encrypted offline store.
+class OfflineRecordHit {
+  final String id;
+  final String payloadJson;
+  final PlatformInt64 updatedAtMs;
+
+  const OfflineRecordHit({
+    required this.id,
+    required this.payloadJson,
+    required this.updatedAtMs,
+  });
+
+  @override
+  int get hashCode => id.hashCode ^ payloadJson.hashCode ^ updatedAtMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is OfflineRecordHit &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          payloadJson == other.payloadJson &&
+          updatedAtMs == other.updatedAtMs;
+}
+
+/// Input record for typed encrypted offline store batch upserts.
+class OfflineRecordInput {
+  final String id;
+  final String searchText;
+  final String payloadJson;
+  final PlatformInt64 updatedAtMs;
+
+  const OfflineRecordInput({
+    required this.id,
+    required this.searchText,
+    required this.payloadJson,
+    required this.updatedAtMs,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      searchText.hashCode ^
+      payloadJson.hashCode ^
+      updatedAtMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is OfflineRecordInput &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          searchText == other.searchText &&
+          payloadJson == other.payloadJson &&
+          updatedAtMs == other.updatedAtMs;
+}

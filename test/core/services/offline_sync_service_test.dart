@@ -58,11 +58,23 @@ class _InMemorySecureStorage extends FlutterSecureStorage {
 }
 
 class _FakeOfflineRustApi implements HostelRustApi {
-  _FakeOfflineRustApi({this.available = true, this.onInit});
+  _FakeOfflineRustApi({
+    this.available = true,
+    bool? computeAvailable,
+    bool? offlineStoreAvailable,
+    this.onInit,
+    this.onReplace,
+  }) : isComputeAvailable = computeAvailable ?? available,
+       isOfflineStoreAvailable = offlineStoreAvailable ?? available;
 
   final bool available;
+  @override
+  final bool isComputeAvailable;
+  @override
+  final bool isOfflineStoreAvailable;
   final Future<void> Function(String dbPath, String hexKey, String scope)?
   onInit;
+  final Future<void> Function(String scope, String opId)? onReplace;
   String? initDbPath;
   String? initHexKey;
   int initCalls = 0;
@@ -75,6 +87,9 @@ class _FakeOfflineRustApi implements HostelRustApi {
   bool get isNativeAvailable => available;
 
   @override
+  Future<bool> ensureComputeAvailable() async => isComputeAvailable;
+
+  @override
   Future<String> ping() async => 'hostel_core:fake:0.1.0';
 
   @override
@@ -82,6 +97,22 @@ class _FakeOfflineRustApi implements HostelRustApi {
     Uint8List bytes, {
     int maxDimension = 512,
   }) async => bytes;
+
+  @override
+  Future<AvatarAssetPair> optimizeAvatarRgba({
+    required Uint8List rgbaBytes,
+    required int width,
+    required int height,
+    int maxDimension = 512,
+    int thumbDimension = 128,
+  }) async => AvatarAssetPair(fullPng: rgbaBytes, thumbPng: rgbaBytes);
+
+  @override
+  Future<AvatarAssetPair> optimizeAvatarPngPair(
+    Uint8List bytes, {
+    int maxDimension = 512,
+    int thumbDimension = 128,
+  }) async => AvatarAssetPair(fullPng: bytes, thumbPng: bytes);
 
   @override
   Future<QrVerificationOutcome> verifySignedQr({
@@ -99,6 +130,18 @@ class _FakeOfflineRustApi implements HostelRustApi {
     required int width,
     required int height,
     required int rowStride,
+  }) async => null;
+
+  @override
+  Future<DecodedBarcodeFrame?> decodeBgraFrame(
+    Uint8List bgraBytes, {
+    required int width,
+    required int height,
+    required int rowStride,
+    int? cropLeft,
+    int? cropTop,
+    int? cropWidth,
+    int? cropHeight,
   }) async => null;
 
   @override
@@ -134,7 +177,50 @@ class _FakeOfflineRustApi implements HostelRustApi {
   }
 
   @override
+  Future<int> upsertOfflineRecordsTyped({
+    required String scope,
+    required String collection,
+    required List<OfflineRecordInput> rows,
+  }) async {
+    final scopeMap = records.putIfAbsent(scope, () => {});
+    final list = scopeMap.putIfAbsent(collection, () => []);
+    for (final row in rows) {
+      list.removeWhere((item) => item['id'] == row.id);
+      list.add({
+        'id': row.id,
+        'search_text': row.searchText,
+        'payload_json': row.payloadJson,
+        'updated_at_ms': row.updatedAtMs,
+      });
+    }
+    return rows.length;
+  }
+
+  @override
   Future<String> searchOfflineRecords({
+    required String scope,
+    required String collection,
+    required String query,
+    int limit = 20,
+  }) async {
+    final hits = await searchOfflineRecordsTyped(
+      scope: scope,
+      collection: collection,
+      query: query,
+      limit: limit,
+    );
+    return jsonEncode([
+      for (final hit in hits)
+        {
+          'id': hit.id,
+          'payload_json': hit.payloadJson,
+          'updated_at_ms': hit.updatedAtMs,
+        },
+    ]);
+  }
+
+  @override
+  Future<List<OfflineRecordHit>> searchOfflineRecordsTyped({
     required String scope,
     required String collection,
     required String query,
@@ -142,21 +228,48 @@ class _FakeOfflineRustApi implements HostelRustApi {
   }) async {
     final list = records[scope]?[collection] ?? const [];
     final q = query.trim().toLowerCase();
-    final hits = list
+    return list
         .where((item) {
           final text = (item['search_text'] ?? '').toString().toLowerCase();
           return q.isEmpty || text.contains(q);
         })
         .take(limit)
         .map(
-          (item) => {
-            'id': item['id'],
-            'payload_json': item['payload_json'],
-            'updated_at_ms': item['updated_at_ms'],
-          },
+          (item) => OfflineRecordHit(
+            id: item['id'] as String,
+            payloadJson: item['payload_json'] as String,
+            updatedAtMs: item['updated_at_ms'] as int,
+          ),
         )
         .toList();
-    return jsonEncode(hits);
+  }
+
+  @override
+  Future<OfflineRecordHit?> getOfflineRecordExact({
+    required String scope,
+    required String collection,
+    required String recordId,
+  }) async {
+    final list = records[scope]?[collection] ?? const [];
+    for (final item in list) {
+      if (item['id'] == recordId) {
+        return OfflineRecordHit(
+          id: item['id'] as String,
+          payloadJson: item['payload_json'] as String,
+          updatedAtMs: item['updated_at_ms'] as int,
+        );
+      }
+    }
+    return null;
+  }
+
+  @override
+  Future<void> deleteOfflineRecord({
+    required String scope,
+    required String collection,
+    required String recordId,
+  }) async {
+    records[scope]?[collection]?.removeWhere((item) => item['id'] == recordId);
   }
 
   @override
@@ -178,6 +291,28 @@ class _FakeOfflineRustApi implements HostelRustApi {
         'attempts': 0,
       },
     );
+  }
+
+  @override
+  Future<void> replaceOfflineMutation({
+    required String scope,
+    required String opId,
+    required String opType,
+    required String payloadJson,
+    required int createdAtMs,
+  }) async {
+    final handler = onReplace;
+    if (handler != null) {
+      await handler(scope, opId);
+    }
+    final scopeBox = outbox.putIfAbsent(scope, () => {});
+    scopeBox[opId] = {
+      'op_id': opId,
+      'op_type': opType,
+      'payload_json': payloadJson,
+      'created_at_ms': createdAtMs,
+      'attempts': 0,
+    };
   }
 
   @override
@@ -216,10 +351,39 @@ class _FakeOfflineRustApi implements HostelRustApi {
     required Uint8List fontRegularBytes,
     required Uint8List fontBoldBytes,
   }) async => Uint8List(0);
+
+  @override
+  Future<Uint8List> buildReceiptPdf({
+    required String receiptJson,
+    required Uint8List fontRegularBytes,
+    required Uint8List fontBoldBytes,
+  }) async => Uint8List(0);
+
+  @override
+  Future<String> exportRentLedgerCsv(List<LedgerCsvRowInput> rows) async => '';
 }
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('Web WASM profile (compute true, offline store false) never initializes offline store', () async {
+    final api = _FakeOfflineRustApi(
+      available: false,
+      computeAvailable: true,
+      offlineStoreAvailable: false,
+    );
+    final service = OfflineSyncService(
+      bridge: api,
+      storage: _InMemorySecureStorage(),
+      dbPathResolver: () async => '/tmp/web_wasm.db',
+    );
+    addTearDown(service.resetForTesting);
+
+    expect(await service.ensureInitializedForScope('scope-web'), isFalse);
+    expect(api.initCalls, 0);
+    await service.wipeScope('scope-web');
+    expect(api.wipedScopes, isEmpty);
+  });
 
   test(
     'generates, persists, and validates 256-bit DB encryption key',
@@ -653,4 +817,337 @@ void main() {
       expect(api.ackedOps, ['scope-a:op-net-1']);
     },
   );
+
+  test('isSupportedForScope, typed upsert/search, readExactSnapshot, and deleteSnapshotRecord are strictly scoped', () async {
+    final api = _FakeOfflineRustApi();
+    final service = OfflineSyncService(
+      bridge: api,
+      storage: _InMemorySecureStorage(),
+      dbPathResolver: () async => '/tmp/typed_sync_test.db',
+      clock: () => DateTime.fromMillisecondsSinceEpoch(1760000100000),
+    );
+    addTearDown(service.resetForTesting);
+
+    expect(service.isSupportedForScope('scope-a'), isTrue);
+    expect(service.isSupportedForScope('   '), isFalse);
+
+    final unavailable = OfflineSyncService(
+      bridge: _FakeOfflineRustApi(available: false),
+      storage: _InMemorySecureStorage(),
+      dbPathResolver: () async => '/tmp/typed_unavail.db',
+    );
+    addTearDown(unavailable.resetForTesting);
+    expect(unavailable.isSupportedForScope('scope-a'), isFalse);
+
+    final written = await service.upsertSnapshot(
+      scope: 'scope-a',
+      collection: 'student_read_cache',
+      rows: const [
+        (id: 'room', searchText: 'room', payload: {'room_no': '204'}),
+      ],
+    );
+    expect(written, 1);
+    await service.upsertSnapshot(
+      scope: 'scope-b',
+      collection: 'student_read_cache',
+      rows: const [
+        (id: 'room', searchText: 'room', payload: {'room_no': '305'}),
+      ],
+    );
+
+    final hitA = await service.readExactSnapshot(
+      scope: 'scope-a',
+      collection: 'student_read_cache',
+      id: 'room',
+    );
+    expect(hitA?.tryDecodePayload()?['room_no'], '204');
+    expect(
+      await service.readExactSnapshot(
+        scope: 'scope-a',
+        collection: 'other',
+        id: 'room',
+      ),
+      isNull,
+    );
+
+    await service.deleteSnapshotRecord(
+      scope: 'scope-a',
+      collection: 'student_read_cache',
+      id: 'room',
+    );
+    expect(
+      await service.readExactSnapshot(
+        scope: 'scope-a',
+        collection: 'student_read_cache',
+        id: 'room',
+      ),
+      isNull,
+    );
+    expect(
+      await service.searchSnapshot(
+        scope: 'scope-a',
+        collection: 'student_read_cache',
+        query: 'room',
+      ),
+      isEmpty,
+    );
+    final hitB = await service.readExactSnapshot(
+      scope: 'scope-b',
+      collection: 'student_read_cache',
+      id: 'room',
+    );
+    expect(hitB?.tryDecodePayload()?['room_no'], '305');
+  });
+
+  test('cold-start wipeScope and wipeScopeIfInitialized open unopened store, wipe scope, and leave activeScope null', () async {
+    final api = _FakeOfflineRustApi();
+    // Simulate pre-populated store from a prior session.
+    api.records['scope-a'] = {
+      'student_read_cache': [
+        {
+          'id': 'room',
+          'search_text': 'room',
+          'payload_json': '{"room_no":"204"}',
+          'updated_at_ms': 1,
+        },
+      ],
+    };
+    api.records['scope-b'] = {
+      'student_read_cache': [
+        {
+          'id': 'room',
+          'search_text': 'room',
+          'payload_json': '{"room_no":"305"}',
+          'updated_at_ms': 2,
+        },
+      ],
+    };
+    api.outbox['scope-a'] = {
+      'op-1': {
+        'op_id': 'op-1',
+        'op_type': 'sync',
+        'payload_json': '{}',
+        'created_at_ms': 1,
+        'attempts': 0,
+      },
+    };
+
+    final storage = _InMemorySecureStorage();
+    final coldService = OfflineSyncService(
+      bridge: api,
+      storage: storage,
+      dbPathResolver: () async => '/tmp/cold_wipe.db',
+    );
+    addTearDown(coldService.resetForTesting);
+
+    expect(coldService.isInitialized, isFalse);
+    expect(coldService.activeScope, isNull);
+
+    await coldService.wipeScopeIfInitialized('scope-a');
+
+    expect(api.initCalls, 1);
+    expect(api.wipedScopes, ['scope-a']);
+    expect(coldService.isInitialized, isTrue);
+    expect(coldService.activeScope, isNull);
+    expect(api.records.containsKey('scope-a'), isFalse);
+    expect(api.outbox.containsKey('scope-a'), isFalse);
+    expect(api.records['scope-b']?['student_read_cache'], hasLength(1));
+
+    // Fresh cold-start instance also works with direct wipeScope().
+    final secondCold = OfflineSyncService(
+      bridge: api,
+      storage: storage,
+      dbPathResolver: () async => '/tmp/cold_wipe.db',
+    );
+    addTearDown(secondCold.resetForTesting);
+    await secondCold.wipeScope('scope-b');
+    expect(secondCold.activeScope, isNull);
+    expect(api.records.containsKey('scope-b'), isFalse);
+  });
+
+  test('enqueueMutation replace: true overwrites payload and resets attempts while replace: false preserves INSERT OR IGNORE', () async {
+    var nowMs = 1000;
+    final api = _FakeOfflineRustApi();
+    final service = OfflineSyncService(
+      bridge: api,
+      storage: _InMemorySecureStorage(),
+      dbPathResolver: () async => '/tmp/replace_outbox_test.db',
+      clock: () => DateTime.fromMillisecondsSinceEpoch(nowMs),
+    );
+    addTearDown(service.resetForTesting);
+
+    expect(
+      await service.enqueueMutation(
+        scope: 'scope-a',
+        opId: 'mess:2026-10-12:dinner',
+        opType: 'mess_opt_in_set',
+        payload: {'attending': true},
+      ),
+      isTrue,
+    );
+    api.outbox['scope-a']!['mess:2026-10-12:dinner']!['attempts'] = 3;
+
+    nowMs = 1500;
+    expect(
+      await service.enqueueMutation(
+        scope: 'scope-a',
+        opId: 'mess:2026-10-12:dinner',
+        opType: 'mess_opt_in_set_ignored',
+        payload: {'attending': false},
+        replace: false,
+      ),
+      isTrue,
+    );
+    final afterIgnore = api.outbox['scope-a']!['mess:2026-10-12:dinner']!;
+    expect(afterIgnore['op_type'], 'mess_opt_in_set');
+    expect(afterIgnore['payload_json'], '{"attending":true}');
+    expect(afterIgnore['created_at_ms'], 1000);
+    expect(afterIgnore['attempts'], 3);
+
+    nowMs = 2000;
+    expect(
+      await service.enqueueMutation(
+        scope: 'scope-a',
+        opId: 'mess:2026-10-12:dinner',
+        opType: 'mess_opt_in_set_v2',
+        payload: {'attending': false},
+        replace: true,
+      ),
+      isTrue,
+    );
+    final afterReplace = api.outbox['scope-a']!['mess:2026-10-12:dinner']!;
+    expect(afterReplace['op_type'], 'mess_opt_in_set_v2');
+    expect(afterReplace['payload_json'], '{"attending":false}');
+    expect(afterReplace['created_at_ms'], 2000);
+    expect(afterReplace['attempts'], 0);
+  });
+
+  test('in-flight replace: true supersedes draining mutation without acking stale row and drains replacement immediately', () async {
+    final api = _FakeOfflineRustApi();
+    final service = OfflineSyncService(
+      bridge: api,
+      storage: _InMemorySecureStorage(),
+      dbPathResolver: () async => '/tmp/inflight_replace_test.db',
+    );
+    addTearDown(service.resetForTesting);
+
+    await service.enqueueMutation(
+      scope: 'scope-a',
+      opId: 'mess:2026-10-12:dinner',
+      opType: 'mess_opt_in_set',
+      payload: {'attending': true},
+      replace: true,
+    );
+
+    final firstSendStarted = Completer<void>();
+    final allowFirstFinish = Completer<void>();
+    final sentAttending = <bool>[];
+
+    final drain = service.drainPendingMutations(
+      scope: 'scope-a',
+      sender: (mutation) async {
+        final attending = mutation.tryDecodePayload()!['attending'] as bool;
+        sentAttending.add(attending);
+        if (sentAttending.length == 1) {
+          firstSendStarted.complete();
+          await allowFirstFinish.future;
+        }
+        return true;
+      },
+    );
+
+    await firstSendStarted.future;
+    expect(
+      await service.enqueueMutation(
+        scope: 'scope-a',
+        opId: 'mess:2026-10-12:dinner',
+        opType: 'mess_opt_in_set',
+        payload: {'attending': false},
+        replace: true,
+      ),
+      isTrue,
+    );
+    expect(api.ackedOps, isEmpty);
+
+    allowFirstFinish.complete();
+    expect(await drain, 1);
+    expect(sentAttending, [true, false]);
+    expect(api.ackedOps, ['scope-a:mess:2026-10-12:dinner']);
+    expect(api.outbox['scope-a'], isEmpty);
+  });
+
+  test('back-to-back replace: true writes serialize in FIFO order and wait for slow bridge write before re-peek', () async {
+    final firstReplaceStarted = Completer<void>();
+    final allowFirstReplace = Completer<void>();
+    var replaceCalls = 0;
+    final api = _FakeOfflineRustApi(
+      onReplace: (_, _) async {
+        replaceCalls++;
+        if (replaceCalls == 2) {
+          firstReplaceStarted.complete();
+          await allowFirstReplace.future;
+        }
+      },
+    );
+    final service = OfflineSyncService(
+      bridge: api,
+      storage: _InMemorySecureStorage(),
+      dbPathResolver: () async => '/tmp/serialized_replace_test.db',
+    );
+    addTearDown(service.resetForTesting);
+
+    await service.enqueueMutation(
+      scope: 'scope-a',
+      opId: 'op-1',
+      opType: 'mess_opt_in_set',
+      payload: {'step': 1},
+      replace: true,
+    );
+
+    final firstSendStarted = Completer<void>();
+    final allowFirstSend = Completer<void>();
+    final sentSteps = <int>[];
+    final drain = service.drainPendingMutations(
+      scope: 'scope-a',
+      sender: (mutation) async {
+        final step = mutation.tryDecodePayload()!['step'] as int;
+        sentSteps.add(step);
+        if (sentSteps.length == 1) {
+          firstSendStarted.complete();
+          await allowFirstSend.future;
+        }
+        return true;
+      },
+    );
+
+    await firstSendStarted.future;
+    final writeTwo = service.enqueueMutation(
+      scope: 'scope-a',
+      opId: 'op-1',
+      opType: 'mess_opt_in_set',
+      payload: {'step': 2},
+      replace: true,
+    );
+    final writeThree = service.enqueueMutation(
+      scope: 'scope-a',
+      opId: 'op-1',
+      opType: 'mess_opt_in_set',
+      payload: {'step': 3},
+      replace: true,
+    );
+    await firstReplaceStarted.future;
+
+    // Old send finishes BEFORE writeTwo / writeThree hit storage.
+    allowFirstSend.complete();
+    await Future<void>.delayed(Duration.zero);
+    expect(api.ackedOps, isEmpty);
+    expect(sentSteps, [1]);
+
+    allowFirstReplace.complete();
+    expect(await Future.wait([writeTwo, writeThree]), [true, true]);
+    expect(await drain, 1);
+    expect(sentSteps, [1, 3]);
+    expect(api.ackedOps, ['scope-a:op-1']);
+    expect(api.outbox['scope-a'], isEmpty);
+  });
 }

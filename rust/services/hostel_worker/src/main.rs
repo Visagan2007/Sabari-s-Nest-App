@@ -16,7 +16,11 @@ use hostel_worker::cli::{
     PostgresAuditStore, PostgresLedgerExportStore, PostgresSigningKeyStore,
 };
 use hostel_worker::push_dispatcher::{run_listener_loop, PostgresOutboxStore, PushDispatcher};
-use hostel_worker::signing::PostgresSigningStore;
+use hostel_worker::reports::PostgresReportsStore;
+use hostel_worker::scheduler::{
+    run_scheduler_loop, PostgresSchedulerStore, DEFAULT_SCHEDULER_INTERVAL,
+};
+use hostel_worker::signing::{run_signing_listener_loop, PostgresSigningStore};
 use hostel_worker::webhooks::PostgresWebhookStore;
 use hostel_worker::{app_with_state, WorkerAppState, WorkerConfig};
 
@@ -223,6 +227,16 @@ async fn run_serve() -> ExitCode {
             "WORKER_INTERNAL_SECRET or OUTPASS_ED25519_* unset; POST /internal/outpasses/sign will respond 503 Service Unavailable"
         );
     }
+    if config.supabase_jwt_secret.is_none() || config.signing_key.is_none() {
+        tracing::warn!(
+            "SUPABASE_JWT_SECRET or OUTPASS_ED25519_* unset; GET /v1/resident/id-token will respond 503 Service Unavailable"
+        );
+    }
+    if config.supabase_jwt_secret.is_none() {
+        tracing::warn!(
+            "SUPABASE_JWT_SECRET unset; GET /v1/admin/ledger/export will respond 503 Service Unavailable"
+        );
+    }
 
     let addr = SocketAddr::from((Ipv4Addr::UNSPECIFIED, config.port));
     let listener = match TcpListener::bind(addr).await {
@@ -235,12 +249,18 @@ async fn run_serve() -> ExitCode {
 
     let shutdown = CancellationToken::new();
     let shutdown_worker = shutdown.clone();
+    let shutdown_signing = shutdown.clone();
+    let shutdown_scheduler = shutdown.clone();
     let db_url = config.database_url.clone();
+    let signing_db_url = config.database_url.clone();
     let store = PostgresOutboxStore::new(pool.clone());
     let webhook_store = PostgresWebhookStore::new(pool.clone());
-    let signing_store = PostgresSigningStore::new(pool);
+    let signing_store = PostgresSigningStore::new(pool.clone());
+    let reports_store = PostgresReportsStore::new(pool.clone());
+    let scheduler_store = PostgresSchedulerStore::new(pool);
     let fallback_interval = config.fallback_poll_interval;
-    let router_state = WorkerAppState::new(config.clone(), webhook_store, signing_store);
+    let router_state = WorkerAppState::new(config.clone(), webhook_store, signing_store.clone())
+        .with_reports_store(reports_store);
 
     let worker_handle = tokio::spawn(async move {
         run_listener_loop(
@@ -249,6 +269,29 @@ async fn run_serve() -> ExitCode {
             dispatcher,
             fallback_interval,
             shutdown_worker,
+        )
+        .await;
+    });
+
+    let signing_key = config.signing_key.clone();
+    let signing_batch_size = config.batch_size;
+    let signing_handle = tokio::spawn(async move {
+        run_signing_listener_loop(
+            signing_db_url,
+            signing_store,
+            signing_key,
+            signing_batch_size,
+            fallback_interval,
+            shutdown_signing,
+        )
+        .await;
+    });
+
+    let scheduler_handle = tokio::spawn(async move {
+        run_scheduler_loop(
+            scheduler_store,
+            DEFAULT_SCHEDULER_INTERVAL,
+            shutdown_scheduler,
         )
         .await;
     });
@@ -265,6 +308,8 @@ async fn run_serve() -> ExitCode {
         onesignal_configured = config.onesignal.is_some(),
         webhook_configured = config.webhook_secret.is_some(),
         signing_configured = config.internal_secret.is_some() && config.signing_key.is_some(),
+        id_token_auth_configured =
+            config.supabase_jwt_secret.is_some() && config.signing_key.is_some(),
         "hostel_worker started"
     );
 
@@ -275,6 +320,14 @@ async fn run_serve() -> ExitCode {
     shutdown.cancel();
     if let Err(err) = worker_handle.await {
         tracing::error!(error = %err, "Push dispatcher task panicked");
+        return ExitCode::FAILURE;
+    }
+    if let Err(err) = signing_handle.await {
+        tracing::error!(error = %err, "Outpass signing listener task panicked");
+        return ExitCode::FAILURE;
+    }
+    if let Err(err) = scheduler_handle.await {
+        tracing::error!(error = %err, "Maintenance scheduler task panicked");
         return ExitCode::FAILURE;
     }
 

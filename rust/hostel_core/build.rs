@@ -1,5 +1,9 @@
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32") {
+        // Pure-Rust compute modules only on Web; SQLCipher/sqlite3mc C build is native-only.
+        return;
+    }
 
     let source_dir = sqlite3mc_src::source_dir();
     let source_file = source_dir.join(sqlite3mc_src::SOURCE_FILE);

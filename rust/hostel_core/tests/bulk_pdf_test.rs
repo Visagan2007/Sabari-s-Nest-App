@@ -80,8 +80,8 @@ fn make_rows(count: usize) -> Vec<serde_json::Value> {
         .collect()
 }
 
-#[test]
-fn builds_multipage_pdf_for_500_residents_with_rupee_glyphs() {
+#[tokio::test]
+async fn builds_multipage_pdf_for_500_residents_with_rupee_glyphs() {
     let regular = load_font("NotoSans-Regular.ttf");
     let bold = load_font("NotoSans-Bold.ttf");
     let report = json!({
@@ -102,6 +102,7 @@ fn builds_multipage_pdf_for_500_residents_with_rupee_glyphs() {
     });
 
     let pdf = build_bulk_rent_ledger_pdf(report.to_string(), regular, bold)
+        .await
         .expect("500-resident bulk PDF should build cleanly");
 
     assert!(pdf.starts_with(b"%PDF-"), "PDF must start with %PDF-");
@@ -114,8 +115,8 @@ fn builds_multipage_pdf_for_500_residents_with_rupee_glyphs() {
     );
 }
 
-#[test]
-fn builds_multi_month_annual_bundle_with_separate_sections() {
+#[tokio::test]
+async fn builds_multi_month_annual_bundle_with_separate_sections() {
     let regular = load_font("NotoSans-Regular.ttf");
     let bold = load_font("NotoSans-Bold.ttf");
     let bundle = json!({
@@ -168,6 +169,7 @@ fn builds_multi_month_annual_bundle_with_separate_sections() {
     });
 
     let pdf = build_bulk_rent_ledger_pdf(bundle.to_string(), regular, bold)
+        .await
         .expect("annual bundle PDF should build cleanly");
 
     assert!(pdf.starts_with(b"%PDF-"));
@@ -180,8 +182,8 @@ fn builds_multi_month_annual_bundle_with_separate_sections() {
     );
 }
 
-#[test]
-fn rejects_invalid_json_empty_fonts_corrupt_fonts_and_empty_sections_without_panic() {
+#[tokio::test]
+async fn rejects_invalid_json_empty_fonts_corrupt_fonts_and_empty_sections_without_panic() {
     let regular = load_font("NotoSans-Regular.ttf");
     let bold = load_font("NotoSans-Bold.ttf");
     let valid_report = json!({
@@ -201,32 +203,55 @@ fn rejects_invalid_json_empty_fonts_corrupt_fonts_and_empty_sections_without_pan
     })
     .to_string();
 
-    assert!(build_bulk_rent_ledger_pdf(String::new(), regular.clone(), bold.clone()).is_err());
     assert!(
-        build_bulk_rent_ledger_pdf("{not-json".to_string(), regular.clone(), bold.clone()).is_err()
+        build_bulk_rent_ledger_pdf(String::new(), regular.clone(), bold.clone())
+            .await
+            .is_err()
     );
-    assert!(build_bulk_rent_ledger_pdf(valid_report.clone(), Vec::new(), bold.clone()).is_err());
-    assert!(build_bulk_rent_ledger_pdf(valid_report.clone(), regular.clone(), Vec::new()).is_err());
+    assert!(
+        build_bulk_rent_ledger_pdf("{not-json".to_string(), regular.clone(), bold.clone())
+            .await
+            .is_err()
+    );
+    assert!(
+        build_bulk_rent_ledger_pdf(valid_report.clone(), Vec::new(), bold.clone())
+            .await
+            .is_err()
+    );
+    assert!(
+        build_bulk_rent_ledger_pdf(valid_report.clone(), regular.clone(), Vec::new())
+            .await
+            .is_err()
+    );
     assert!(build_bulk_rent_ledger_pdf(
         valid_report.clone(),
         b"corrupt-ttf".to_vec(),
         bold.clone()
     )
+    .await
     .is_err());
     assert!(
-        build_bulk_rent_ledger_pdf(valid_report, regular.clone(), vec![0, 1, 2, 3, 4]).is_err()
+        build_bulk_rent_ledger_pdf(valid_report, regular.clone(), vec![0, 1, 2, 3, 4])
+            .await
+            .is_err()
     );
     assert!(
-        build_bulk_rent_ledger_pdf(json!({"sections": []}).to_string(), regular, bold,).is_err()
+        build_bulk_rent_ledger_pdf(json!({"sections": []}).to_string(), regular, bold)
+            .await
+            .is_err()
     );
 }
 
-#[test]
-fn rejects_unbounded_report_and_font_payloads() {
+#[tokio::test]
+async fn rejects_unbounded_report_and_font_payloads() {
     let regular = load_font("NotoSans-Regular.ttf");
     let bold = load_font("NotoSans-Bold.ttf");
     let oversized_json = " ".repeat((16 * 1024 * 1024) + 1);
-    assert!(build_bulk_rent_ledger_pdf(oversized_json, regular.clone(), bold.clone()).is_err());
+    assert!(
+        build_bulk_rent_ledger_pdf(oversized_json, regular.clone(), bold.clone())
+            .await
+            .is_err()
+    );
 
     let valid_report = json!({
         "month_label": "December 2026",
@@ -245,11 +270,15 @@ fn rejects_unbounded_report_and_font_payloads() {
     })
     .to_string();
     let oversized_font = vec![0u8; (16 * 1024 * 1024) + 1];
-    assert!(build_bulk_rent_ledger_pdf(valid_report, oversized_font, bold).is_err());
+    assert!(
+        build_bulk_rent_ledger_pdf(valid_report, oversized_font, bold)
+            .await
+            .is_err()
+    );
 }
 
-#[test]
-fn splits_tall_multiline_row_across_continuation_pages_without_overflow() {
+#[tokio::test]
+async fn splits_tall_multiline_row_across_continuation_pages_without_overflow() {
     let regular = load_font("NotoSans-Regular.ttf");
     let bold = load_font("NotoSans-Bold.ttf");
     // 160 explicit lines exceeds two full A4 continuation bodies (~68 lines each).
@@ -287,6 +316,7 @@ fn splits_tall_multiline_row_across_continuation_pages_without_overflow() {
     });
 
     let pdf = build_bulk_rent_ledger_pdf(report.to_string(), regular, bold)
+        .await
         .expect("tall multi-line row PDF should build cleanly");
 
     assert!(pdf.starts_with(b"%PDF-"));
@@ -299,8 +329,8 @@ fn splits_tall_multiline_row_across_continuation_pages_without_overflow() {
     );
 }
 
-#[test]
-fn handles_zero_width_token_and_oversized_cell_linearly_with_bounded_pages() {
+#[tokio::test]
+async fn handles_zero_width_token_and_oversized_cell_linearly_with_bounded_pages() {
     let regular = load_font("NotoSans-Regular.ttf");
     let bold = load_font("NotoSans-Bold.ttf");
     let zero_width_token = "\u{200B}".repeat(12_000);
@@ -343,6 +373,7 @@ fn handles_zero_width_token_and_oversized_cell_linearly_with_bounded_pages() {
 
     let start = std::time::Instant::now();
     let pdf = build_bulk_rent_ledger_pdf(report.to_string(), regular, bold)
+        .await
         .expect("pathological cell inputs should render cleanly and quickly");
     let elapsed = start.elapsed();
 

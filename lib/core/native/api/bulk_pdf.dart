@@ -7,8 +7,8 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `break_long_token`, `draw_continuation_header`, `draw_line`, `draw_page_footer`, `draw_rounded_box`, `draw_row_cells`, `draw_section_header`, `draw_shaped_line`, `draw_table_header`, `fill_rect`, `normalize_section`, `parse_krilla_font`, `parse_report`, `render_report`, `sanitize_single_line`, `sanitize_text`, `shape_line`, `shape_row`, `solid_fill`, `solid_stroke`, `standard`, `wrap_and_shape`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `BulkReportPayload`, `BundleReport`, `FontBundle`, `LedgerRowInput`, `LedgerSectionInput`, `LedgerSummaryInput`, `NormalizedReport`, `NormalizedSection`, `Palette`, `ShapedLine`, `SingleMonthReport`
+// These functions are ignored because they are not marked as `pub`: `draw_continuation_header`, `draw_page_footer`, `draw_row_cells_slice`, `draw_section_header`, `draw_table_header`, `normalize_section`, `parse_report`, `render_report`, `row_height_for_lines`, `shape_row`, `standard`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `BulkReportPayload`, `BundleReport`, `LedgerRowInput`, `LedgerSectionInput`, `LedgerSummaryInput`, `NormalizedReport`, `NormalizedSection`, `Palette`, `RowSliceParams`, `SingleMonthReport`
 
 /// Builds a multi-page A4 rent ledger PDF (single month or multi-month annual
 /// audit bundle) using embedded OpenType/TrueType font bytes.

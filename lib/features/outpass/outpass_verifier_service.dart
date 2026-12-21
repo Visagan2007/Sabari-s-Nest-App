@@ -232,15 +232,7 @@ class OutpassVerifierService {
     int maxSkewS = 60,
     DateTime? now,
   }) async {
-    final outcome = await _api.verifySignedQr(
-      token: token,
-      keys: _trustedKeys,
-      revokedIds: _revokedIds.toList(growable: false),
-      nowUnixS: _unixSeconds(now ?? _clock()),
-      maxSkewS: maxSkewS,
-    );
-
-    if (!outcome.valid && outcome.reason == 'native_unavailable') {
+    QrVerificationOutcome unavailableFallback() {
       if (token.trim().isEmpty || token.length > maxSignedQrTokenBytes) {
         return const QrVerificationOutcome(valid: false, reason: 'malformed');
       }
@@ -250,6 +242,36 @@ class OutpassVerifierService {
           reason: 'legacy_unsigned',
         );
       }
+      return const QrVerificationOutcome(
+        valid: false,
+        reason: 'native_unavailable',
+      );
+    }
+
+    if (!await _api.ensureComputeAvailable()) {
+      return unavailableFallback();
+    }
+
+    final QrVerificationOutcome outcome;
+    try {
+      outcome = await _api.verifySignedQr(
+        token: token,
+        keys: _trustedKeys,
+        revokedIds: _revokedIds.toList(growable: false),
+        nowUnixS: _unixSeconds(now ?? _clock()),
+        maxSkewS: maxSkewS,
+      );
+    } catch (error, stack) {
+      reportAppError(
+        error,
+        source: 'Outpass QR verification',
+        stackTrace: stack,
+      );
+      return unavailableFallback();
+    }
+
+    if (!outcome.valid && outcome.reason == 'native_unavailable') {
+      return unavailableFallback();
     }
 
     return outcome;

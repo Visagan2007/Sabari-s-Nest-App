@@ -9,12 +9,22 @@ import 'package:hostel_admin/core/native/hostel_rust_bridge.dart';
 class _RecordingPdfRustApi implements HostelRustApi {
   _RecordingPdfRustApi({
     required this.isNativeAvailable,
+    bool? isComputeAvailable,
+    bool? isOfflineStoreAvailable,
     this.shouldThrow = false,
-  });
+  }) : isComputeAvailable = isComputeAvailable ?? isNativeAvailable,
+       isOfflineStoreAvailable = isOfflineStoreAvailable ?? isNativeAvailable;
 
   @override
   final bool isNativeAvailable;
+  @override
+  final bool isComputeAvailable;
+  @override
+  final bool isOfflineStoreAvailable;
   final bool shouldThrow;
+
+  @override
+  Future<bool> ensureComputeAvailable() async => isComputeAvailable;
 
   int buildBulkPdfCalls = 0;
   String? lastReportJson;
@@ -42,6 +52,16 @@ class _RecordingPdfRustApi implements HostelRustApi {
   }
 
   @override
+  Future<Uint8List> buildReceiptPdf({
+    required String receiptJson,
+    required Uint8List fontRegularBytes,
+    required Uint8List fontBoldBytes,
+  }) async => sentinelPdf;
+
+  @override
+  Future<String> exportRentLedgerCsv(List<LedgerCsvRowInput> rows) async => '';
+
+  @override
   Future<String> ping() async => 'hostel_core:fake:0.1.0';
 
   @override
@@ -49,6 +69,22 @@ class _RecordingPdfRustApi implements HostelRustApi {
     Uint8List bytes, {
     int maxDimension = 512,
   }) async => bytes;
+
+  @override
+  Future<AvatarAssetPair> optimizeAvatarRgba({
+    required Uint8List rgbaBytes,
+    required int width,
+    required int height,
+    int maxDimension = 512,
+    int thumbDimension = 128,
+  }) async => AvatarAssetPair(fullPng: rgbaBytes, thumbPng: rgbaBytes);
+
+  @override
+  Future<AvatarAssetPair> optimizeAvatarPngPair(
+    Uint8List bytes, {
+    int maxDimension = 512,
+    int thumbDimension = 128,
+  }) async => AvatarAssetPair(fullPng: bytes, thumbPng: bytes);
 
   @override
   Future<QrVerificationOutcome> verifySignedQr({
@@ -69,6 +105,18 @@ class _RecordingPdfRustApi implements HostelRustApi {
   }) async => null;
 
   @override
+  Future<DecodedBarcodeFrame?> decodeBgraFrame(
+    Uint8List bgraBytes, {
+    required int width,
+    required int height,
+    required int rowStride,
+    int? cropLeft,
+    int? cropTop,
+    int? cropWidth,
+    int? cropHeight,
+  }) async => null;
+
+  @override
   Future<void> initOfflineStore({
     required String dbPath,
     required String hexKey,
@@ -83,6 +131,13 @@ class _RecordingPdfRustApi implements HostelRustApi {
   }) async => 0;
 
   @override
+  Future<int> upsertOfflineRecordsTyped({
+    required String scope,
+    required String collection,
+    required List<OfflineRecordInput> rows,
+  }) async => 0;
+
+  @override
   Future<String> searchOfflineRecords({
     required String scope,
     required String collection,
@@ -91,7 +146,38 @@ class _RecordingPdfRustApi implements HostelRustApi {
   }) async => '[]';
 
   @override
+  Future<List<OfflineRecordHit>> searchOfflineRecordsTyped({
+    required String scope,
+    required String collection,
+    required String query,
+    int limit = 20,
+  }) async => const [];
+
+  @override
+  Future<OfflineRecordHit?> getOfflineRecordExact({
+    required String scope,
+    required String collection,
+    required String recordId,
+  }) async => null;
+
+  @override
+  Future<void> deleteOfflineRecord({
+    required String scope,
+    required String collection,
+    required String recordId,
+  }) async {}
+
+  @override
   Future<void> enqueueOfflineMutation({
+    required String scope,
+    required String opId,
+    required String opType,
+    required String payloadJson,
+    required int createdAtMs,
+  }) async {}
+
+  @override
+  Future<void> replaceOfflineMutation({
     required String scope,
     required String opId,
     required String opType,
@@ -153,9 +239,9 @@ _makeLedgerFixture(int count) {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('RentLedgerPdfService.build generates valid PDF bytes for <= 100 rows without calling Rust', () async {
+  test('RentLedgerPdfService.build delegates even a 5-resident ledger to Rust when native is available', () async {
     final fakeApi = _RecordingPdfRustApi(isNativeAvailable: true);
-    final fixture = _makeLedgerFixture(100);
+    final fixture = _makeLedgerFixture(5);
 
     final bytes = await RentLedgerPdfService.build(
       monthLabel: 'December 2026',
@@ -166,9 +252,16 @@ void main() {
       api: fakeApi,
     );
 
-    expect(fakeApi.buildBulkPdfCalls, 0);
-    expect(bytes, isNotEmpty);
-    expect(ascii.decode(bytes.take(5).toList()), '%PDF-');
+    expect(RentLedgerPdfService.rustBulkThreshold, 0);
+    expect(fakeApi.buildBulkPdfCalls, 1);
+    expect(bytes, fakeApi.sentinelPdf);
+    expect(fakeApi.lastRegularFontLength, greaterThan(100000));
+    expect(fakeApi.lastBoldFontLength, greaterThan(100000));
+
+    final payload = jsonDecode(fakeApi.lastReportJson!) as Map<String, dynamic>;
+    expect(payload['month_label'], 'December 2026');
+    expect((payload['rows'] as List<dynamic>).length, 5);
+    expect((payload['summary'] as Map<String, dynamic>)['residents_count'], 5);
   });
 
   test('RentLedgerPdfService.build delegates to Rust when residents exceed 100 and native is available', () async {
@@ -294,5 +387,40 @@ void main() {
     );
     expect(failingApi.buildBulkPdfCalls, 1);
     expect(ascii.decode(fallbackBytes.take(5).toList()), '%PDF-');
+  });
+
+  test('RentLedgerPdfService delegates to Rust on Web WASM profile (compute true, offline store false)', () async {
+    final fixture = _makeLedgerFixture(4);
+    final wasmApi = _RecordingPdfRustApi(
+      isNativeAvailable: false,
+      isComputeAvailable: true,
+      isOfflineStoreAvailable: false,
+    );
+
+    final monthlyBytes = await RentLedgerPdfService.build(
+      monthLabel: 'December 2026',
+      summary: fixture.summary,
+      residents: fixture.residents,
+      invoicesByResidentId: fixture.invoices,
+      generatedAt: DateTime.utc(2026, 12, 20, 10, 0),
+      api: wasmApi,
+    );
+    expect(wasmApi.buildBulkPdfCalls, 1);
+    expect(monthlyBytes, wasmApi.sentinelPdf);
+
+    final annualBytes = await RentLedgerPdfService.buildAnnualBundle(
+      entries: [
+        (
+          monthLabel: 'December 2026',
+          summary: fixture.summary,
+          residents: fixture.residents,
+          invoicesByResidentId: fixture.invoices,
+        ),
+      ],
+      generatedAt: DateTime.utc(2026, 12, 20, 10, 0),
+      api: wasmApi,
+    );
+    expect(wasmApi.buildBulkPdfCalls, 2);
+    expect(annualBytes, wasmApi.sentinelPdf);
   });
 }

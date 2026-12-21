@@ -6,6 +6,8 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../core/network/app_error_handler.dart';
 import '../core/network/app_failure.dart';
+import '../core/services/offline_sync_service.dart';
+import '../core/services/student_read_cache.dart';
 import '../core/state/admin_actions_bus.dart';
 import '../core/state/load_state.dart';
 import '../core/state/refresh_coordinator.dart';
@@ -35,17 +37,27 @@ class _RoomCardItem extends _MatrixListItem {
 }
 
 class RoomMatrixScreen extends StatefulWidget {
-  const RoomMatrixScreen({super.key, @visibleForTesting this.adminActionsBus});
+  const RoomMatrixScreen({
+    super.key,
+    @visibleForTesting this.adminActionsBus,
+    @visibleForTesting this.offlineSyncService,
+  });
 
   final AdminActionsBus? adminActionsBus;
+  final OfflineSyncService? offlineSyncService;
 
   @override
   State<RoomMatrixScreen> createState() => _RoomMatrixScreenState();
 }
 
 class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
+  static const _snapshotCollection = 'room_matrix_snapshot';
+  static const _searchCollection = 'room_matrix_residents';
+
   final _roomScrollController = ScrollController();
   final _supabase = Supabase.instance.client;
+  OfflineSyncService get _offlineSync =>
+      widget.offlineSyncService ?? OfflineSyncService.instance;
   late final _repository = RoomMatrixRepository(
     _supabase,
     adminActionsBus: widget.adminActionsBus,
@@ -56,10 +68,14 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
   bool _isUpdatingRoom = false;
   bool _isChoosingRoom = false;
   bool _requiresRoomRefresh = false;
+  bool _isShowingOfflineSnapshot = false;
   int _loadRevision = 0;
   int _roomAmbiguityRevision = 0;
   bool get _mutationsDisabled =>
-      _isUpdatingRoom || _requiresRoomRefresh || !_loadState.hasLoaded;
+      _isUpdatingRoom ||
+      _requiresRoomRefresh ||
+      _isShowingOfflineSnapshot ||
+      !_loadState.hasLoaded;
   bool get _roomActionsDisabled => _isChoosingRoom || _mutationsDisabled;
 
   late final _refresh = RefreshCoordinator(_loadData);
@@ -75,6 +91,9 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
 
   final TextEditingController _searchController = TextEditingController();
   String _searchQuery = '';
+  String? _ftsSearchKey;
+  Set<String>? _ftsMatchedIds;
+  int _ftsRevision = 0;
   int? _selectedFloorFilter;
   String _occupancyFilter = 'all';
 
@@ -95,7 +114,40 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
     if (!mounted) return;
     final next = _searchController.text.trim();
     if (next == _searchQuery) return;
-    setState(() => _searchQuery = next);
+    final rev = ++_ftsRevision;
+    setState(() {
+      _searchQuery = next;
+      _ftsSearchKey = null;
+      _ftsMatchedIds = null;
+    });
+    final nextLower = next.toLowerCase();
+    if (nextLower.isEmpty || !_offlineSync.isInitialized) return;
+    final scope = StudentReadCache.scopeFor(_supabase.auth.currentSession);
+    if (scope == null) return;
+    unawaited(_runFtsResidentSearch(scope, nextLower, rev));
+  }
+
+  Future<void> _runFtsResidentSearch(
+    String scope,
+    String queryLower,
+    int revision,
+  ) async {
+    final hits = await _offlineSync.searchSnapshot(
+      scope: scope,
+      collection: _searchCollection,
+      query: queryLower,
+      limit: 200,
+    );
+    if (!mounted ||
+        revision != _ftsRevision ||
+        _searchQuery.toLowerCase() != queryLower ||
+        StudentReadCache.scopeFor(_supabase.auth.currentSession) != scope) {
+      return;
+    }
+    setState(() {
+      _ftsSearchKey = queryLower;
+      _ftsMatchedIds = {for (final hit in hits) hit.id};
+    });
   }
 
   void _setupRealtime() {
@@ -194,6 +246,7 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
   Future<void> _loadData() async {
     if (!mounted) return;
     final revision = ++_loadRevision;
+    final scope = StudentReadCache.scopeFor(_supabase.auth.currentSession);
     _loadState.begin();
     final ambiguityAtStart = _roomAmbiguityRevision;
     try {
@@ -203,19 +256,89 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
         if (ambiguityAtStart == _roomAmbiguityRevision) {
           _requiresRoomRefresh = false;
         }
+        _isShowingOfflineSnapshot = false;
         _snapshot = snapshot;
       });
       _snapshotNotifier.value = snapshot;
       // Vacant beds remain useful even when there are no registered residents.
       _loadState.succeed();
       _syncActionState();
+      if (scope != null) {
+        unawaited(_persistOfflineSnapshot(scope: scope, snapshot: snapshot));
+      }
     } catch (e) {
+      if (scope != null &&
+          AppFailure.from(e).isConnectionFailure &&
+          await _restoreOfflineSnapshot(scope: scope, revision: revision)) {
+        return;
+      }
       reportAppError(e, source: 'Room residents');
       if (mounted && revision == _loadRevision) {
+        if (_isShowingOfflineSnapshot) {
+          setState(() => _isShowingOfflineSnapshot = false);
+        }
         _loadState.fail(e);
         _syncActionState();
       }
     }
+  }
+
+  Future<void> _persistOfflineSnapshot({
+    required String scope,
+    required RoomMatrixSnapshot snapshot,
+  }) async {
+    await _offlineSync.upsertSnapshot(
+      scope: scope,
+      collection: _snapshotCollection,
+      rows: [
+        (id: 'matrix', searchText: 'room_matrix', payload: snapshot.toJson()),
+      ],
+    );
+    final indexedResidents = [
+      for (final resident in snapshot.residents)
+        if ((resident['id'] ?? '').toString().trim().isNotEmpty)
+          (
+            id: (resident['id'] ?? '').toString().trim(),
+            searchText:
+                '${resident['name'] ?? ''} ${resident['phone'] ?? ''} ${resident['guardian_name'] ?? ''} ${resident['guardian_phone'] ?? ''} ${resident['institution'] ?? ''} ${resident['room_no'] ?? ''} ${resident['bed_no'] ?? ''} ${resident['role'] ?? ''} ${resident['deposit_paid'] == true ? 'deposit paid' : 'deposit pending'}',
+            payload: resident,
+          ),
+    ];
+    if (indexedResidents.isNotEmpty) {
+      await _offlineSync.upsertSnapshot(
+        scope: scope,
+        collection: _searchCollection,
+        rows: indexedResidents,
+      );
+    }
+  }
+
+  Future<bool> _restoreOfflineSnapshot({
+    required String scope,
+    required int revision,
+  }) async {
+    final hit = await _offlineSync.readExactSnapshot(
+      scope: scope,
+      collection: _snapshotCollection,
+      id: 'matrix',
+    );
+    if (!mounted ||
+        revision != _loadRevision ||
+        StudentReadCache.scopeFor(_supabase.auth.currentSession) != scope) {
+      return false;
+    }
+    final data = hit?.tryDecodePayload();
+    final restored = data == null ? null : RoomMatrixSnapshot.tryFromJson(data);
+    if (restored == null) return false;
+    setState(() {
+      _isShowingOfflineSnapshot = true;
+      _requiresRoomRefresh = true;
+      _snapshot = restored;
+    });
+    _snapshotNotifier.value = restored;
+    _loadState.succeed();
+    _syncActionState();
+    return true;
   }
 
   void _handleRoomFailure(Object error, String fallback) {
@@ -706,6 +829,7 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
 
   List<_MatrixListItem> _buildVisibleItems() {
     final queryLower = _searchQuery.toLowerCase();
+    final activeFtsIds = _ftsSearchKey == queryLower ? _ftsMatchedIds : null;
     final items = <_MatrixListItem>[];
 
     for (final floor in _snapshot.floors) {
@@ -723,6 +847,7 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
           if (occ == null) {
             vacant++;
           } else if (queryLower.isNotEmpty) {
+            final occId = (occ['id'] ?? '').toString().trim();
             final name = (occ['name'] ?? '').toString().toLowerCase();
             final phone = (occ['phone'] ?? '').toString().toLowerCase();
             final inst = (occ['institution'] ?? '').toString().toLowerCase();
@@ -732,7 +857,10 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
                 phone.contains(queryLower) ||
                 inst.contains(queryLower) ||
                 bedRaw.contains(queryLower) ||
-                bedNorm.contains(queryLower)) {
+                bedNorm.contains(queryLower) ||
+                (activeFtsIds != null &&
+                    occId.isNotEmpty &&
+                    activeFtsIds.contains(occId))) {
               hasMatchingOccupant = true;
             }
           }
@@ -790,7 +918,17 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
                     MotionSwitcher(
                       animateSize: true,
                       retainOutgoing: false,
-                      child: _requiresRoomRefresh
+                      child: _isShowingOfflineSnapshot
+                          ? Padding(
+                              padding: const EdgeInsets.only(bottom: 12),
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(12),
+                                child: OfflineSnapshotBanner(
+                                  onRetry: _fetchData,
+                                ),
+                              ),
+                            )
+                          : _requiresRoomRefresh
                           ? Padding(
                               padding: const EdgeInsets.all(12),
                               child: Column(

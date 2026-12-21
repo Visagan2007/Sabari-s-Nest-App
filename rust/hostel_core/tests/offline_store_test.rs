@@ -4,8 +4,9 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hostel_core::api::offline_store::{
-    ack_mutation, enqueue_mutation, init_store, peek_pending_mutations, search_records,
-    upsert_records, wipe_scope,
+    ack_mutation, delete_record, enqueue_mutation, get_record_exact, init_store,
+    peek_pending_mutations, replace_mutation, search_records, search_records_typed, upsert_records,
+    upsert_records_typed, wipe_scope, OfflineRecordInput,
 };
 use serde_json::Value;
 
@@ -320,4 +321,209 @@ fn updating_existing_record_replaces_fts_tokens_via_rowid() {
     .expect("payload json");
     assert_eq!(payload["name"], "Meera");
     assert_eq!(payload["room_no"], "302");
+}
+
+#[test]
+fn typed_batch_upsert_exact_lookup_search_and_delete_are_strictly_scoped() {
+    let _guard = lock_store();
+    let dir = TempDbDir::new("typed_exact_delete");
+    init_store(dir.db_path(), KEY_A.into(), "scope-a".into()).expect("init store");
+
+    let large_notes = "x".repeat(80 * 1024);
+    let large_payload_a = serde_json::json!({
+        "id": "res-1",
+        "name": "Kavya",
+        "notes": large_notes,
+    })
+    .to_string();
+    let payload_b = serde_json::json!({
+        "id": "res-1",
+        "name": "Kavya Scope B",
+    })
+    .to_string();
+
+    let count_a = upsert_records_typed(
+        "scope-a".into(),
+        "student_read_cache".into(),
+        vec![
+            OfflineRecordInput {
+                id: "res-1".into(),
+                search_text: "Kavya Room 204".into(),
+                payload_json: large_payload_a.clone(),
+                updated_at_ms: 1760000000100,
+            },
+            OfflineRecordInput {
+                id: "res-2".into(),
+                search_text: "Arjun Room 101".into(),
+                payload_json: "{\"name\":\"Arjun\"}".into(),
+                updated_at_ms: 1760000000200,
+            },
+        ],
+    )
+    .expect("typed upsert scope-a");
+    assert_eq!(count_a, 2);
+
+    let count_b = upsert_records_typed(
+        "scope-b".into(),
+        "student_read_cache".into(),
+        vec![OfflineRecordInput {
+            id: "res-1".into(),
+            search_text: "Kavya Room 305".into(),
+            payload_json: payload_b.clone(),
+            updated_at_ms: 1760000000300,
+        }],
+    )
+    .expect("typed upsert scope-b");
+    assert_eq!(count_b, 1);
+
+    let hit_a = get_record_exact(
+        "scope-a".into(),
+        "student_read_cache".into(),
+        "res-1".into(),
+    )
+    .expect("get scope-a res-1")
+    .expect("scope-a res-1 exists");
+    assert_eq!(hit_a.id, "res-1");
+    assert_eq!(hit_a.payload_json, large_payload_a);
+    assert!(hit_a.payload_json.len() > 64 * 1024);
+    assert_eq!(hit_a.updated_at_ms, 1760000000100);
+
+    let hit_b = get_record_exact(
+        "scope-b".into(),
+        "student_read_cache".into(),
+        "res-1".into(),
+    )
+    .expect("get scope-b res-1")
+    .expect("scope-b res-1 exists");
+    assert_eq!(hit_b.payload_json, payload_b);
+
+    assert!(
+        get_record_exact("scope-a".into(), "other_collection".into(), "res-1".into(),)
+            .expect("get other collection")
+            .is_none()
+    );
+    assert!(get_record_exact(
+        "scope-c".into(),
+        "student_read_cache".into(),
+        "res-1".into(),
+    )
+    .expect("get scope-c")
+    .is_none());
+
+    let typed_hits = search_records_typed(
+        "scope-a".into(),
+        "student_read_cache".into(),
+        "kav".into(),
+        10,
+    )
+    .expect("typed search scope-a");
+    assert_eq!(typed_hits.len(), 1);
+    assert_eq!(typed_hits[0].id, "res-1");
+
+    // Deleting in scope-b for non-existent record or deleting scope-a must not affect scope-b's res-1.
+    delete_record(
+        "scope-a".into(),
+        "student_read_cache".into(),
+        "res-1".into(),
+    )
+    .expect("delete scope-a res-1");
+
+    assert!(get_record_exact(
+        "scope-a".into(),
+        "student_read_cache".into(),
+        "res-1".into(),
+    )
+    .expect("get deleted scope-a res-1")
+    .is_none());
+    assert!(search_records_typed(
+        "scope-a".into(),
+        "student_read_cache".into(),
+        "kav".into(),
+        10,
+    )
+    .expect("search deleted scope-a")
+    .is_empty());
+
+    let still_b = get_record_exact(
+        "scope-b".into(),
+        "student_read_cache".into(),
+        "res-1".into(),
+    )
+    .expect("get scope-b after scope-a delete")
+    .expect("scope-b res-1 preserved");
+    assert_eq!(still_b.payload_json, payload_b);
+}
+
+#[test]
+fn replace_mutation_overwrites_existing_row_while_enqueue_preserves_insert_or_ignore() {
+    let _guard = lock_store();
+    let dir = TempDbDir::new("replace_mutation");
+    init_store(dir.db_path(), KEY_A.into(), "scope-a".into()).expect("init store");
+
+    enqueue_mutation(
+        "scope-a".into(),
+        "mess:2026-10-12:dinner".into(),
+        "mess_opt_in_set".into(),
+        "{\"attending\":true}".into(),
+        100,
+    )
+    .expect("enqueue initial");
+
+    // enqueue_mutation preserves INSERT OR IGNORE semantics.
+    enqueue_mutation(
+        "scope-a".into(),
+        "mess:2026-10-12:dinner".into(),
+        "mess_opt_in_set_ignored".into(),
+        "{\"attending\":false}".into(),
+        200,
+    )
+    .expect("duplicate enqueue ignored");
+
+    let after_enqueue: Value =
+        serde_json::from_str(&peek_pending_mutations("scope-a".into(), 10).expect("peek"))
+            .expect("json");
+    let items_before = after_enqueue.as_array().expect("array");
+    assert_eq!(items_before.len(), 1);
+    assert_eq!(items_before[0]["op_type"], "mess_opt_in_set");
+    assert_eq!(items_before[0]["payload_json"], "{\"attending\":true}");
+    assert_eq!(items_before[0]["created_at_ms"], 100);
+
+    // Verify replace_mutation overwrites op_type, payload_json, and created_at_ms while keeping
+    // attempts at 0 (the unit test in offline_store::tests verifies resetting non-zero attempts).
+    replace_mutation(
+        "scope-a".into(),
+        "mess:2026-10-12:dinner".into(),
+        "mess_opt_in_set_v2".into(),
+        "{\"attending\":false}".into(),
+        350,
+    )
+    .expect("replace existing mutation");
+
+    // Scoped strictly to (scope, op_id): scope-b gets its own independent row.
+    replace_mutation(
+        "scope-b".into(),
+        "mess:2026-10-12:dinner".into(),
+        "mess_opt_in_set".into(),
+        "{\"attending\":true}".into(),
+        400,
+    )
+    .expect("replace in scope-b");
+
+    let after_replace_a: Value =
+        serde_json::from_str(&peek_pending_mutations("scope-a".into(), 10).expect("peek a"))
+            .expect("json");
+    let items_a = after_replace_a.as_array().expect("array");
+    assert_eq!(items_a.len(), 1);
+    assert_eq!(items_a[0]["op_id"], "mess:2026-10-12:dinner");
+    assert_eq!(items_a[0]["op_type"], "mess_opt_in_set_v2");
+    assert_eq!(items_a[0]["payload_json"], "{\"attending\":false}");
+    assert_eq!(items_a[0]["created_at_ms"], 350);
+    assert_eq!(items_a[0]["attempts"], 0);
+
+    let after_replace_b: Value =
+        serde_json::from_str(&peek_pending_mutations("scope-b".into(), 10).expect("peek b"))
+            .expect("json");
+    let items_b = after_replace_b.as_array().expect("array");
+    assert_eq!(items_b.len(), 1);
+    assert_eq!(items_b[0]["payload_json"], "{\"attending\":true}");
 }

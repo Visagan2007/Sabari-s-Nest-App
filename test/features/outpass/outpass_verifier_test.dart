@@ -88,8 +88,26 @@ class _FakeOfflineSyncService extends OfflineSyncService {
 }
 
 class _FakeUnavailableRustApi implements HostelRustApi {
+  _FakeUnavailableRustApi({
+    this.isComputeAvailable = false,
+    this.isOfflineStoreAvailable = false,
+    this.onVerify,
+  });
+
   @override
   bool get isNativeAvailable => false;
+
+  @override
+  final bool isComputeAvailable;
+
+  @override
+  final bool isOfflineStoreAvailable;
+
+  final Future<QrVerificationOutcome> Function(String token)? onVerify;
+  int verifyCalls = 0;
+
+  @override
+  Future<bool> ensureComputeAvailable() async => isComputeAvailable;
 
   @override
   Future<String> ping() async => 'hostel_core:web-unavailable';
@@ -101,14 +119,39 @@ class _FakeUnavailableRustApi implements HostelRustApi {
   }) async => bytes;
 
   @override
+  Future<AvatarAssetPair> optimizeAvatarRgba({
+    required Uint8List rgbaBytes,
+    required int width,
+    required int height,
+    int maxDimension = 512,
+    int thumbDimension = 128,
+  }) async => AvatarAssetPair(fullPng: rgbaBytes, thumbPng: rgbaBytes);
+
+  @override
+  Future<AvatarAssetPair> optimizeAvatarPngPair(
+    Uint8List bytes, {
+    int maxDimension = 512,
+    int thumbDimension = 128,
+  }) async => AvatarAssetPair(fullPng: bytes, thumbPng: bytes);
+
+  @override
   Future<QrVerificationOutcome> verifySignedQr({
     required String token,
     required List<QrPublicKeyEntry> keys,
     List<String> revokedIds = const [],
     required int nowUnixS,
     int maxSkewS = 60,
-  }) async =>
-      const QrVerificationOutcome(valid: false, reason: 'native_unavailable');
+  }) async {
+    verifyCalls++;
+    final callback = onVerify;
+    if (callback != null) {
+      return callback(token);
+    }
+    return const QrVerificationOutcome(
+      valid: false,
+      reason: 'native_unavailable',
+    );
+  }
 
   @override
   Future<DecodedBarcodeFrame?> decodeLumaFrame(
@@ -116,6 +159,18 @@ class _FakeUnavailableRustApi implements HostelRustApi {
     required int width,
     required int height,
     required int rowStride,
+  }) async => null;
+
+  @override
+  Future<DecodedBarcodeFrame?> decodeBgraFrame(
+    Uint8List bgraBytes, {
+    required int width,
+    required int height,
+    required int rowStride,
+    int? cropLeft,
+    int? cropTop,
+    int? cropWidth,
+    int? cropHeight,
   }) async => null;
 
   @override
@@ -133,6 +188,13 @@ class _FakeUnavailableRustApi implements HostelRustApi {
   }) async => 0;
 
   @override
+  Future<int> upsertOfflineRecordsTyped({
+    required String scope,
+    required String collection,
+    required List<OfflineRecordInput> rows,
+  }) async => 0;
+
+  @override
   Future<String> searchOfflineRecords({
     required String scope,
     required String collection,
@@ -141,7 +203,38 @@ class _FakeUnavailableRustApi implements HostelRustApi {
   }) async => '[]';
 
   @override
+  Future<List<OfflineRecordHit>> searchOfflineRecordsTyped({
+    required String scope,
+    required String collection,
+    required String query,
+    int limit = 20,
+  }) async => const [];
+
+  @override
+  Future<OfflineRecordHit?> getOfflineRecordExact({
+    required String scope,
+    required String collection,
+    required String recordId,
+  }) async => null;
+
+  @override
+  Future<void> deleteOfflineRecord({
+    required String scope,
+    required String collection,
+    required String recordId,
+  }) async {}
+
+  @override
   Future<void> enqueueOfflineMutation({
+    required String scope,
+    required String opId,
+    required String opType,
+    required String payloadJson,
+    required int createdAtMs,
+  }) async {}
+
+  @override
+  Future<void> replaceOfflineMutation({
     required String scope,
     required String opId,
     required String opType,
@@ -170,6 +263,16 @@ class _FakeUnavailableRustApi implements HostelRustApi {
     required Uint8List fontRegularBytes,
     required Uint8List fontBoldBytes,
   }) async => Uint8List(0);
+
+  @override
+  Future<Uint8List> buildReceiptPdf({
+    required String receiptJson,
+    required Uint8List fontRegularBytes,
+    required Uint8List fontBoldBytes,
+  }) async => Uint8List(0);
+
+  @override
+  Future<String> exportRentLedgerCsv(List<LedgerCsvRowInput> rows) async => '';
 }
 
 void main() {
@@ -297,7 +400,8 @@ void main() {
     });
 
     test('handles web-unavailable bridge gracefully for legacy, blank, and SN2 tokens', () async {
-      final service = OutpassVerifierService(api: _FakeUnavailableRustApi());
+      final unavailableApi = _FakeUnavailableRustApi();
+      final service = OutpassVerifierService(api: unavailableApi);
 
       final legacy = await service.verifyToken('SN-RES:resident-1');
       expect(legacy.valid, isFalse);
@@ -310,7 +414,54 @@ void main() {
       final signed = await service.verifyToken('SN2.payload.sig');
       expect(signed.valid, isFalse);
       expect(signed.reason, 'native_unavailable');
+      expect(unavailableApi.verifyCalls, 0);
     });
+
+    test('delegates verifyToken on Web WASM profile (compute true, offline store false)', () async {
+      final wasmApi = _FakeUnavailableRustApi(
+        isComputeAvailable: true,
+        isOfflineStoreAvailable: false,
+        onVerify: (_) async => const QrVerificationOutcome(
+          valid: true,
+          reason: 'ok',
+          kind: 'outpass',
+          subjectId: 'student-1',
+          passId: 'pass-1',
+          expiresAtUnix: 1760003600,
+        ),
+      );
+      final service = OutpassVerifierService(api: wasmApi);
+
+      final outcome = await service.verifyToken('SN2.payload.sig');
+      expect(outcome.valid, isTrue);
+      expect(outcome.reason, 'ok');
+      expect(wasmApi.verifyCalls, 1);
+    });
+
+    test(
+      'returns safe fallback when verifySignedQr throws at runtime',
+      () async {
+        final throwingApi = _FakeUnavailableRustApi(
+          isComputeAvailable: true,
+          isOfflineStoreAvailable: false,
+          onVerify: (_) async => throw StateError('Simulated WASM failure'),
+        );
+        final service = OutpassVerifierService(api: throwingApi);
+
+        final signed = await service.verifyToken('SN2.payload.sig');
+        expect(signed.valid, isFalse);
+        expect(signed.reason, 'native_unavailable');
+
+        final legacy = await service.verifyToken('SN-RES:resident-1');
+        expect(legacy.valid, isFalse);
+        expect(legacy.reason, 'legacy_unsigned');
+
+        final blank = await service.verifyToken('   ');
+        expect(blank.valid, isFalse);
+        expect(blank.reason, 'malformed');
+        expect(throwingApi.verifyCalls, 3);
+      },
+    );
 
     test('syncTrustedKeys fetches public.signing_keys, caches offline, and fresh verifier validates SN2 offline with zero network calls', () async {
       final remoteKey = EphemeralEd25519KeyPair('k-sync-1');

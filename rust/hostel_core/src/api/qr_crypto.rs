@@ -74,12 +74,7 @@ fn is_canonical_id(value: &str) -> bool {
     !value.is_empty() && value.trim() == value
 }
 
-/// Verifies an offline Ed25519-signed `SN2.<payload_b64url>.<sig_b64url>` token.
-///
-/// The signed message bytes are strictly the ASCII bytes of `"SN2.<payload_b64url>"`.
-/// Signature verification via [`VerifyingKey::verify_strict`] runs before revocation
-/// and timestamp checks so forged payloads cannot masquerade as `"revoked"` or `"expired"`.
-pub fn verify_signed_qr(
+fn verify_signed_qr_sync(
     token: String,
     keys: Vec<PublicKeyEntry>,
     revoked_ids: Vec<String>,
@@ -181,4 +176,23 @@ pub fn verify_signed_qr(
         pass_id: payload.pass_id,
         expires_at_unix: Some(payload.exp),
     }
+}
+
+/// Verifies an offline Ed25519-signed `SN2.<payload_b64url>.<sig_b64url>` token.
+///
+/// The signed message bytes are strictly the ASCII bytes of `"SN2.<payload_b64url>"`.
+/// Signature verification via [`VerifyingKey::verify_strict`] runs before revocation
+/// and timestamp checks so forged payloads cannot masquerade as `"revoked"` or `"expired"`.
+pub async fn verify_signed_qr(
+    token: String,
+    keys: Vec<PublicKeyEntry>,
+    revoked_ids: Vec<String>,
+    now_unix_s: i64,
+    max_skew_s: i64,
+) -> VerificationOutcome {
+    crate::api::run_cpu_task(move || {
+        verify_signed_qr_sync(token, keys, revoked_ids, now_unix_s, max_skew_s)
+    })
+    .await
+    .unwrap_or_else(|_| VerificationOutcome::rejected("internal_error"))
 }

@@ -8,9 +8,12 @@ import 'package:material_ui/material_ui.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../core/native/hostel_rust_bridge.dart';
+import '../../core/network/app_connectivity.dart';
 import '../../core/network/app_error_handler.dart';
 import '../../core/network/app_failure.dart';
+import '../../core/services/hostel_outbox_processor.dart';
 import '../../core/services/offline_sync_service.dart';
+import '../../core/services/student_read_cache.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/theme/motion.dart';
 import '../../shared/glass/frosted_glass_card.dart';
@@ -22,19 +25,36 @@ final RegExp _uuidPattern = RegExp(
   r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
 );
 
-/// 8-bit grayscale frame passed to the offline Rust barcode decoder.
+/// Pixel layout of raw camera bytes carried by [GateScannerFrame].
+enum GateFramePixelFormat { luma8, bgra8888 }
+
+/// Camera frame passed to the offline Rust barcode decoder.
 final class GateScannerFrame {
   const GateScannerFrame({
     required this.lumaBytes,
     required this.width,
     required this.height,
     required this.rowStride,
+    this.pixelFormat = GateFramePixelFormat.luma8,
   });
+
+  /// Wraps a BGRA8888 camera plane without copying or converting pixels in Dart.
+  const GateScannerFrame.bgra({
+    required Uint8List bgraBytes,
+    required this.width,
+    required this.height,
+    required this.rowStride,
+  }) : lumaBytes = bgraBytes,
+       pixelFormat = GateFramePixelFormat.bgra8888;
 
   final Uint8List lumaBytes;
   final int width;
   final int height;
   final int rowStride;
+  final GateFramePixelFormat pixelFormat;
+
+  /// Raw BGRA8888 bytes when [pixelFormat] is [GateFramePixelFormat.bgra8888].
+  Uint8List get bgraBytes => lumaBytes;
 }
 
 /// Camera lifecycle adapter for [GateScannerScreen].
@@ -72,11 +92,12 @@ Object mapCameraError(Object error) {
   return error;
 }
 
-/// Extracts an 8-bit luma plane directly from a plugin [CameraImage].
+/// Extracts a barcode scanner frame directly from a plugin [CameraImage].
 ///
 /// Multi-plane YUV420/NV21 frames expose their Y plane without copying.
-/// Single-plane BGRA8888 frames (iOS) are converted to 8-bit Rec.601 luma.
-GateScannerFrame? extractLumaFrameFromCameraImage(CameraImage image) {
+/// Single-plane BGRA8888 frames (iOS) pass raw bytes zero-copy to Rust for
+/// stride-safe Rec.601 luma conversion.
+GateScannerFrame? extractScannerFrameFromCameraImage(CameraImage image) {
   if (image.planes.isEmpty) return null;
   final width = image.width;
   final height = image.height;
@@ -116,30 +137,24 @@ GateScannerFrame? extractLumaFrameFromCameraImage(CameraImage image) {
   if (!isBgra) return null;
 
   final stride = plane.bytesPerRow;
-  if (stride < rowBytes || stride > maxBarcodeFrameBytes) return null;
+  if (stride < rowBytes || stride > maxBgraFrameBytes) return null;
   final minRequired = (height - 1) * stride + rowBytes;
-  if (plane.bytes.length < minRequired) return null;
-
-  final src = plane.bytes;
-  final luma = Uint8List(width * height);
-  var dstIndex = 0;
-  for (var y = 0; y < height; y++) {
-    final rowStart = y * stride;
-    for (var x = 0; x < width; x++) {
-      final offset = rowStart + (x * 4);
-      final b = src[offset];
-      final g = src[offset + 1];
-      final r = src[offset + 2];
-      luma[dstIndex++] = (77 * r + 150 * g + 29 * b) >> 8;
-    }
+  if (plane.bytes.length < minRequired ||
+      plane.bytes.length > maxBgraFrameBytes) {
+    return null;
   }
-  return GateScannerFrame(
-    lumaBytes: luma,
+
+  return GateScannerFrame.bgra(
+    bgraBytes: plane.bytes,
     width: width,
     height: height,
-    rowStride: width,
+    rowStride: stride,
   );
 }
+
+@Deprecated('Use extractScannerFrameFromCameraImage instead.')
+GateScannerFrame? extractLumaFrameFromCameraImage(CameraImage image) =>
+    extractScannerFrameFromCameraImage(image);
 
 final class _PluginGateScannerController implements GateScannerController {
   CameraController? _camera;
@@ -231,7 +246,7 @@ final class _PluginGateScannerController implements GateScannerController {
     _startingStream = true;
     final future = controller.startImageStream((image) {
       if (_disposed) return;
-      final frame = extractLumaFrameFromCameraImage(image);
+      final frame = extractScannerFrameFromCameraImage(image);
       if (frame != null) {
         onFrame(frame);
       }
@@ -342,6 +357,8 @@ class _GateScannerScreenState extends State<GateScannerScreen> {
       OutpassVerifierService(trustedKeys: widget.trustedKeys, api: _api);
   late final GateScannerController _controller =
       widget.controller ?? _PluginGateScannerController();
+  OfflineSyncService get _offlineSync =>
+      widget.offlineSyncService ?? OfflineSyncService.instance;
 
   final TextEditingController _manualController = TextEditingController();
 
@@ -352,6 +369,8 @@ class _GateScannerScreenState extends State<GateScannerScreen> {
   bool _lookingUpOnline = false;
   bool _checkingIn = false;
   bool _completedThisScan = false;
+  bool _queuedOfflineThisScan = false;
+  bool _lookupConnectionFailed = false;
   bool _torchBusy = false;
   bool _disposed = false;
   int _verifyRequestId = 0;
@@ -442,12 +461,20 @@ class _GateScannerScreenState extends State<GateScannerScreen> {
     if (_disposed || !mounted || _inFlight) return;
     _inFlight = true;
     try {
-      final decoded = await _api.decodeLumaFrame(
-        frame.lumaBytes,
-        width: frame.width,
-        height: frame.height,
-        rowStride: frame.rowStride,
-      );
+      if (!await _api.ensureComputeAvailable()) return;
+      final decoded = frame.pixelFormat == GateFramePixelFormat.bgra8888
+          ? await _api.decodeBgraFrame(
+              frame.bgraBytes,
+              width: frame.width,
+              height: frame.height,
+              rowStride: frame.rowStride,
+            )
+          : await _api.decodeLumaFrame(
+              frame.lumaBytes,
+              width: frame.width,
+              height: frame.height,
+              rowStride: frame.rowStride,
+            );
       if (_disposed || !mounted || decoded == null) return;
       if (decoded.rawText == _lastRawText && _lastOutcome != null) return;
       await _verifyPayload(decoded.rawText, format: decoded.format);
@@ -476,6 +503,8 @@ class _GateScannerScreenState extends State<GateScannerScreen> {
         _lookingUpOnline = false;
         _checkingIn = false;
         _completedThisScan = false;
+        _queuedOfflineThisScan = false;
+        _lookupConnectionFailed = false;
       });
     } catch (error) {
       if (_disposed || !mounted || verifyId != _verifyRequestId) return;
@@ -543,6 +572,7 @@ class _GateScannerScreenState extends State<GateScannerScreen> {
     final generation = _scanGeneration;
     setState(() {
       _lookingUpOnline = true;
+      _lookupConnectionFailed = false;
       _onlineNotice = null;
     });
     try {
@@ -557,17 +587,35 @@ class _GateScannerScreenState extends State<GateScannerScreen> {
       if (_disposed || !mounted || generation != _scanGeneration) return;
       setState(() {
         _onlinePass = row;
+        _lookupConnectionFailed = false;
         _onlineNotice = row == null
             ? 'No matching outpass record found online.'
             : null;
       });
     } catch (error) {
       if (_disposed || !mounted || generation != _scanGeneration) return;
-      showActionFailure(
-        context,
+      final offlineNow =
+          AppConnectivityScope.maybeOf(context)?.isOffline ?? false;
+      final isConnectionError = AppFailure.from(
         error,
-        fallback: 'Could not look up this pass online.',
-      );
+        offline: offlineNow,
+      ).isConnectionFailure;
+      if (isConnectionError) {
+        setState(() {
+          _lookupConnectionFailed = true;
+          if (_isValidOfflineOutpass(_lastOutcome)) {
+            _onlineNotice =
+                'Could not reach server. You can mark check-in offline.';
+          }
+        });
+      }
+      if (mounted) {
+        showActionFailure(
+          context,
+          error,
+          fallback: 'Could not look up this pass online.',
+        );
+      }
     } finally {
       if (!_disposed && mounted && generation == _scanGeneration) {
         setState(() => _lookingUpOnline = false);
@@ -575,15 +623,84 @@ class _GateScannerScreenState extends State<GateScannerScreen> {
     }
   }
 
+  bool _isValidOfflineOutpass(QrVerificationOutcome? outcome) {
+    if (outcome == null) return false;
+    final passId = outcome.passId?.trim();
+    return outcome.valid &&
+        outcome.reason == 'ok' &&
+        outcome.kind == 'outpass' &&
+        passId != null &&
+        passId.isNotEmpty;
+  }
+
+  String? _resolveOutboxScope(SupabaseClient? client) {
+    final session = client?.auth.currentSession;
+    if (session == null) return null;
+    return StudentReadCache.scopeFor(session) ?? _offlineSync.activeScope;
+  }
+
+  Future<bool> _enqueueOfflineCompletion(
+    SupabaseClient? client,
+    String passId,
+  ) async {
+    final scope = _resolveOutboxScope(client);
+    if (scope == null) return false;
+    return _offlineSync.enqueueMutation(
+      scope: scope,
+      opId: 'gate_complete:$passId',
+      opType: HostelOutboxProcessor.opGatePassComplete,
+      payload: {'pass_id': passId},
+    );
+  }
+
+  void _applyOfflineCompletionSuccess() {
+    unawaited(HapticFeedback.lightImpact());
+    setState(() {
+      _onlineNotice = 'Saved offline — will sync when online';
+      _completedThisScan = true;
+      _queuedOfflineThisScan = true;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Saved offline — will sync when online')),
+    );
+  }
+
   Future<void> _markCompleted() async {
     final client = _resolveClient();
-    final passId = _onlinePass?['id']?.toString().trim();
-    if (client == null || passId == null || passId.isEmpty || _checkingIn) {
+    final onlinePassId = _onlinePass?['id']?.toString().trim();
+    final offlinePassId = _isValidOfflineOutpass(_lastOutcome)
+        ? _lastOutcome!.passId!.trim()
+        : null;
+    final passId = (onlinePassId != null && onlinePassId.isNotEmpty)
+        ? onlinePassId
+        : offlinePassId;
+    if (client == null ||
+        passId == null ||
+        passId.isEmpty ||
+        _checkingIn ||
+        _completedThisScan) {
       return;
     }
+    final canFallbackOffline =
+        _isValidOfflineOutpass(_lastOutcome) ||
+        _onlinePass?['status']?.toString().trim().toLowerCase() == 'approved';
+    final isKnownOffline =
+        AppConnectivityScope.maybeOf(context)?.isOffline ?? false;
+    final scope = _resolveOutboxScope(client);
     final generation = _scanGeneration;
     setState(() => _checkingIn = true);
     try {
+      if (isKnownOffline &&
+          canFallbackOffline &&
+          scope != null &&
+          _offlineSync.isSupportedForScope(scope)) {
+        final queued = await _enqueueOfflineCompletion(client, passId);
+        if (_disposed || !mounted || generation != _scanGeneration) return;
+        if (queued) {
+          _applyOfflineCompletionSuccess();
+          return;
+        }
+      }
       await client
           .from('outpasses')
           .update({'status': 'completed'})
@@ -598,14 +715,30 @@ class _GateScannerScreenState extends State<GateScannerScreen> {
         _onlinePass = {...?_onlinePass, 'status': 'completed'};
         _onlineNotice = 'Pass marked completed.';
         _completedThisScan = true;
+        _queuedOfflineThisScan = false;
       });
     } catch (error) {
       if (_disposed || !mounted || generation != _scanGeneration) return;
-      showActionFailure(
-        context,
+      final offlineNow =
+          AppConnectivityScope.maybeOf(context)?.isOffline ?? false;
+      final isConnectionError = AppFailure.from(
         error,
-        fallback: 'Could not update pass check-in status.',
-      );
+        offline: offlineNow,
+      ).isConnectionFailure;
+      if (isConnectionError &&
+          canFallbackOffline &&
+          await _enqueueOfflineCompletion(client, passId)) {
+        if (_disposed || !mounted || generation != _scanGeneration) return;
+        _applyOfflineCompletionSuccess();
+        return;
+      }
+      if (mounted) {
+        showActionFailure(
+          context,
+          error,
+          fallback: 'Could not update pass check-in status.',
+        );
+      }
     } finally {
       if (!_disposed && mounted && generation == _scanGeneration) {
         setState(() => _checkingIn = false);
@@ -618,6 +751,14 @@ class _GateScannerScreenState extends State<GateScannerScreen> {
     QrVerificationOutcome outcome,
   ) {
     if (outcome.valid && outcome.reason == 'ok') {
+      if (_queuedOfflineThisScan) {
+        return _VerificationPresentation(
+          title: 'Checked In Offline',
+          subtitle: 'Saved offline — will sync when online',
+          icon: Icons.cloud_done_rounded,
+          accent: palette.brand700,
+        );
+      }
       final onlineStatus = _onlinePass?['status']
           ?.toString()
           .trim()
@@ -798,8 +939,16 @@ class _GateScannerScreenState extends State<GateScannerScreen> {
     final onlineProfile = onlinePass?['profiles'] is Map
         ? Map<String, dynamic>.from(onlinePass!['profiles'] as Map)
         : null;
+    final isOffline = AppConnectivityScope.maybeOf(context)?.isOffline ?? false;
+    final canMarkOffline =
+        onlinePass == null &&
+        _isValidOfflineOutpass(outcome) &&
+        (isOffline || _lookupConnectionFailed);
     final canMarkCompleted =
-        onlineStatusRaw != null && onlineStatusRaw.toLowerCase() == 'approved';
+        !_completedThisScan &&
+        ((onlineStatusRaw != null &&
+                onlineStatusRaw.toLowerCase() == 'approved') ||
+            canMarkOffline);
 
     return MotionEntrance(
       key: ValueKey('scan-result-${_lastRawText ?? outcome.reason}'),

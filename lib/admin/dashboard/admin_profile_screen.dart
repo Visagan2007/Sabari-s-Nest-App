@@ -14,6 +14,7 @@ import '../../core/state/refresh_coordinator.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/theme/motion.dart';
 import '../../shared/glass/frosted_glass_card.dart';
+import '../../shared/utils/avatar_upload.dart';
 import '../../shared/widgets/app_avatar.dart';
 import '../../shared/widgets/app_state_widgets.dart';
 import '../../shared/widgets/edit_profile_dialog.dart';
@@ -214,37 +215,27 @@ class _AdminProfileScreenState extends State<AdminProfileScreen> {
       }
 
       Uint8List uploadBytes = bytes;
+      Uint8List? thumbBytes;
       try {
-        uploadBytes = await HostelRustBridge.instance.optimizeAvatarPng(bytes);
+        final rustApi = HostelRustBridge.instance;
+        if (await rustApi.ensureComputeAvailable()) {
+          final pair = await rustApi.optimizeAvatarPngPair(bytes);
+          uploadBytes = pair.fullPng;
+          thumbBytes = pair.thumbPng;
+        }
       } catch (_) {
         uploadBytes = bytes;
+        thumbBytes = null;
       }
       if (!mounted || _supabase.auth.currentUser?.id != user.id) return;
 
-      final filePath = '${user.id}_avatar.png';
-      await _supabase.storage
-          .from('avatars')
-          .uploadBinary(
-            filePath,
-            uploadBytes,
-            fileOptions: const FileOptions(
-              upsert: true,
-              contentType: 'image/png',
-            ),
-          )
-          .timeout(const Duration(seconds: 15));
-
-      final baseUri = Uri.parse(
-        _supabase.storage.from('avatars').getPublicUrl(filePath),
+      final avatarUrl = await uploadAvatarAssets(
+        client: _supabase,
+        userId: user.id,
+        fullBytes: uploadBytes,
+        thumbBytes: thumbBytes,
+        thumbErrorSource: 'admin.avatar_thumb_upload',
       );
-      final avatarUrl = baseUri
-          .replace(
-            queryParameters: <String, String>{
-              ...baseUri.queryParameters,
-              't': '${DateTime.now().millisecondsSinceEpoch}',
-            },
-          )
-          .toString();
 
       if (_supabase.auth.currentUser?.id != user.id) return;
       await _supabase
@@ -319,7 +310,7 @@ class _AdminProfileScreenState extends State<AdminProfileScreen> {
       try {
         await _supabase.storage
             .from('avatars')
-            .remove(['${user.id}_avatar.png'])
+            .remove(['${user.id}_avatar.png', '${user.id}_avatar_thumb.png'])
             .timeout(const Duration(seconds: 15));
       } catch (storageError) {
         reportAppError(storageError, source: 'admin.avatar_storage_remove');

@@ -16,6 +16,9 @@
 --   - 20261214000000_audit_hardening_and_bed_rpcs.sql
 --   - 20261218000000_notifications_cron_and_rent_payment.sql
 --   - 20261219000000_rust_worker_outbox_and_signatures.sql
+--   - 20261220000000_avatar_thumb_rls.sql
+--   - 20261221000000_outpass_signing_queue.sql
+--   - 20261222000000_scheduler_markers.sql
 --
 -- Includes base tables, relations, indexes, security-hardened RPCs, triggers,
 -- IST-aware views, consolidated RLS policies, seed configuration, and Realtime publication.
@@ -262,6 +265,25 @@ CREATE TABLE IF NOT EXISTS private.payment_webhook_events (
   PRIMARY KEY (provider, event_id)
 );
 
+CREATE TABLE IF NOT EXISTS private.outpass_signing_queue (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  outpass_id UUID UNIQUE NOT NULL REFERENCES public.outpasses(id) ON DELETE CASCADE,
+  student_id UUID NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending'
+    CHECK (status IN ('pending', 'signed', 'failed')),
+  attempts INTEGER NOT NULL DEFAULT 0
+    CHECK (attempts >= 0),
+  next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  leased_until TIMESTAMPTZ,
+  last_error TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS private.scheduler_sent_markers (
+  marker_key TEXT PRIMARY KEY CHECK (length(trim(marker_key)) > 0),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 -- 3.13 Storage Buckets
 INSERT INTO storage.buckets (id, name, public)
 VALUES ('avatars', 'avatars', true)
@@ -476,6 +498,10 @@ CREATE INDEX IF NOT EXISTS idx_push_outbox_notification_id
 
 CREATE INDEX IF NOT EXISTS idx_payment_webhook_events_invoice_id
   ON private.payment_webhook_events (invoice_id);
+
+CREATE INDEX IF NOT EXISTS idx_outpass_signing_queue_pending
+  ON private.outpass_signing_queue (next_attempt_at, created_at)
+  WHERE status = 'pending';
 
 -- ============================================================================
 -- 6. FUNCTIONS & TRIGGERS
@@ -1577,6 +1603,33 @@ CREATE TRIGGER trg_notifications_enqueue_push_outbox
 AFTER INSERT ON public.notifications
 FOR EACH ROW EXECUTE FUNCTION private.enqueue_push_outbox();
 
+CREATE OR REPLACE FUNCTION private.enqueue_outpass_signing()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
+AS $$
+BEGIN
+  IF lower(NEW.status) = 'approved'
+     AND NEW.qr_signature IS NULL
+     AND NEW.return_time > now()
+     AND NEW.student_id IS NOT NULL THEN
+    INSERT INTO private.outpass_signing_queue (outpass_id, student_id, status)
+    VALUES (NEW.id, NEW.student_id, 'pending')
+    ON CONFLICT (outpass_id) DO NOTHING;
+
+    IF FOUND THEN
+      PERFORM pg_catalog.pg_notify('outpass_sign_wakeup', NEW.id::text);
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+REVOKE ALL ON FUNCTION private.enqueue_outpass_signing() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION private.enqueue_outpass_signing() TO service_role;
+
+DROP TRIGGER IF EXISTS trg_outpasses_enqueue_signing ON public.outpasses;
+CREATE TRIGGER trg_outpasses_enqueue_signing
+AFTER INSERT OR UPDATE ON public.outpasses
+FOR EACH ROW EXECUTE FUNCTION private.enqueue_outpass_signing();
+
 CREATE OR REPLACE FUNCTION public.count_pending_outpasses()
 RETURNS integer LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ''
 AS $$
@@ -1655,6 +1708,8 @@ ALTER TABLE public.notifications ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.signing_keys ENABLE ROW LEVEL SECURITY;
 ALTER TABLE private.push_outbox ENABLE ROW LEVEL SECURITY;
 ALTER TABLE private.payment_webhook_events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE private.outpass_signing_queue ENABLE ROW LEVEL SECURITY;
+ALTER TABLE private.scheduler_sent_markers ENABLE ROW LEVEL SECURITY;
 ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;
 
 -- Clean drop of previous/legacy policies on all application tables
@@ -1841,17 +1896,47 @@ DO $$ DECLARE pol record; BEGIN
 END $$;
 
 CREATE POLICY avatars_read_own ON storage.objects FOR SELECT TO authenticated
-  USING (bucket_id = 'avatars' AND name = (SELECT auth.uid())::text || '_avatar.png');
+  USING (
+    bucket_id = 'avatars'
+    AND name IN (
+      (SELECT auth.uid())::text || '_avatar.png',
+      (SELECT auth.uid())::text || '_avatar_thumb.png'
+    )
+  );
 
 CREATE POLICY avatars_insert_own ON storage.objects FOR INSERT TO authenticated
-  WITH CHECK (bucket_id = 'avatars' AND name = (SELECT auth.uid())::text || '_avatar.png');
+  WITH CHECK (
+    bucket_id = 'avatars'
+    AND name IN (
+      (SELECT auth.uid())::text || '_avatar.png',
+      (SELECT auth.uid())::text || '_avatar_thumb.png'
+    )
+  );
 
 CREATE POLICY avatars_update_own ON storage.objects FOR UPDATE TO authenticated
-  USING (bucket_id = 'avatars' AND name = (SELECT auth.uid())::text || '_avatar.png')
-  WITH CHECK (bucket_id = 'avatars' AND name = (SELECT auth.uid())::text || '_avatar.png');
+  USING (
+    bucket_id = 'avatars'
+    AND name IN (
+      (SELECT auth.uid())::text || '_avatar.png',
+      (SELECT auth.uid())::text || '_avatar_thumb.png'
+    )
+  )
+  WITH CHECK (
+    bucket_id = 'avatars'
+    AND name IN (
+      (SELECT auth.uid())::text || '_avatar.png',
+      (SELECT auth.uid())::text || '_avatar_thumb.png'
+    )
+  );
 
 CREATE POLICY avatars_delete_own ON storage.objects FOR DELETE TO authenticated
-  USING (bucket_id = 'avatars' AND name = (SELECT auth.uid())::text || '_avatar.png');
+  USING (
+    bucket_id = 'avatars'
+    AND name IN (
+      (SELECT auth.uid())::text || '_avatar.png',
+      (SELECT auth.uid())::text || '_avatar_thumb.png'
+    )
+  );
 
 -- ============================================================================
 -- 9. PERMISSIONS & ROLES
@@ -1887,9 +1972,9 @@ GRANT SELECT, INSERT, UPDATE ON public.tickets, public.notifications TO authenti
 GRANT SELECT, INSERT ON public.ticket_comments, public.ticket_activity TO authenticated;
 GRANT SELECT, INSERT, DELETE ON public.mess_opt_ins TO authenticated;
 
-REVOKE ALL ON TABLE private.push_outbox, private.payment_webhook_events
+REVOKE ALL ON TABLE private.push_outbox, private.payment_webhook_events, private.outpass_signing_queue, private.scheduler_sent_markers
   FROM PUBLIC, anon, authenticated;
-GRANT ALL ON TABLE private.push_outbox, private.payment_webhook_events TO service_role;
+GRANT ALL ON TABLE private.push_outbox, private.payment_webhook_events, private.outpass_signing_queue, private.scheduler_sent_markers TO service_role;
 
 REVOKE ALL ON
   public.current_month_rent_summary,

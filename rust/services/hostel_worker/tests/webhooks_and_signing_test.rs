@@ -1,22 +1,28 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::body::Body;
+use axum::http::header::CACHE_CONTROL;
 use axum::http::{Request, StatusCode};
-use base64::engine::general_purpose::STANDARD;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
-use chrono::{Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use hmac::{Hmac, Mac};
 use hostel_core::api::qr_crypto::{verify_signed_qr, PublicKeyEntry};
 use http_body_util::BodyExt;
+use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
+use serde::Serialize;
 use serde_json::{json, Value};
 use sha2::Sha256;
+use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 use uuid::Uuid;
 
 use hostel_worker::signing::{
-    sign_token, OutpassSigningKey, PostgresSigningStore, SignTokenPayload, SigningStore,
-    SigningStoreError, TokenKind,
+    drain_signing_queue, sign_token, OutpassSigningKey, PostgresSigningStore, ResidentIdProfile,
+    SignTokenPayload, SigningPersistOutcome, SigningQueueItem, SigningStore, SigningStoreError,
+    SigningTerminalStatus, TokenKind, MAX_SIGN_ATTEMPTS, SIGNING_LEASE_SECONDS,
 };
 use hostel_worker::webhooks::{
     PaymentSettlement, PostgresWebhookStore, SettlementOutcome, WebhookSettlementStore,
@@ -28,6 +34,7 @@ type HmacSha256 = Hmac<Sha256>;
 
 const TEST_WEBHOOK_SECRET: &str = "whsec_test_secret_123456";
 const TEST_INTERNAL_SECRET: &str = "internal_bearer_secret_abcdef";
+const TEST_SUPABASE_JWT_SECRET: &str = "super_secret_supabase_jwt_signing_key_2026";
 const TEST_KID: &str = "k-2026-test";
 const TEST_SEED: [u8; 32] = [42_u8; 32];
 
@@ -124,25 +131,53 @@ struct MockSigningStore {
 struct MockOutpassRecord {
     student_id: Uuid,
     status: String,
-    return_time: chrono::DateTime<Utc>,
+    departure_time: DateTime<Utc>,
+    return_time: DateTime<Utc>,
+    qr_signature: Option<String>,
+    resident_name: Option<String>,
+    room_no: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum MockQueueOutcome {
+    Signed,
+    Retry {
+        next_attempts: i32,
+        backoff: Duration,
+        last_error: String,
+    },
+    Failed {
+        next_attempts: Option<i32>,
+        last_error: Option<String>,
+    },
 }
 
 #[derive(Default)]
 struct MockSigningState {
     outpasses: HashMap<Uuid, MockOutpassRecord>,
+    profiles: HashMap<Uuid, ResidentIdProfile>,
+    queue: Vec<SigningQueueItem>,
+    active_leases: HashMap<Uuid, DateTime<Utc>>,
+    queue_outcomes: HashMap<Uuid, MockQueueOutcome>,
+    forced_complete_error: Option<String>,
     saved: HashMap<Uuid, (String, String, String)>,
     save_calls: usize,
 }
 
 impl MockSigningStore {
     fn with_outpass(id: Uuid, student_id: Uuid) -> Self {
+        let now = Utc::now();
         let mut outpasses = HashMap::new();
         outpasses.insert(
             id,
             MockOutpassRecord {
                 student_id,
                 status: "approved".to_owned(),
-                return_time: Utc::now() + ChronoDuration::hours(2),
+                departure_time: now - ChronoDuration::minutes(10),
+                return_time: now + ChronoDuration::hours(2),
+                qr_signature: None,
+                resident_name: Some("Ananya Rao".to_owned()),
+                room_no: Some("204".to_owned()),
             },
         );
         Self {
@@ -153,21 +188,78 @@ impl MockSigningStore {
         }
     }
 
-    fn insert_outpass(
-        &self,
-        id: Uuid,
-        student_id: Uuid,
-        status: &str,
-        return_time: chrono::DateTime<Utc>,
-    ) {
+    fn insert_outpass(&self, id: Uuid, student_id: Uuid, status: &str, return_time: DateTime<Utc>) {
         self.state.lock().unwrap().outpasses.insert(
             id,
             MockOutpassRecord {
                 student_id,
                 status: status.to_owned(),
+                departure_time: return_time - ChronoDuration::hours(2),
                 return_time,
+                qr_signature: None,
+                resident_name: Some("Resident".to_owned()),
+                room_no: Some("101".to_owned()),
             },
         );
+    }
+
+    fn insert_profile(&self, user_id: Uuid, profile: ResidentIdProfile) {
+        self.state.lock().unwrap().profiles.insert(user_id, profile);
+    }
+
+    fn enqueue_outpass(&self, queue_id: Uuid, outpass_id: Uuid, attempts: i32) {
+        let mut guard = self.state.lock().unwrap();
+        let item = {
+            let rec = guard
+                .outpasses
+                .get(&outpass_id)
+                .expect("outpass must exist in mock store");
+            let leased_until = Utc::now() + ChronoDuration::seconds(SIGNING_LEASE_SECONDS);
+            SigningQueueItem {
+                queue_id,
+                outpass_id,
+                student_id: rec.student_id,
+                status: rec.status.clone(),
+                departure_time: rec.departure_time,
+                return_time: rec.return_time,
+                qr_signature: rec.qr_signature.clone(),
+                resident_name: rec.resident_name.clone(),
+                room_no: rec.room_no.clone(),
+                attempts,
+                leased_until,
+            }
+        };
+        guard.queue.push(item);
+    }
+
+    fn set_existing_signature(
+        &self,
+        outpass_id: Uuid,
+        qr_code_data: &str,
+        qr_sig: &str,
+        kid: &str,
+    ) {
+        let mut guard = self.state.lock().unwrap();
+        if let Some(rec) = guard.outpasses.get_mut(&outpass_id) {
+            rec.qr_signature = Some(qr_sig.to_owned());
+        }
+        guard.saved.insert(
+            outpass_id,
+            (qr_code_data.to_owned(), qr_sig.to_owned(), kid.to_owned()),
+        );
+    }
+
+    fn set_forced_complete_error(&self, err: Option<&str>) {
+        self.state.lock().unwrap().forced_complete_error = err.map(str::to_owned);
+    }
+
+    fn queue_outcome(&self, queue_id: Uuid) -> Option<MockQueueOutcome> {
+        self.state
+            .lock()
+            .unwrap()
+            .queue_outcomes
+            .get(&queue_id)
+            .cloned()
     }
 
     fn save_calls(&self) -> usize {
@@ -209,6 +301,126 @@ impl SigningStore for MockSigningStore {
         );
         Ok(())
     }
+
+    async fn fetch_resident_id_profile(
+        &self,
+        user_id: Uuid,
+    ) -> Result<Option<ResidentIdProfile>, SigningStoreError> {
+        Ok(self.state.lock().unwrap().profiles.get(&user_id).cloned())
+    }
+
+    async fn claim_pending_outpasses(
+        &self,
+        batch_size: usize,
+    ) -> Result<Vec<SigningQueueItem>, String> {
+        let mut guard = self.state.lock().unwrap();
+        let take = batch_size.min(guard.queue.len());
+        let claimed: Vec<SigningQueueItem> = guard.queue.drain(..take).collect();
+        for item in &claimed {
+            guard.active_leases.insert(item.queue_id, item.leased_until);
+        }
+        Ok(claimed)
+    }
+
+    async fn complete_signed_outpass(
+        &self,
+        queue_id: Uuid,
+        outpass_id: Uuid,
+        student_id: Uuid,
+        leased_until: DateTime<Utc>,
+        qr_code_data: &str,
+        qr_signature: &str,
+        signed_kid: &str,
+    ) -> Result<SigningPersistOutcome, String> {
+        let mut guard = self.state.lock().unwrap();
+        if guard.active_leases.get(&queue_id) != Some(&leased_until) {
+            return Ok(SigningPersistOutcome::LeaseLost);
+        }
+        if let Some(err) = guard.forced_complete_error.clone() {
+            return Err(err);
+        }
+        let eligible = guard.outpasses.get(&outpass_id).is_some_and(|rec| {
+            rec.student_id == student_id
+                && rec.status.eq_ignore_ascii_case("approved")
+                && rec.qr_signature.is_none()
+                && rec.return_time > Utc::now()
+        });
+        guard.active_leases.remove(&queue_id);
+        if !eligible {
+            guard.queue_outcomes.insert(
+                queue_id,
+                MockQueueOutcome::Failed {
+                    next_attempts: None,
+                    last_error: Some("outpass_not_eligible".to_owned()),
+                },
+            );
+            return Ok(SigningPersistOutcome::Ineligible);
+        }
+        guard.save_calls += 1;
+        if let Some(rec) = guard.outpasses.get_mut(&outpass_id) {
+            rec.qr_signature = Some(qr_signature.to_owned());
+        }
+        guard.saved.insert(
+            outpass_id,
+            (
+                qr_code_data.to_owned(),
+                qr_signature.to_owned(),
+                signed_kid.to_owned(),
+            ),
+        );
+        guard
+            .queue_outcomes
+            .insert(queue_id, MockQueueOutcome::Signed);
+        Ok(SigningPersistOutcome::Signed)
+    }
+
+    async fn mark_signing_terminal(
+        &self,
+        queue_id: Uuid,
+        leased_until: DateTime<Utc>,
+        status: SigningTerminalStatus,
+        next_attempts: Option<i32>,
+        last_error: Option<&str>,
+    ) -> Result<bool, String> {
+        let mut guard = self.state.lock().unwrap();
+        if guard.active_leases.get(&queue_id) != Some(&leased_until) {
+            return Ok(false);
+        }
+        guard.active_leases.remove(&queue_id);
+        let outcome = match status {
+            SigningTerminalStatus::Signed => MockQueueOutcome::Signed,
+            SigningTerminalStatus::Failed => MockQueueOutcome::Failed {
+                next_attempts,
+                last_error: last_error.map(str::to_owned),
+            },
+        };
+        guard.queue_outcomes.insert(queue_id, outcome);
+        Ok(true)
+    }
+
+    async fn mark_signing_retry(
+        &self,
+        queue_id: Uuid,
+        leased_until: DateTime<Utc>,
+        next_attempts: i32,
+        backoff: Duration,
+        last_error: &str,
+    ) -> Result<bool, String> {
+        let mut guard = self.state.lock().unwrap();
+        if guard.active_leases.get(&queue_id) != Some(&leased_until) {
+            return Ok(false);
+        }
+        guard.active_leases.remove(&queue_id);
+        guard.queue_outcomes.insert(
+            queue_id,
+            MockQueueOutcome::Retry {
+                next_attempts,
+                backoff,
+                last_error: last_error.to_owned(),
+            },
+        );
+        Ok(true)
+    }
 }
 
 fn base_config() -> WorkerConfig {
@@ -221,6 +433,7 @@ fn base_config() -> WorkerConfig {
         webhook_secret: Some(TEST_WEBHOOK_SECRET.to_owned()),
         webhook_signature_header: "x-razorpay-signature".to_owned(),
         internal_secret: Some(TEST_INTERNAL_SECRET.to_owned()),
+        supabase_jwt_secret: Some(TEST_SUPABASE_JWT_SECRET.to_owned()),
         signing_key: Some(test_signing_key()),
     }
 }
@@ -681,8 +894,8 @@ async fn sign_endpoint_returns_503_when_unconfigured_and_401_on_bad_bearer() {
     assert_eq!(signing_store.save_calls(), 0);
 }
 
-#[test]
-fn sign_token_round_trips_into_hostel_core_verify_signed_qr() {
+#[tokio::test]
+async fn sign_token_round_trips_into_hostel_core_verify_signed_qr() {
     let key = test_signing_key();
     let entry = PublicKeyEntry {
         kid: key.kid().to_owned(),
@@ -713,7 +926,8 @@ fn sign_token_round_trips_into_hostel_core_verify_signed_qr() {
         vec![],
         nbf + 60,
         30,
-    );
+    )
+    .await;
     assert!(out.valid, "expected valid, got {:?}", out.reason);
     assert_eq!(out.reason, "ok");
     assert_eq!(out.kind.as_deref(), Some("outpass"));
@@ -741,7 +955,7 @@ fn sign_token_round_trips_into_hostel_core_verify_signed_qr() {
         },
     )
     .expect("sign id");
-    let id_out = verify_signed_qr(id_signed.token, vec![entry.clone()], vec![], nbf + 60, 30);
+    let id_out = verify_signed_qr(id_signed.token, vec![entry.clone()], vec![], nbf + 60, 30).await;
     assert!(id_out.valid);
     assert_eq!(id_out.reason, "ok");
     assert_eq!(id_out.kind.as_deref(), Some("id"));
@@ -755,7 +969,7 @@ fn sign_token_round_trips_into_hostel_core_verify_signed_qr() {
         segments[1],
         sig_chars.into_iter().collect::<String>()
     );
-    let tampered = verify_signed_qr(tampered_token, vec![entry], vec![], nbf + 60, 30);
+    let tampered = verify_signed_qr(tampered_token, vec![entry], vec![], nbf + 60, 30).await;
     assert!(!tampered.valid);
     assert_eq!(tampered.reason, "invalid_signature");
 
@@ -845,7 +1059,8 @@ async fn sign_endpoint_persists_outpass_handles_missing_row_and_id_kind() {
         vec![],
         nbf + 10,
         30,
-    );
+    )
+    .await;
     assert!(verified.valid);
     assert_eq!(verified.reason, "ok");
     assert_eq!(
@@ -1106,16 +1321,19 @@ fn config_parses_and_redacts_webhook_and_signing_secrets() {
         ("PAYMENT_WEBHOOK_SECRET", "whsec_very_secret"),
         ("WEBHOOK_SIGNATURE_HEADER", "X-Pay-Hmac"),
         ("WORKER_INTERNAL_SECRET", "internal_very_secret"),
+        ("SUPABASE_JWT_SECRET", "jwt_super_secret"),
         ("OUTPASS_ED25519_KID", "k-prod-1"),
         ("OUTPASS_ED25519_PRIVATE_KEY_B64", seed_b64.as_str()),
     ]);
     let cfg = WorkerConfig::from_lookup(|k| env.get(k).map(|v| (*v).to_owned())).unwrap();
     assert_eq!(cfg.webhook_signature_header, "x-pay-hmac");
     assert_eq!(cfg.signing_key.as_ref().unwrap().kid(), "k-prod-1");
+    assert_eq!(cfg.supabase_jwt_secret.as_deref(), Some("jwt_super_secret"));
     let dbg = format!("{cfg:?}");
     assert!(!dbg.contains("dbsecret"));
     assert!(!dbg.contains("whsec_very_secret"));
     assert!(!dbg.contains("internal_very_secret"));
+    assert!(!dbg.contains("jwt_super_secret"));
     assert!(!dbg.contains(&seed_b64));
 
     // Half-configured signing key must fail fast.
@@ -1215,11 +1433,12 @@ async fn postgres_webhooks_and_signing_end_to_end_when_test_db_url_set() {
     .expect("insert signing key");
 
     let mut cfg = base_config();
-    cfg.signing_key = Some(pg_key);
+    cfg.signing_key = Some(pg_key.clone());
+    let pg_signing_store = PostgresSigningStore::new(pool.clone());
     let app = app_with_state(WorkerAppState::new(
         cfg,
         PostgresWebhookStore::new(pool.clone()),
-        PostgresSigningStore::new(pool.clone()),
+        pg_signing_store.clone(),
     ));
 
     // 1. Unknown invoice returns 404 and leaves zero webhook idempotency rows behind.
@@ -1529,7 +1748,8 @@ async fn postgres_webhooks_and_signing_end_to_end_when_test_db_url_set() {
         vec![],
         nbf + 10,
         30,
-    );
+    )
+    .await;
     assert!(outcome.valid, "expected valid, got {:?}", outcome.reason);
     assert_eq!(outcome.reason, "ok");
     assert_eq!(outcome.kind.as_deref(), Some("outpass"));
@@ -1551,6 +1771,7 @@ async fn postgres_webhooks_and_signing_end_to_end_when_test_db_url_set() {
     }))
     .unwrap();
     let missing_outpass_resp = app
+        .clone()
         .oneshot(
             Request::builder()
                 .method("POST")
@@ -1563,6 +1784,124 @@ async fn postgres_webhooks_and_signing_end_to_end_when_test_db_url_set() {
         .await
         .unwrap();
     assert_eq!(missing_outpass_resp.status(), StatusCode::NOT_FOUND);
+
+    // 5. Outpass signing queue trigger + Postgres drain + resident digital ID endpoint E2E.
+    let queue_user_id = Uuid::new_v4();
+    sqlx::query("INSERT INTO auth.users (id, email) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING")
+        .bind(queue_user_id)
+        .bind(format!("queue-test-{queue_user_id}@example.test"))
+        .execute(&pool)
+        .await
+        .expect("insert queue auth.users");
+    sqlx::query(
+        "INSERT INTO public.profiles (id, name, room_no, role, is_approved) \
+         VALUES ($1, 'Queue Resident', '205', 'student', true) \
+         ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, room_no = EXCLUDED.room_no, role = EXCLUDED.role, is_approved = true",
+    )
+    .bind(queue_user_id)
+    .execute(&pool)
+    .await
+    .expect("upsert queue profile");
+
+    let queued_outpass_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO public.outpasses (student_id, leave_type, destination, departure_time, return_time, status) \
+         VALUES ($1, 'Day Out', 'Tech Park', $2, $3, 'approved') RETURNING id",
+    )
+    .bind(queue_user_id)
+    .bind(departure)
+    .bind(return_time)
+    .fetch_one(&pool)
+    .await
+    .expect("insert queued approved outpass");
+
+    let queued_status: String = sqlx::query_scalar(
+        "SELECT status FROM private.outpass_signing_queue WHERE outpass_id = $1",
+    )
+    .bind(queued_outpass_id)
+    .fetch_one(&pool)
+    .await
+    .expect("read queued row");
+    assert_eq!(queued_status, "pending");
+
+    let drained = drain_signing_queue(
+        &pg_signing_store,
+        Some(&pg_key),
+        10,
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("drain postgres signing queue");
+    assert!(drained >= 1);
+
+    let after_queue_status: String = sqlx::query_scalar(
+        "SELECT status FROM private.outpass_signing_queue WHERE outpass_id = $1",
+    )
+    .bind(queued_outpass_id)
+    .fetch_one(&pool)
+    .await
+    .expect("read signed queue row");
+    assert_eq!(after_queue_status, "signed");
+
+    let queued_outpass_token: Option<String> =
+        sqlx::query_scalar("SELECT qr_code_data FROM public.outpasses WHERE id = $1")
+            .bind(queued_outpass_id)
+            .fetch_one(&pool)
+            .await
+            .expect("read queued outpass token");
+    let queued_verified = verify_signed_qr(
+        queued_outpass_token.expect("qr_code_data populated by queue"),
+        vec![PublicKeyEntry {
+            kid: kid.clone(),
+            public_key_b64: pg_key.public_key_b64(),
+        }],
+        vec![],
+        Utc::now().timestamp(),
+        30,
+    )
+    .await;
+    assert!(queued_verified.valid);
+    assert_eq!(
+        queued_verified.pass_id.as_deref(),
+        Some(queued_outpass_id.to_string().as_str())
+    );
+
+    let jwt = sign_test_supabase_jwt(
+        TEST_SUPABASE_JWT_SECRET,
+        &queue_user_id.to_string(),
+        Utc::now().timestamp() + 300,
+        Some("authenticated"),
+        Some("authenticated"),
+    );
+    let id_resp = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/resident/id-token")
+                .header("authorization", format!("Bearer {jwt}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(id_resp.status(), StatusCode::OK);
+    let id_json = read_json(id_resp).await;
+    let id_verified = verify_signed_qr(
+        id_json["token"].as_str().unwrap().to_owned(),
+        vec![PublicKeyEntry {
+            kid: kid.clone(),
+            public_key_b64: pg_key.public_key_b64(),
+        }],
+        vec![],
+        Utc::now().timestamp(),
+        30,
+    )
+    .await;
+    assert!(id_verified.valid);
+    assert_eq!(id_verified.kind.as_deref(), Some("id"));
+    assert_eq!(
+        id_verified.subject_id.as_deref(),
+        Some(queue_user_id.to_string().as_str())
+    );
 
     // Clean up test rows.
     sqlx::query(
@@ -1577,11 +1916,514 @@ async fn postgres_webhooks_and_signing_end_to_end_when_test_db_url_set() {
         .execute(&pool)
         .await
         .expect("cleanup signing key");
-    for uid in [user_id, pending_user_id, overdue_user_id] {
+    for uid in [user_id, pending_user_id, overdue_user_id, queue_user_id] {
         sqlx::query("DELETE FROM auth.users WHERE id = $1")
             .bind(uid)
             .execute(&pool)
             .await
             .expect("cleanup auth.users");
+    }
+}
+
+#[derive(Serialize)]
+struct TestSupabaseJwtClaims<'a> {
+    sub: &'a str,
+    exp: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    aud: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    role: Option<&'a str>,
+}
+
+fn sign_test_supabase_jwt(
+    secret: &str,
+    sub: &str,
+    exp: i64,
+    aud: Option<&str>,
+    role: Option<&str>,
+) -> String {
+    encode(
+        &Header::new(Algorithm::HS256),
+        &TestSupabaseJwtClaims {
+            sub,
+            exp,
+            aud,
+            role,
+        },
+        &EncodingKey::from_secret(secret.as_bytes()),
+    )
+    .expect("encode test jwt")
+}
+
+#[tokio::test]
+async fn signing_queue_drains_approved_outpass_and_verifies_with_hostel_core() {
+    let outpass_id = Uuid::new_v4();
+    let student_id = Uuid::new_v4();
+    let queue_id = Uuid::new_v4();
+    let store = MockSigningStore::with_outpass(outpass_id, student_id);
+    store.enqueue_outpass(queue_id, outpass_id, 0);
+
+    // Already-signed row in queue should be marked signed without overwriting existing signature.
+    let signed_outpass_id = Uuid::new_v4();
+    let signed_queue_id = Uuid::new_v4();
+    store.insert_outpass(
+        signed_outpass_id,
+        student_id,
+        "approved",
+        Utc::now() + ChronoDuration::hours(3),
+    );
+    store.set_existing_signature(
+        signed_outpass_id,
+        "SN2.existing.token",
+        "existing-sig",
+        TEST_KID,
+    );
+    store.enqueue_outpass(signed_queue_id, signed_outpass_id, 0);
+
+    let key = test_signing_key();
+    let shutdown = CancellationToken::new();
+    let processed = drain_signing_queue(&store, Some(&key), 10, &shutdown)
+        .await
+        .expect("drain signing queue");
+    assert_eq!(processed, 2);
+    assert_eq!(
+        store.queue_outcome(queue_id),
+        Some(MockQueueOutcome::Signed)
+    );
+    assert_eq!(
+        store.queue_outcome(signed_queue_id),
+        Some(MockQueueOutcome::Signed)
+    );
+    assert_eq!(
+        store.saved_row(signed_outpass_id),
+        Some((
+            "SN2.existing.token".to_owned(),
+            "existing-sig".to_owned(),
+            TEST_KID.to_owned(),
+        ))
+    );
+
+    let (token, sig, kid) = store.saved_row(outpass_id).expect("saved signed outpass");
+    assert_eq!(kid, TEST_KID);
+    let segments: Vec<&str> = token.split('.').collect();
+    assert_eq!(segments.len(), 3);
+    assert_eq!(segments[2], sig);
+
+    let payload_bytes = URL_SAFE_NO_PAD
+        .decode(segments[1].as_bytes())
+        .expect("base64 payload");
+    let payload: Value = serde_json::from_slice(&payload_bytes).expect("json payload");
+    assert_eq!(payload["name"], "Ananya Rao");
+    assert_eq!(payload["room"], "204");
+
+    let verified = verify_signed_qr(
+        token,
+        vec![PublicKeyEntry {
+            kid,
+            public_key_b64: key.public_key_b64(),
+        }],
+        vec![],
+        Utc::now().timestamp(),
+        30,
+    )
+    .await;
+    assert!(verified.valid, "expected valid, got {:?}", verified.reason);
+    assert_eq!(verified.kind.as_deref(), Some("outpass"));
+    assert_eq!(
+        verified.subject_id.as_deref(),
+        Some(student_id.to_string().as_str())
+    );
+    assert_eq!(
+        verified.pass_id.as_deref(),
+        Some(outpass_id.to_string().as_str())
+    );
+}
+
+#[tokio::test]
+async fn signing_queue_handles_ineligible_unconfigured_and_transient_retry_backoff() {
+    let student_id = Uuid::new_v4();
+    let pending_id = Uuid::new_v4();
+    let overdue_id = Uuid::new_v4();
+    let eligible_id = Uuid::new_v4();
+    let store = MockSigningStore::with_outpass(eligible_id, student_id);
+    store.insert_outpass(
+        pending_id,
+        student_id,
+        "pending",
+        Utc::now() + ChronoDuration::hours(2),
+    );
+    store.insert_outpass(
+        overdue_id,
+        student_id,
+        "approved",
+        Utc::now() - ChronoDuration::minutes(2),
+    );
+
+    // 1. Missing signing key keeps row pending with retry backoff without burning attempts.
+    let q_unconfigured = Uuid::new_v4();
+    store.enqueue_outpass(q_unconfigured, eligible_id, 0);
+    let shutdown = CancellationToken::new();
+    drain_signing_queue(&store, None, 10, &shutdown)
+        .await
+        .expect("drain without key");
+    match store.queue_outcome(q_unconfigured) {
+        Some(MockQueueOutcome::Retry {
+            next_attempts,
+            backoff,
+            last_error,
+        }) => {
+            assert_eq!(next_attempts, 0);
+            assert!(backoff >= Duration::from_secs(30));
+            assert_eq!(last_error, "signing_unconfigured");
+        }
+        other => panic!("expected Retry when unconfigured, got {other:?}"),
+    }
+    assert_eq!(store.saved_row(eligible_id), None);
+
+    // 2. Ineligible / expired rows fail terminally without mutating outpasses.
+    let key = test_signing_key();
+    let q_pending = Uuid::new_v4();
+    let q_overdue = Uuid::new_v4();
+    store.enqueue_outpass(q_pending, pending_id, 0);
+    store.enqueue_outpass(q_overdue, overdue_id, 0);
+    drain_signing_queue(&store, Some(&key), 10, &shutdown)
+        .await
+        .expect("drain ineligible");
+    assert_eq!(
+        store.queue_outcome(q_pending),
+        Some(MockQueueOutcome::Failed {
+            next_attempts: None,
+            last_error: Some("outpass_not_eligible".to_owned()),
+        })
+    );
+    assert_eq!(
+        store.queue_outcome(q_overdue),
+        Some(MockQueueOutcome::Failed {
+            next_attempts: None,
+            last_error: Some("outpass_not_eligible".to_owned()),
+        })
+    );
+    assert_eq!(store.saved_row(pending_id), None);
+    assert_eq!(store.saved_row(overdue_id), None);
+
+    // 3. Transient DB error retries with backoff and fails at MAX_SIGN_ATTEMPTS.
+    store.set_forced_complete_error(Some("db_timeout"));
+    let q_retry = Uuid::new_v4();
+    let q_max = Uuid::new_v4();
+    store.enqueue_outpass(q_retry, eligible_id, 1);
+    store.enqueue_outpass(q_max, eligible_id, MAX_SIGN_ATTEMPTS - 1);
+    drain_signing_queue(&store, Some(&key), 10, &shutdown)
+        .await
+        .expect("drain retry");
+    assert_eq!(
+        store.queue_outcome(q_retry),
+        Some(MockQueueOutcome::Retry {
+            next_attempts: 2,
+            backoff: Duration::from_secs(60),
+            last_error: "db_timeout".to_owned(),
+        })
+    );
+    assert_eq!(
+        store.queue_outcome(q_max),
+        Some(MockQueueOutcome::Failed {
+            next_attempts: Some(MAX_SIGN_ATTEMPTS),
+            last_error: Some("db_timeout".to_owned()),
+        })
+    );
+}
+
+#[tokio::test]
+async fn resident_id_token_returns_503_when_unconfigured() {
+    let sub = Uuid::new_v4();
+    let jwt = sign_test_supabase_jwt(
+        TEST_SUPABASE_JWT_SECRET,
+        &sub.to_string(),
+        Utc::now().timestamp() + 300,
+        Some("authenticated"),
+        Some("authenticated"),
+    );
+
+    for (jwt_secret, signing_key) in [
+        (None, Some(test_signing_key())),
+        (Some(TEST_SUPABASE_JWT_SECRET.to_owned()), None),
+    ] {
+        let mut cfg = base_config();
+        cfg.supabase_jwt_secret = jwt_secret;
+        cfg.signing_key = signing_key;
+        let app = app_with_state(WorkerAppState::new(
+            cfg,
+            MockWebhookStore::default(),
+            MockSigningStore::default(),
+        ));
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/v1/resident/id-token")
+                    .header("authorization", format!("Bearer {jwt}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+}
+
+#[tokio::test]
+async fn resident_id_token_rejects_invalid_expired_and_wrong_audience_jwts_with_401() {
+    let sub = Uuid::new_v4();
+    let now = Utc::now().timestamp();
+    let store = MockSigningStore::default();
+    store.insert_profile(
+        sub,
+        ResidentIdProfile {
+            name: Some("Ananya".to_owned()),
+            room_no: Some("101".to_owned()),
+            role: Some("student".to_owned()),
+            is_approved: true,
+        },
+    );
+    let app = app_with_state(WorkerAppState::new(
+        base_config(),
+        MockWebhookStore::default(),
+        store,
+    ));
+
+    let expired_jwt = sign_test_supabase_jwt(
+        TEST_SUPABASE_JWT_SECRET,
+        &sub.to_string(),
+        now - 1,
+        Some("authenticated"),
+        Some("authenticated"),
+    );
+    let wrong_secret_jwt = sign_test_supabase_jwt(
+        "wrong_secret",
+        &sub.to_string(),
+        now + 300,
+        Some("authenticated"),
+        Some("authenticated"),
+    );
+    let wrong_aud_jwt = sign_test_supabase_jwt(
+        TEST_SUPABASE_JWT_SECRET,
+        &sub.to_string(),
+        now + 300,
+        Some("service_role"),
+        Some("authenticated"),
+    );
+    let non_uuid_sub_jwt = sign_test_supabase_jwt(
+        TEST_SUPABASE_JWT_SECRET,
+        "not-a-uuid",
+        now + 300,
+        Some("authenticated"),
+        Some("authenticated"),
+    );
+
+    for (auth, label) in [
+        (None, "missing"),
+        (Some("Basic abc".to_owned()), "basic"),
+        (Some("Bearer ".to_owned()), "empty_bearer"),
+        (Some("Bearer not.a.jwt".to_owned()), "malformed"),
+        (Some(format!("Bearer {expired_jwt}")), "expired"),
+        (Some(format!("Bearer {wrong_secret_jwt}")), "wrong_secret"),
+        (Some(format!("Bearer {wrong_aud_jwt}")), "wrong_aud"),
+        (Some(format!("Bearer {non_uuid_sub_jwt}")), "non_uuid_sub"),
+    ] {
+        let mut req = Request::builder()
+            .method("GET")
+            .uri("/v1/resident/id-token");
+        if let Some(val) = auth {
+            req = req.header("authorization", val);
+        }
+        let resp = app
+            .clone()
+            .oneshot(req.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "case={label}");
+    }
+}
+
+#[tokio::test]
+async fn resident_id_token_rejects_unapproved_missing_and_staff_with_403_and_issues_sn2_for_approved(
+) {
+    let approved_student = Uuid::new_v4();
+    let approved_prof = Uuid::new_v4();
+    let unapproved = Uuid::new_v4();
+    let staff = Uuid::new_v4();
+    let missing = Uuid::new_v4();
+    let now = Utc::now().timestamp();
+
+    let store = MockSigningStore::default();
+    store.insert_profile(
+        approved_student,
+        ResidentIdProfile {
+            name: Some("  Ananya Rao ".to_owned()),
+            room_no: Some(" 204 ".to_owned()),
+            role: Some("student".to_owned()),
+            is_approved: true,
+        },
+    );
+    store.insert_profile(
+        approved_prof,
+        ResidentIdProfile {
+            name: Some("Karthik".to_owned()),
+            room_no: None,
+            role: Some("professional".to_owned()),
+            is_approved: true,
+        },
+    );
+    store.insert_profile(
+        unapproved,
+        ResidentIdProfile {
+            name: Some("Pending".to_owned()),
+            room_no: None,
+            role: Some("student".to_owned()),
+            is_approved: false,
+        },
+    );
+    store.insert_profile(
+        staff,
+        ResidentIdProfile {
+            name: Some("Warden".to_owned()),
+            room_no: None,
+            role: Some("warden".to_owned()),
+            is_approved: true,
+        },
+    );
+
+    let app = app_with_state(WorkerAppState::new(
+        base_config(),
+        MockWebhookStore::default(),
+        store,
+    ));
+
+    let anon_role_jwt = sign_test_supabase_jwt(
+        TEST_SUPABASE_JWT_SECRET,
+        &approved_student.to_string(),
+        now + 300,
+        Some("authenticated"),
+        Some("anon"),
+    );
+    let service_role_jwt = sign_test_supabase_jwt(
+        TEST_SUPABASE_JWT_SECRET,
+        &approved_student.to_string(),
+        now + 300,
+        Some("authenticated"),
+        Some("service_role"),
+    );
+
+    for (jwt, label) in [
+        (anon_role_jwt, "anon_role"),
+        (service_role_jwt, "service_role"),
+        (
+            sign_test_supabase_jwt(
+                TEST_SUPABASE_JWT_SECRET,
+                &unapproved.to_string(),
+                now + 300,
+                Some("authenticated"),
+                Some("authenticated"),
+            ),
+            "unapproved",
+        ),
+        (
+            sign_test_supabase_jwt(
+                TEST_SUPABASE_JWT_SECRET,
+                &staff.to_string(),
+                now + 300,
+                Some("authenticated"),
+                Some("authenticated"),
+            ),
+            "staff",
+        ),
+        (
+            sign_test_supabase_jwt(
+                TEST_SUPABASE_JWT_SECRET,
+                &missing.to_string(),
+                now + 300,
+                Some("authenticated"),
+                Some("authenticated"),
+            ),
+            "missing_profile",
+        ),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/v1/resident/id-token")
+                    .header("authorization", format!("Bearer {jwt}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN, "case={label}");
+    }
+
+    let key = test_signing_key();
+    for (uid, expected_name, expected_room) in [
+        (approved_student, Some("Ananya Rao"), Some("204")),
+        (approved_prof, Some("Karthik"), None),
+    ] {
+        let jwt = sign_test_supabase_jwt(
+            TEST_SUPABASE_JWT_SECRET,
+            &uid.to_string(),
+            now + 300,
+            Some("authenticated"),
+            Some("authenticated"),
+        );
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/v1/resident/id-token")
+                    .header("authorization", format!("Bearer {jwt}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers()
+                .get(CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        let body = read_json(resp).await;
+        let token = body["token"].as_str().expect("token string").to_owned();
+        let kid = body["kid"].as_str().expect("kid string").to_owned();
+        let expires_at = body["expires_at_unix"].as_i64().expect("expires_at_unix");
+        assert_eq!(kid, TEST_KID);
+        assert!(expires_at >= now + 86_395 && expires_at <= now + 86_405);
+
+        let segments: Vec<&str> = token.split('.').collect();
+        let payload_bytes = URL_SAFE_NO_PAD.decode(segments[1].as_bytes()).unwrap();
+        let payload: Value = serde_json::from_slice(&payload_bytes).unwrap();
+        assert_eq!(payload["name"].as_str(), expected_name);
+        assert_eq!(payload["room"].as_str(), expected_room);
+
+        let verified = verify_signed_qr(
+            token,
+            vec![PublicKeyEntry {
+                kid,
+                public_key_b64: key.public_key_b64(),
+            }],
+            vec![],
+            Utc::now().timestamp(),
+            30,
+        )
+        .await;
+        assert!(verified.valid, "expected valid, got {:?}", verified.reason);
+        assert_eq!(verified.kind.as_deref(), Some("id"));
+        assert_eq!(
+            verified.subject_id.as_deref(),
+            Some(uid.to_string().as_str())
+        );
+        assert_eq!(verified.pass_id, None);
+        assert_eq!(verified.expires_at_unix, Some(expires_at));
     }
 }

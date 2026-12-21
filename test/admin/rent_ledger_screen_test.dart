@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
-import 'dart:typed_data';
-
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hostel_admin/admin/rent/rent_ledger_models.dart';
@@ -786,6 +786,325 @@ void main() {
       }
     },
   );
+
+  testWidgets(
+    'Export monthly ledger CSV button has >= 48x48 target, sends sorted rows to Rust bridge, copies to clipboard, and shows SnackBar',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      await tester.binding.setSurfaceSize(const Size(430, 950));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final fakeRust = _RentFakeRustApi(
+        csvResponse: 'room_no,resident_name\r\n101,Asha\r\n',
+      );
+      HostelRustBridge.overrideForTesting(fakeRust);
+      addTearDown(() => HostelRustBridge.overrideForTesting(null));
+
+      String? copiedClipboard;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+            if (call.method == 'Clipboard.setData') {
+              final args = call.arguments as Map<dynamic, dynamic>?;
+              copiedClipboard = args?['text'] as String?;
+              return null;
+            }
+            if (call.method == 'Clipboard.getData') {
+              return <String, dynamic>{'text': copiedClipboard};
+            }
+            return null;
+          });
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+
+      final transport = MockClient((request) async {
+        if (request.url.path.endsWith('/profiles')) {
+          return jsonResponse(request, [
+            {
+              'id': 'r2',
+              'name': '=IMPORTXML()',
+              'room_no': '202',
+              'bed_no': 'B',
+            },
+            {'id': 'r1', 'name': 'Asha', 'room_no': '101', 'bed_no': '1'},
+          ]);
+        }
+        if (request.url.path.endsWith('/rent_ledger')) {
+          return jsonResponse(request, [
+            {
+              'id': 'inv-1',
+              'resident_id': 'r1',
+              'amount_due': 8500,
+              'amount_paid': 8500,
+              'due_date': '2026-12-08',
+              'status': 'paid',
+              'payment_method': 'UPI',
+              'upi_reference': 'UTR999',
+            },
+          ]);
+        }
+        return jsonResponse(request, <Object>[]);
+      });
+
+      await tester.runAsync(() async {
+        await Supabase.initialize(
+          url: 'https://example.supabase.co',
+          publishableKey: 'sb_publishable_test',
+          httpClient: transport,
+          postgrestOptions: const PostgrestClientOptions(retryEnabled: false),
+          authOptions: const FlutterAuthClientOptions(
+            autoRefreshToken: false,
+            persistSession: false,
+            detectSessionInUri: false,
+          ),
+          realtimeClientOptions: RealtimeClientOptions(
+            transport: (_, _) => throw StateError('Realtime disabled in test'),
+            disconnectOnEmptyChannelsAfter: Duration.zero,
+          ),
+        );
+      });
+
+      final bus = AdminActionsBus.forTesting(
+        subscribeTimeout: const Duration(milliseconds: 50),
+      );
+      String? savedFilename;
+      String? savedContent;
+      final semantics = tester.ensureSemantics();
+
+      try {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            home: RentLedgerScreen(
+              adminActionsBus: bus,
+              csvFileSaver: ({required filename, required csvContent}) async {
+                savedFilename = filename;
+                savedContent = csvContent;
+                return '/docs/$filename';
+              },
+            ),
+          ),
+        );
+        await waitForText(tester, 'Asha');
+        await tester.pumpAndSettle();
+
+        final csvBtn = find.byTooltip('Export monthly ledger CSV');
+        expect(csvBtn, findsOneWidget);
+        final semanticsNode = tester.getSemantics(csvBtn);
+        expect(semanticsNode.tooltip, 'Export monthly ledger CSV');
+        expect(semanticsNode.label, isEmpty);
+        final btnSize = tester.getSize(csvBtn);
+        expect(btnSize.width, greaterThanOrEqualTo(48));
+        expect(btnSize.height, greaterThanOrEqualTo(48));
+
+        await tester.tap(csvBtn);
+        await tester.pumpAndSettle();
+
+        expect(fakeRust.exportedCsvBatches, hasLength(1));
+        final exportedRows = fakeRust.exportedCsvBatches.single;
+        expect(exportedRows.map((r) => r.residentId).toList(), ['r1', 'r2']);
+        expect(exportedRows[0].status, 'paid');
+        expect(exportedRows[0].amountDue, '8500.00');
+        expect(exportedRows[0].dueDate, '2026-12-08');
+        expect(exportedRows[0].upiReference, 'UTR999');
+        expect(exportedRows[1].residentName, '=IMPORTXML()');
+        expect(exportedRows[1].bedNo, '2');
+        expect(exportedRows[1].status, 'unbilled');
+
+        expect(copiedClipboard, fakeRust.csvResponse);
+        expect(savedFilename, startsWith('sabaris_nest_rent_ledger_'));
+        expect(savedFilename, endsWith('.csv'));
+        expect(savedContent, fakeRust.csvResponse);
+        expect(find.textContaining('Exported 2 residents CSV'), findsOneWidget);
+        expect(find.textContaining('/docs/'), findsOneWidget);
+      } finally {
+        semantics.dispose();
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(() async {
+          await bus.dispose();
+          await Supabase.instance.dispose();
+          transport.close();
+        });
+      }
+    },
+  );
+
+  testWidgets(
+    'CSV export serializes double-taps, guards post-dispose clipboard writes, and handles partial/total failures',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      await tester.binding.setSurfaceSize(const Size(430, 950));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final transport = MockClient((request) async {
+        if (request.url.path.endsWith('/profiles')) {
+          return jsonResponse(request, [
+            {'id': 'r1', 'name': 'Asha', 'room_no': '101', 'bed_no': '1'},
+            {'id': 'r2', 'name': 'Bala', 'room_no': '102', 'bed_no': '1'},
+          ]);
+        }
+        return jsonResponse(request, <Object>[]);
+      });
+
+      final copiedTexts = <String?>[];
+      var throwOnClipboard = false;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+            if (call.method == 'Clipboard.setData') {
+              if (throwOnClipboard) {
+                throw PlatformException(code: 'clipboard_error');
+              }
+              final args = call.arguments as Map<dynamic, dynamic>?;
+              copiedTexts.add(args?['text'] as String?);
+              return null;
+            }
+            return null;
+          });
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+
+      await tester.runAsync(() async {
+        await Supabase.initialize(
+          url: 'https://example.supabase.co',
+          publishableKey: 'sb_publishable_test',
+          httpClient: transport,
+          postgrestOptions: const PostgrestClientOptions(retryEnabled: false),
+          authOptions: const FlutterAuthClientOptions(
+            autoRefreshToken: false,
+            persistSession: false,
+            detectSessionInUri: false,
+          ),
+          realtimeClientOptions: RealtimeClientOptions(
+            transport: (_, _) => throw StateError('Realtime disabled in test'),
+            disconnectOnEmptyChannelsAfter: Duration.zero,
+          ),
+        );
+      });
+
+      final bus = AdminActionsBus.forTesting(
+        subscribeTimeout: const Duration(milliseconds: 50),
+      );
+
+      try {
+        // 1. Double-tap serialization + partial failure: disk throws, clipboard still receives CSV.
+        Completer<String>? csvGate = Completer<String>();
+        final fakeRust = _RentFakeRustApi(onExportCsv: (_) => csvGate!.future);
+        HostelRustBridge.overrideForTesting(fakeRust);
+        addTearDown(() => HostelRustBridge.overrideForTesting(null));
+
+        var throwOnDisk = true;
+        var throwOnFailureTest = false;
+        Future<String?> saver({
+          required String filename,
+          required String csvContent,
+        }) async {
+          if (throwOnDisk || throwOnFailureTest) {
+            throw const FileSystemException('Disk full');
+          }
+          return '/docs/$filename';
+        }
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            home: RentLedgerScreen(adminActionsBus: bus, csvFileSaver: saver),
+          ),
+        );
+        await waitForText(tester, 'Asha');
+        await tester.pumpAndSettle();
+
+        final csvBtn = find.byTooltip('Export monthly ledger CSV');
+        final csvIconBtn = find.ancestor(
+          of: csvBtn,
+          matching: find.byType(IconButton),
+        );
+        await tester.tap(csvBtn);
+        await tester.pump();
+        // Button remains in tree while disabled during export, ignoring second tap.
+        expect(tester.widget<IconButton>(csvIconBtn).onPressed, isNull);
+        await tester.tap(csvBtn, warnIfMissed: false);
+        await tester.pump();
+        expect(fakeRust.exportedCsvBatches, hasLength(1));
+
+        csvGate.complete('csv-partial\r\n');
+        await tester.pumpAndSettle();
+
+        expect(tester.widget<IconButton>(csvIconBtn).onPressed, isNotNull);
+        expect(copiedTexts, ['csv-partial\r\n']);
+        expect(
+          find.textContaining('Copied 2 residents CSV to clipboard'),
+          findsOneWidget,
+        );
+
+        // 2. Partial failure: disk succeeds while clipboard throws -> reports saved file path.
+        throwOnDisk = false;
+        throwOnClipboard = true;
+        csvGate = Completer<String>()..complete('csv-disk-only\r\n');
+        await tester.tap(csvBtn);
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('Saved 2 residents CSV to /docs/'),
+          findsOneWidget,
+        );
+
+        // 3. Total failure: both disk and clipboard throw -> shows action failure SnackBar.
+        throwOnFailureTest = true;
+        throwOnClipboard = true;
+        csvGate = Completer<String>()..complete('csv-none\r\n');
+        await tester.tap(csvBtn);
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('Could not export monthly CSV ledger.'),
+          findsOneWidget,
+        );
+        expect(find.textContaining('Saved 2 residents CSV to'), findsNothing);
+        expect(
+          find.textContaining('Copied 2 residents CSV to clipboard'),
+          findsNothing,
+        );
+
+        // 4. Screen disposed while save is in flight -> Clipboard.setData is never called.
+        copiedTexts.clear();
+        throwOnClipboard = false;
+        throwOnFailureTest = false;
+        final saveGate = Completer<String?>();
+        final slowSaveRust = _RentFakeRustApi(csvResponse: 'csv-disposed\r\n');
+        HostelRustBridge.overrideForTesting(slowSaveRust);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            home: RentLedgerScreen(
+              adminActionsBus: bus,
+              csvFileSaver: ({required filename, required csvContent}) =>
+                  saveGate.future,
+            ),
+          ),
+        );
+        await waitForText(tester, 'Asha');
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byTooltip('Export monthly ledger CSV'));
+        await tester.pump();
+        await tester.pumpWidget(const SizedBox.shrink());
+        saveGate.complete('/docs/ignored.csv');
+        await tester.pump();
+
+        expect(copiedTexts, isEmpty);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(() async {
+          await bus.dispose();
+          await Supabase.instance.dispose();
+          transport.close();
+        });
+      }
+    },
+  );
 }
 
 class _RentMemoryStorage extends FlutterSecureStorage {
@@ -825,13 +1144,27 @@ class _RentFakeRustApi implements HostelRustApi {
   _RentFakeRustApi({
     Map<String, Map<String, List<Map<String, dynamic>>>>? seededRecords,
     this.onSearch,
+    this.csvResponse = '',
+    this.onExportCsv,
   }) : records = seededRecords ?? {};
 
   final Map<String, Map<String, List<Map<String, dynamic>>>> records;
   final Future<void> Function()? onSearch;
+  final String csvResponse;
+  final Future<String> Function(List<LedgerCsvRowInput> rows)? onExportCsv;
+  final List<List<LedgerCsvRowInput>> exportedCsvBatches = [];
 
   @override
   bool get isNativeAvailable => true;
+
+  @override
+  bool get isComputeAvailable => true;
+
+  @override
+  bool get isOfflineStoreAvailable => true;
+
+  @override
+  Future<bool> ensureComputeAvailable() async => true;
 
   @override
   Future<String> ping() async => 'hostel_core:fake:0.1.0';
@@ -841,6 +1174,22 @@ class _RentFakeRustApi implements HostelRustApi {
     Uint8List bytes, {
     int maxDimension = 512,
   }) async => bytes;
+
+  @override
+  Future<AvatarAssetPair> optimizeAvatarRgba({
+    required Uint8List rgbaBytes,
+    required int width,
+    required int height,
+    int maxDimension = 512,
+    int thumbDimension = 128,
+  }) async => AvatarAssetPair(fullPng: rgbaBytes, thumbPng: rgbaBytes);
+
+  @override
+  Future<AvatarAssetPair> optimizeAvatarPngPair(
+    Uint8List bytes, {
+    int maxDimension = 512,
+    int thumbDimension = 128,
+  }) async => AvatarAssetPair(fullPng: bytes, thumbPng: bytes);
 
   @override
   Future<QrVerificationOutcome> verifySignedQr({
@@ -858,6 +1207,18 @@ class _RentFakeRustApi implements HostelRustApi {
     required int width,
     required int height,
     required int rowStride,
+  }) async => null;
+
+  @override
+  Future<DecodedBarcodeFrame?> decodeBgraFrame(
+    Uint8List bgraBytes, {
+    required int width,
+    required int height,
+    required int rowStride,
+    int? cropLeft,
+    int? cropTop,
+    int? cropWidth,
+    int? cropHeight,
   }) async => null;
 
   @override
@@ -886,7 +1247,51 @@ class _RentFakeRustApi implements HostelRustApi {
   }
 
   @override
+  Future<int> upsertOfflineRecordsTyped({
+    required String scope,
+    required String collection,
+    required List<OfflineRecordInput> rows,
+  }) async {
+    final list = records
+        .putIfAbsent(scope, () => {})
+        .putIfAbsent(collection, () => []);
+    for (final row in rows) {
+      list.removeWhere((item) => item['id'] == row.id);
+      list.add({
+        'id': row.id,
+        'search_text': row.searchText,
+        'payload_json': row.payloadJson,
+        'updated_at_ms': row.updatedAtMs,
+      });
+    }
+    return rows.length;
+  }
+
+  @override
   Future<String> searchOfflineRecords({
+    required String scope,
+    required String collection,
+    required String query,
+    int limit = 20,
+  }) async {
+    final hits = await searchOfflineRecordsTyped(
+      scope: scope,
+      collection: collection,
+      query: query,
+      limit: limit,
+    );
+    return jsonEncode([
+      for (final hit in hits)
+        {
+          'id': hit.id,
+          'payload_json': hit.payloadJson,
+          'updated_at_ms': hit.updatedAtMs,
+        },
+    ]);
+  }
+
+  @override
+  Future<List<OfflineRecordHit>> searchOfflineRecordsTyped({
     required String scope,
     required String collection,
     required String query,
@@ -901,25 +1306,60 @@ class _RentFakeRustApi implements HostelRustApi {
         .split(RegExp(r'\s+'))
         .where((t) => t.isNotEmpty)
         .toList();
-    final hits = list
+    return list
         .where((item) {
           final text = (item['search_text'] ?? '').toString().toLowerCase();
           return tokens.every(text.contains);
         })
         .take(limit)
         .map(
-          (item) => {
-            'id': item['id'],
-            'payload_json': item['payload_json'],
-            'updated_at_ms': item['updated_at_ms'],
-          },
+          (item) => OfflineRecordHit(
+            id: item['id'] as String,
+            payloadJson: item['payload_json'] as String,
+            updatedAtMs: item['updated_at_ms'] as int,
+          ),
         )
         .toList();
-    return jsonEncode(hits);
+  }
+
+  @override
+  Future<OfflineRecordHit?> getOfflineRecordExact({
+    required String scope,
+    required String collection,
+    required String recordId,
+  }) async {
+    for (final item in records[scope]?[collection] ?? const []) {
+      if (item['id'] == recordId) {
+        return OfflineRecordHit(
+          id: item['id'] as String,
+          payloadJson: item['payload_json'] as String,
+          updatedAtMs: item['updated_at_ms'] as int,
+        );
+      }
+    }
+    return null;
+  }
+
+  @override
+  Future<void> deleteOfflineRecord({
+    required String scope,
+    required String collection,
+    required String recordId,
+  }) async {
+    records[scope]?[collection]?.removeWhere((item) => item['id'] == recordId);
   }
 
   @override
   Future<void> enqueueOfflineMutation({
+    required String scope,
+    required String opId,
+    required String opType,
+    required String payloadJson,
+    required int createdAtMs,
+  }) async {}
+
+  @override
+  Future<void> replaceOfflineMutation({
     required String scope,
     required String opId,
     required String opType,
@@ -950,4 +1390,21 @@ class _RentFakeRustApi implements HostelRustApi {
     required Uint8List fontRegularBytes,
     required Uint8List fontBoldBytes,
   }) async => Uint8List(0);
+
+  @override
+  Future<Uint8List> buildReceiptPdf({
+    required String receiptJson,
+    required Uint8List fontRegularBytes,
+    required Uint8List fontBoldBytes,
+  }) async => Uint8List(0);
+
+  @override
+  Future<String> exportRentLedgerCsv(List<LedgerCsvRowInput> rows) async {
+    exportedCsvBatches.add(rows);
+    final handler = onExportCsv;
+    if (handler != null) {
+      return handler(rows);
+    }
+    return csvResponse;
+  }
 }

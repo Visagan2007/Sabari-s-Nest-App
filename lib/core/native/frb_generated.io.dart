@@ -5,9 +5,11 @@
 
 import 'api.dart';
 import 'api/bulk_pdf.dart';
+import 'api/csv_export.dart';
 import 'api/imaging.dart';
 import 'api/offline_store.dart';
 import 'api/qr_crypto.dart';
+import 'api/receipt_pdf.dart';
 import 'api/scanner.dart';
 
 import 'dart:async';
@@ -31,6 +33,9 @@ abstract class HostelRustCoreApiImplPlatform
   String dco_decode_String(dynamic raw);
 
   @protected
+  AvatarAssetPair dco_decode_avatar_asset_pair(dynamic raw);
+
+  @protected
   bool dco_decode_bool(dynamic raw);
 
   @protected
@@ -40,13 +45,31 @@ abstract class HostelRustCoreApiImplPlatform
   PlatformInt64 dco_decode_box_autoadd_i_64(dynamic raw);
 
   @protected
+  OfflineRecordHit dco_decode_box_autoadd_offline_record_hit(dynamic raw);
+
+  @protected
+  ScanCropRect dco_decode_box_autoadd_scan_crop_rect(dynamic raw);
+
+  @protected
   DecodedBarcodeFrame dco_decode_decoded_barcode_frame(dynamic raw);
 
   @protected
   PlatformInt64 dco_decode_i_64(dynamic raw);
 
   @protected
+  LedgerCsvRowInput dco_decode_ledger_csv_row_input(dynamic raw);
+
+  @protected
   List<String> dco_decode_list_String(dynamic raw);
+
+  @protected
+  List<LedgerCsvRowInput> dco_decode_list_ledger_csv_row_input(dynamic raw);
+
+  @protected
+  List<OfflineRecordHit> dco_decode_list_offline_record_hit(dynamic raw);
+
+  @protected
+  List<OfflineRecordInput> dco_decode_list_offline_record_input(dynamic raw);
 
   @protected
   List<int> dco_decode_list_prim_u_8_loose(dynamic raw);
@@ -56,6 +79,12 @@ abstract class HostelRustCoreApiImplPlatform
 
   @protected
   List<PublicKeyEntry> dco_decode_list_public_key_entry(dynamic raw);
+
+  @protected
+  OfflineRecordHit dco_decode_offline_record_hit(dynamic raw);
+
+  @protected
+  OfflineRecordInput dco_decode_offline_record_input(dynamic raw);
 
   @protected
   String? dco_decode_opt_String(dynamic raw);
@@ -69,7 +98,16 @@ abstract class HostelRustCoreApiImplPlatform
   PlatformInt64? dco_decode_opt_box_autoadd_i_64(dynamic raw);
 
   @protected
+  OfflineRecordHit? dco_decode_opt_box_autoadd_offline_record_hit(dynamic raw);
+
+  @protected
+  ScanCropRect? dco_decode_opt_box_autoadd_scan_crop_rect(dynamic raw);
+
+  @protected
   PublicKeyEntry dco_decode_public_key_entry(dynamic raw);
+
+  @protected
+  ScanCropRect dco_decode_scan_crop_rect(dynamic raw);
 
   @protected
   int dco_decode_u_32(dynamic raw);
@@ -87,6 +125,9 @@ abstract class HostelRustCoreApiImplPlatform
   String sse_decode_String(SseDeserializer deserializer);
 
   @protected
+  AvatarAssetPair sse_decode_avatar_asset_pair(SseDeserializer deserializer);
+
+  @protected
   bool sse_decode_bool(SseDeserializer deserializer);
 
   @protected
@@ -98,6 +139,16 @@ abstract class HostelRustCoreApiImplPlatform
   PlatformInt64 sse_decode_box_autoadd_i_64(SseDeserializer deserializer);
 
   @protected
+  OfflineRecordHit sse_decode_box_autoadd_offline_record_hit(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ScanCropRect sse_decode_box_autoadd_scan_crop_rect(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   DecodedBarcodeFrame sse_decode_decoded_barcode_frame(
     SseDeserializer deserializer,
   );
@@ -106,7 +157,27 @@ abstract class HostelRustCoreApiImplPlatform
   PlatformInt64 sse_decode_i_64(SseDeserializer deserializer);
 
   @protected
+  LedgerCsvRowInput sse_decode_ledger_csv_row_input(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<String> sse_decode_list_String(SseDeserializer deserializer);
+
+  @protected
+  List<LedgerCsvRowInput> sse_decode_list_ledger_csv_row_input(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<OfflineRecordHit> sse_decode_list_offline_record_hit(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<OfflineRecordInput> sse_decode_list_offline_record_input(
+    SseDeserializer deserializer,
+  );
 
   @protected
   List<int> sse_decode_list_prim_u_8_loose(SseDeserializer deserializer);
@@ -116,6 +187,14 @@ abstract class HostelRustCoreApiImplPlatform
 
   @protected
   List<PublicKeyEntry> sse_decode_list_public_key_entry(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  OfflineRecordHit sse_decode_offline_record_hit(SseDeserializer deserializer);
+
+  @protected
+  OfflineRecordInput sse_decode_offline_record_input(
     SseDeserializer deserializer,
   );
 
@@ -131,7 +210,20 @@ abstract class HostelRustCoreApiImplPlatform
   PlatformInt64? sse_decode_opt_box_autoadd_i_64(SseDeserializer deserializer);
 
   @protected
+  OfflineRecordHit? sse_decode_opt_box_autoadd_offline_record_hit(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ScanCropRect? sse_decode_opt_box_autoadd_scan_crop_rect(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   PublicKeyEntry sse_decode_public_key_entry(SseDeserializer deserializer);
+
+  @protected
+  ScanCropRect sse_decode_scan_crop_rect(SseDeserializer deserializer);
 
   @protected
   int sse_decode_u_32(SseDeserializer deserializer);
@@ -154,6 +246,12 @@ abstract class HostelRustCoreApiImplPlatform
   void sse_encode_String(String self, SseSerializer serializer);
 
   @protected
+  void sse_encode_avatar_asset_pair(
+    AvatarAssetPair self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_bool(bool self, SseSerializer serializer);
 
   @protected
@@ -169,6 +267,18 @@ abstract class HostelRustCoreApiImplPlatform
   );
 
   @protected
+  void sse_encode_box_autoadd_offline_record_hit(
+    OfflineRecordHit self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_scan_crop_rect(
+    ScanCropRect self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_decoded_barcode_frame(
     DecodedBarcodeFrame self,
     SseSerializer serializer,
@@ -178,7 +288,31 @@ abstract class HostelRustCoreApiImplPlatform
   void sse_encode_i_64(PlatformInt64 self, SseSerializer serializer);
 
   @protected
+  void sse_encode_ledger_csv_row_input(
+    LedgerCsvRowInput self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_String(List<String> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_ledger_csv_row_input(
+    List<LedgerCsvRowInput> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_offline_record_hit(
+    List<OfflineRecordHit> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_offline_record_input(
+    List<OfflineRecordInput> self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_list_prim_u_8_loose(List<int> self, SseSerializer serializer);
@@ -192,6 +326,18 @@ abstract class HostelRustCoreApiImplPlatform
   @protected
   void sse_encode_list_public_key_entry(
     List<PublicKeyEntry> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_offline_record_hit(
+    OfflineRecordHit self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_offline_record_input(
+    OfflineRecordInput self,
     SseSerializer serializer,
   );
 
@@ -211,10 +357,25 @@ abstract class HostelRustCoreApiImplPlatform
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_offline_record_hit(
+    OfflineRecordHit? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_scan_crop_rect(
+    ScanCropRect? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_public_key_entry(
     PublicKeyEntry self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_scan_crop_rect(ScanCropRect self, SseSerializer serializer);
 
   @protected
   void sse_encode_u_32(int self, SseSerializer serializer);

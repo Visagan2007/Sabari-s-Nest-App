@@ -8,14 +8,18 @@ use clap::{Parser, Subcommand};
 use ed25519_dalek::SigningKey;
 use rand_core::OsRng;
 use serde::{Deserialize, Serialize};
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 use thiserror::Error;
 
+pub use hostel_shared::{
+    escape_csv_field as escape_csv_cell, format_ledger_csv as render_ledger_csv,
+    LedgerCsvRow as LedgerExportRow, LEDGER_CSV_HEADER,
+};
+
+use crate::reports::query_ledger_export_rows;
 use crate::signing::OutpassSigningKey;
 
 pub const MAX_KID_LEN: usize = 128;
-pub const LEDGER_CSV_HEADER: &str =
-    "room_no,bed_no,resident_id,resident_name,month_year,status,amount_due,amount_paid,due_date,payment_method,upi_reference";
 
 #[derive(Debug, Parser)]
 #[command(
@@ -110,21 +114,6 @@ impl std::fmt::Debug for RotateKeyOutput {
             .field("deactivated_others", &self.deactivated_others)
             .finish()
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LedgerExportRow {
-    pub room_no: String,
-    pub bed_no: String,
-    pub resident_id: String,
-    pub resident_name: String,
-    pub month_year: String,
-    pub status: String,
-    pub amount_due: String,
-    pub amount_paid: String,
-    pub due_date: String,
-    pub payment_method: String,
-    pub upi_reference: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -260,71 +249,12 @@ impl LedgerExportStore for PostgresLedgerExportStore {
         &self,
         month_year: &str,
     ) -> Result<Vec<LedgerExportRow>, CliStoreError> {
-        let rows = sqlx::query(
-            "SELECT \
-               COALESCE(p.room_no, '') AS room_no, \
-               COALESCE(p.bed_no, '') AS bed_no, \
-               COALESCE(rl.resident_id::text, '') AS resident_id, \
-               COALESCE(p.name, '') AS resident_name, \
-               rl.month_year, \
-               COALESCE(rl.status, '') AS status, \
-               COALESCE(rl.amount_due::text, '') AS amount_due, \
-               COALESCE(rl.amount_paid, 0)::text AS amount_paid, \
-               COALESCE(rl.due_date::text, '') AS due_date, \
-               COALESCE(rl.payment_method, '') AS payment_method, \
-               COALESCE(rl.upi_reference, '') AS upi_reference \
-             FROM public.rent_ledger rl \
-             LEFT JOIN public.profiles p ON p.id = rl.resident_id \
-             WHERE rl.month_year = $1 \
-             ORDER BY COALESCE(p.room_no, ''), COALESCE(p.bed_no, ''), COALESCE(p.name, ''), rl.id::text",
-        )
-        .bind(month_year)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|err| {
-            tracing::warn!(sqlstate = %sqlstate_of(&err), "Failed to query rent ledger export");
-            CliStoreError::Unavailable
-        })?;
-
-        rows.into_iter()
-            .map(|row| {
-                Ok(LedgerExportRow {
-                    room_no: row
-                        .try_get("room_no")
-                        .map_err(|_| CliStoreError::Unavailable)?,
-                    bed_no: row
-                        .try_get("bed_no")
-                        .map_err(|_| CliStoreError::Unavailable)?,
-                    resident_id: row
-                        .try_get("resident_id")
-                        .map_err(|_| CliStoreError::Unavailable)?,
-                    resident_name: row
-                        .try_get("resident_name")
-                        .map_err(|_| CliStoreError::Unavailable)?,
-                    month_year: row
-                        .try_get("month_year")
-                        .map_err(|_| CliStoreError::Unavailable)?,
-                    status: row
-                        .try_get("status")
-                        .map_err(|_| CliStoreError::Unavailable)?,
-                    amount_due: row
-                        .try_get("amount_due")
-                        .map_err(|_| CliStoreError::Unavailable)?,
-                    amount_paid: row
-                        .try_get("amount_paid")
-                        .map_err(|_| CliStoreError::Unavailable)?,
-                    due_date: row
-                        .try_get("due_date")
-                        .map_err(|_| CliStoreError::Unavailable)?,
-                    payment_method: row
-                        .try_get("payment_method")
-                        .map_err(|_| CliStoreError::Unavailable)?,
-                    upi_reference: row
-                        .try_get("upi_reference")
-                        .map_err(|_| CliStoreError::Unavailable)?,
-                })
+        query_ledger_export_rows(&self.pool, month_year)
+            .await
+            .map_err(|err| {
+                tracing::warn!(sqlstate = %sqlstate_of(&err), "Failed to query rent ledger export");
+                CliStoreError::Unavailable
             })
-            .collect()
     }
 }
 
@@ -494,63 +424,6 @@ pub async fn run_rotate_signing_key<S: SigningKeyStore>(
             .await?;
     }
     Ok(output)
-}
-
-pub fn escape_csv_cell(raw: &str) -> String {
-    let sanitized = raw.replace('\0', "");
-    let is_formula_risk = sanitized
-        .chars()
-        .next()
-        .is_some_and(|c| matches!(c, '=' | '+' | '-' | '@' | '\t' | '\r'))
-        || sanitized
-            .trim_start()
-            .chars()
-            .next()
-            .is_some_and(|c| matches!(c, '=' | '+' | '-' | '@'));
-
-    let prefixed = if is_formula_risk {
-        format!("'{sanitized}")
-    } else {
-        sanitized
-    };
-
-    if prefixed.contains([',', '"', '\n', '\r']) {
-        let escaped = prefixed.replace('"', "\"\"");
-        format!("\"{escaped}\"")
-    } else {
-        prefixed
-    }
-}
-
-pub fn render_ledger_csv(rows: &[LedgerExportRow]) -> String {
-    let mut out = String::from(LEDGER_CSV_HEADER);
-    out.push_str("\r\n");
-
-    for row in rows {
-        let cells = [
-            row.room_no.as_str(),
-            row.bed_no.as_str(),
-            row.resident_id.as_str(),
-            row.resident_name.as_str(),
-            row.month_year.as_str(),
-            row.status.as_str(),
-            row.amount_due.as_str(),
-            row.amount_paid.as_str(),
-            row.due_date.as_str(),
-            row.payment_method.as_str(),
-            row.upi_reference.as_str(),
-        ];
-
-        for (idx, cell) in cells.iter().enumerate() {
-            if idx > 0 {
-                out.push(',');
-            }
-            out.push_str(&escape_csv_cell(cell));
-        }
-        out.push_str("\r\n");
-    }
-
-    out
 }
 
 pub async fn run_export_ledger<S: LedgerExportStore>(

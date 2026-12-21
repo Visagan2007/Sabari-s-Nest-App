@@ -710,6 +710,15 @@ class _MessFakeRustApi implements HostelRustApi {
   bool get isNativeAvailable => true;
 
   @override
+  bool get isComputeAvailable => true;
+
+  @override
+  bool get isOfflineStoreAvailable => true;
+
+  @override
+  Future<bool> ensureComputeAvailable() async => true;
+
+  @override
   Future<String> ping() async => 'hostel_core:fake:0.1.0';
 
   @override
@@ -717,6 +726,22 @@ class _MessFakeRustApi implements HostelRustApi {
     Uint8List bytes, {
     int maxDimension = 512,
   }) async => bytes;
+
+  @override
+  Future<AvatarAssetPair> optimizeAvatarRgba({
+    required Uint8List rgbaBytes,
+    required int width,
+    required int height,
+    int maxDimension = 512,
+    int thumbDimension = 128,
+  }) async => AvatarAssetPair(fullPng: rgbaBytes, thumbPng: rgbaBytes);
+
+  @override
+  Future<AvatarAssetPair> optimizeAvatarPngPair(
+    Uint8List bytes, {
+    int maxDimension = 512,
+    int thumbDimension = 128,
+  }) async => AvatarAssetPair(fullPng: bytes, thumbPng: bytes);
 
   @override
   Future<QrVerificationOutcome> verifySignedQr({
@@ -734,6 +759,18 @@ class _MessFakeRustApi implements HostelRustApi {
     required int width,
     required int height,
     required int rowStride,
+  }) async => null;
+
+  @override
+  Future<DecodedBarcodeFrame?> decodeBgraFrame(
+    Uint8List bgraBytes, {
+    required int width,
+    required int height,
+    required int rowStride,
+    int? cropLeft,
+    int? cropTop,
+    int? cropWidth,
+    int? cropHeight,
   }) async => null;
 
   @override
@@ -762,7 +799,51 @@ class _MessFakeRustApi implements HostelRustApi {
   }
 
   @override
+  Future<int> upsertOfflineRecordsTyped({
+    required String scope,
+    required String collection,
+    required List<OfflineRecordInput> rows,
+  }) async {
+    final list = records
+        .putIfAbsent(scope, () => {})
+        .putIfAbsent(collection, () => []);
+    for (final row in rows) {
+      list.removeWhere((item) => item['id'] == row.id);
+      list.add({
+        'id': row.id,
+        'search_text': row.searchText,
+        'payload_json': row.payloadJson,
+        'updated_at_ms': row.updatedAtMs,
+      });
+    }
+    return rows.length;
+  }
+
+  @override
   Future<String> searchOfflineRecords({
+    required String scope,
+    required String collection,
+    required String query,
+    int limit = 20,
+  }) async {
+    final hits = await searchOfflineRecordsTyped(
+      scope: scope,
+      collection: collection,
+      query: query,
+      limit: limit,
+    );
+    return jsonEncode([
+      for (final hit in hits)
+        {
+          'id': hit.id,
+          'payload_json': hit.payloadJson,
+          'updated_at_ms': hit.updatedAtMs,
+        },
+    ]);
+  }
+
+  @override
+  Future<List<OfflineRecordHit>> searchOfflineRecordsTyped({
     required String scope,
     required String collection,
     required String query,
@@ -772,25 +853,60 @@ class _MessFakeRustApi implements HostelRustApi {
     if (handler != null) await handler();
     final list = records[scope]?[collection] ?? const [];
     final q = query.trim().toLowerCase();
-    final hits = list
+    return list
         .where(
           (item) =>
               (item['search_text'] ?? '').toString().toLowerCase().contains(q),
         )
         .take(limit)
         .map(
-          (item) => {
-            'id': item['id'],
-            'payload_json': item['payload_json'],
-            'updated_at_ms': item['updated_at_ms'],
-          },
+          (item) => OfflineRecordHit(
+            id: item['id'] as String,
+            payloadJson: item['payload_json'] as String,
+            updatedAtMs: item['updated_at_ms'] as int,
+          ),
         )
         .toList();
-    return jsonEncode(hits);
+  }
+
+  @override
+  Future<OfflineRecordHit?> getOfflineRecordExact({
+    required String scope,
+    required String collection,
+    required String recordId,
+  }) async {
+    for (final item in records[scope]?[collection] ?? const []) {
+      if (item['id'] == recordId) {
+        return OfflineRecordHit(
+          id: item['id'] as String,
+          payloadJson: item['payload_json'] as String,
+          updatedAtMs: item['updated_at_ms'] as int,
+        );
+      }
+    }
+    return null;
+  }
+
+  @override
+  Future<void> deleteOfflineRecord({
+    required String scope,
+    required String collection,
+    required String recordId,
+  }) async {
+    records[scope]?[collection]?.removeWhere((item) => item['id'] == recordId);
   }
 
   @override
   Future<void> enqueueOfflineMutation({
+    required String scope,
+    required String opId,
+    required String opType,
+    required String payloadJson,
+    required int createdAtMs,
+  }) async {}
+
+  @override
+  Future<void> replaceOfflineMutation({
     required String scope,
     required String opId,
     required String opType,
@@ -821,4 +937,14 @@ class _MessFakeRustApi implements HostelRustApi {
     required Uint8List fontRegularBytes,
     required Uint8List fontBoldBytes,
   }) async => Uint8List(0);
+
+  @override
+  Future<Uint8List> buildReceiptPdf({
+    required String receiptJson,
+    required Uint8List fontRegularBytes,
+    required Uint8List fontBoldBytes,
+  }) async => Uint8List(0);
+
+  @override
+  Future<String> exportRentLedgerCsv(List<LedgerCsvRowInput> rows) async => '';
 }

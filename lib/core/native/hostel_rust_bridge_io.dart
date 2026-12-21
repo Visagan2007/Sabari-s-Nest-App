@@ -1,19 +1,25 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'api.dart' as frb_api;
 import 'api/bulk_pdf.dart' as bulk_pdf_api;
+import 'api/csv_export.dart' as csv_export_api;
 import 'api/imaging.dart' as imaging_api;
 import 'api/offline_store.dart' as offline_store_api;
 import 'api/qr_crypto.dart' as qr_crypto_api;
+import 'api/receipt_pdf.dart' as receipt_pdf_api;
 import 'api/scanner.dart' as scanner_api;
 import 'frb_generated.dart';
 import 'hostel_rust_bridge.dart';
+import 'hostel_rust_bridge_validation.dart';
 
 /// Creates the IO/native [HostelRustApi] backed by `hostel_core`.
 HostelRustApi createPlatformHostelRustApi() => _IoHostelRustApi();
+
+/// Whether the process is running inside `flutter test`.
+bool get isPlatformFlutterTest =>
+    Platform.environment.containsKey('FLUTTER_TEST');
 
 /// Deletes the offline SQLite cache file and any WAL/SHM sidecars if present.
 Future<void> deletePlatformOfflineStoreFiles(String dbPath) async {
@@ -36,13 +42,21 @@ final class _IoHostelRustApi implements HostelRustApi {
   @override
   bool get isNativeAvailable => true;
 
+  @override
+  bool get isComputeAvailable => true;
+
+  @override
+  bool get isOfflineStoreAvailable => true;
+
+  @override
+  Future<bool> ensureComputeAvailable() async => isComputeAvailable;
+
   Future<void> _ensureInitialized() {
     if (HostelRustCore.instance.initialized) {
       return Future<void>.value();
     }
-    return _initFuture ??= HostelRustCore.init().catchError((Object error) {
+    return _initFuture ??= HostelRustCore.init().whenComplete(() {
       _initFuture = null;
-      throw error;
     });
   }
 
@@ -57,18 +71,58 @@ final class _IoHostelRustApi implements HostelRustApi {
     Uint8List bytes, {
     int maxDimension = 512,
   }) async {
-    if (bytes.length > maxAvatarInputBytes) {
-      throw ArgumentError.value(
-        bytes.length,
-        'bytes.length',
-        'Avatar input exceeds $maxAvatarInputBytes bytes.',
-      );
-    }
+    validateAvatarPngBytes(bytes);
     await _ensureInitialized();
     return imaging_api.optimizeAvatarPng(
       rawBytes: bytes,
       maxDimension: maxDimension,
     );
+  }
+
+  @override
+  Future<AvatarAssetPair> optimizeAvatarRgba({
+    required Uint8List rgbaBytes,
+    required int width,
+    required int height,
+    int maxDimension = 512,
+    int thumbDimension = 128,
+  }) async {
+    validateAvatarRgbaArgs(
+      rgbaBytes: rgbaBytes,
+      width: width,
+      height: height,
+      maxDimension: maxDimension,
+      thumbDimension: thumbDimension,
+    );
+    await _ensureInitialized();
+    final pair = await imaging_api.optimizeAvatarRgba(
+      rgbaBytes: rgbaBytes,
+      width: width,
+      height: height,
+      maxDimension: maxDimension,
+      thumbDimension: thumbDimension,
+    );
+    return AvatarAssetPair(fullPng: pair.fullPng, thumbPng: pair.thumbPng);
+  }
+
+  @override
+  Future<AvatarAssetPair> optimizeAvatarPngPair(
+    Uint8List bytes, {
+    int maxDimension = 512,
+    int thumbDimension = 128,
+  }) async {
+    validateAvatarPngPairArgs(
+      bytes,
+      maxDimension: maxDimension,
+      thumbDimension: thumbDimension,
+    );
+    await _ensureInitialized();
+    final pair = await imaging_api.optimizeAvatarPngPair(
+      rawBytes: bytes,
+      maxDimension: maxDimension,
+      thumbDimension: thumbDimension,
+    );
+    return AvatarAssetPair(fullPng: pair.fullPng, thumbPng: pair.thumbPng);
   }
 
   @override
@@ -113,48 +167,54 @@ final class _IoHostelRustApi implements HostelRustApi {
     required int height,
     required int rowStride,
   }) async {
-    if (width <= 0 || width > maxBarcodeFrameDimension) {
-      throw ArgumentError.value(
-        width,
-        'width',
-        'Frame width must be in 1..$maxBarcodeFrameDimension.',
-      );
-    }
-    if (height <= 0 || height > maxBarcodeFrameDimension) {
-      throw ArgumentError.value(
-        height,
-        'height',
-        'Frame height must be in 1..$maxBarcodeFrameDimension.',
-      );
-    }
-    if (rowStride < width || rowStride > maxBarcodeFrameBytes) {
-      throw ArgumentError.value(
-        rowStride,
-        'rowStride',
-        'Row stride must be >= width and <= $maxBarcodeFrameBytes.',
-      );
-    }
-    if (lumaBytes.length > maxBarcodeFrameBytes) {
-      throw ArgumentError.value(
-        lumaBytes.length,
-        'lumaBytes.length',
-        'Frame buffer exceeds $maxBarcodeFrameBytes bytes.',
-      );
-    }
-    final minRequired = (height - 1) * rowStride + width;
-    if (lumaBytes.length < minRequired) {
-      throw ArgumentError.value(
-        lumaBytes.length,
-        'lumaBytes.length',
-        'Frame buffer is shorter than required $minRequired bytes.',
-      );
-    }
+    validateDecodeLumaArgs(
+      lumaBytes,
+      width: width,
+      height: height,
+      rowStride: rowStride,
+    );
     await _ensureInitialized();
     final decoded = await scanner_api.decodeLumaFrame(
       lumaBytes: lumaBytes,
       width: width,
       height: height,
       rowStride: rowStride,
+    );
+    if (decoded == null) return null;
+    return DecodedBarcodeFrame(
+      format: decoded.format,
+      rawText: decoded.rawText,
+    );
+  }
+
+  @override
+  Future<DecodedBarcodeFrame?> decodeBgraFrame(
+    Uint8List bgraBytes, {
+    required int width,
+    required int height,
+    required int rowStride,
+    int? cropLeft,
+    int? cropTop,
+    int? cropWidth,
+    int? cropHeight,
+  }) async {
+    final crop = validateDecodeBgraArgs(
+      bgraBytes,
+      width: width,
+      height: height,
+      rowStride: rowStride,
+      cropLeft: cropLeft,
+      cropTop: cropTop,
+      cropWidth: cropWidth,
+      cropHeight: cropHeight,
+    );
+    await _ensureInitialized();
+    final decoded = await scanner_api.decodeBgraFrame(
+      bgraBytes: bgraBytes,
+      width: width,
+      height: height,
+      rowStride: rowStride,
+      crop: crop,
     );
     if (decoded == null) return null;
     return DecodedBarcodeFrame(
@@ -196,11 +256,12 @@ final class _IoHostelRustApi implements HostelRustApi {
     required String collection,
     required String rowsJson,
   }) async {
-    if (rowsJson.length > maxAvatarInputBytes) {
+    validateOfflineScopeAndCollection(scope: scope, collection: collection);
+    if (rowsJson.length > maxOfflineBatchBytes) {
       throw ArgumentError.value(
         rowsJson.length,
         'rowsJson.length',
-        'Batch JSON exceeds $maxAvatarInputBytes bytes.',
+        'Batch JSON exceeds $maxOfflineBatchBytes bytes.',
       );
     }
     await _ensureInitialized();
@@ -212,18 +273,115 @@ final class _IoHostelRustApi implements HostelRustApi {
   }
 
   @override
+  Future<int> upsertOfflineRecordsTyped({
+    required String scope,
+    required String collection,
+    required List<OfflineRecordInput> rows,
+  }) async {
+    validateOfflineRecordBatch(
+      scope: scope,
+      collection: collection,
+      rows: rows,
+    );
+    await _ensureInitialized();
+    return offline_store_api.upsertRecordsTyped(
+      scope: scope,
+      collection: collection,
+      rows: [
+        for (final row in rows)
+          offline_store_api.OfflineRecordInput(
+            id: row.id,
+            searchText: row.searchText,
+            payloadJson: row.payloadJson,
+            updatedAtMs: row.updatedAtMs,
+          ),
+      ],
+    );
+  }
+
+  @override
   Future<String> searchOfflineRecords({
     required String scope,
     required String collection,
     required String query,
     int limit = 20,
   }) async {
+    validateOfflineScopeAndCollection(scope: scope, collection: collection);
     await _ensureInitialized();
     return offline_store_api.searchRecords(
       scope: scope,
       collection: collection,
       query: query,
       limit: limit.clamp(1, 200),
+    );
+  }
+
+  @override
+  Future<List<OfflineRecordHit>> searchOfflineRecordsTyped({
+    required String scope,
+    required String collection,
+    required String query,
+    int limit = 20,
+  }) async {
+    validateOfflineScopeAndCollection(scope: scope, collection: collection);
+    await _ensureInitialized();
+    final hits = await offline_store_api.searchRecordsTyped(
+      scope: scope,
+      collection: collection,
+      query: query,
+      limit: limit.clamp(1, 200),
+    );
+    return [
+      for (final hit in hits)
+        OfflineRecordHit(
+          id: hit.id,
+          payloadJson: hit.payloadJson,
+          updatedAtMs: hit.updatedAtMs,
+        ),
+    ];
+  }
+
+  @override
+  Future<OfflineRecordHit?> getOfflineRecordExact({
+    required String scope,
+    required String collection,
+    required String recordId,
+  }) async {
+    validateOfflineRecordKey(
+      scope: scope,
+      collection: collection,
+      recordId: recordId,
+    );
+    await _ensureInitialized();
+    final hit = await offline_store_api.getRecordExact(
+      scope: scope,
+      collection: collection,
+      recordId: recordId,
+    );
+    if (hit == null) return null;
+    return OfflineRecordHit(
+      id: hit.id,
+      payloadJson: hit.payloadJson,
+      updatedAtMs: hit.updatedAtMs,
+    );
+  }
+
+  @override
+  Future<void> deleteOfflineRecord({
+    required String scope,
+    required String collection,
+    required String recordId,
+  }) async {
+    validateOfflineRecordKey(
+      scope: scope,
+      collection: collection,
+      recordId: recordId,
+    );
+    await _ensureInitialized();
+    await offline_store_api.deleteRecord(
+      scope: scope,
+      collection: collection,
+      recordId: recordId,
     );
   }
 
@@ -237,6 +395,24 @@ final class _IoHostelRustApi implements HostelRustApi {
   }) async {
     await _ensureInitialized();
     await offline_store_api.enqueueMutation(
+      scope: scope,
+      opId: opId,
+      opType: opType,
+      payloadJson: payloadJson,
+      createdAtMs: createdAtMs,
+    );
+  }
+
+  @override
+  Future<void> replaceOfflineMutation({
+    required String scope,
+    required String opId,
+    required String opType,
+    required String payloadJson,
+    required int createdAtMs,
+  }) async {
+    await _ensureInitialized();
+    await offline_store_api.replaceMutation(
       scope: scope,
       opId: opId,
       opType: opType,
@@ -278,42 +454,42 @@ final class _IoHostelRustApi implements HostelRustApi {
     required Uint8List fontRegularBytes,
     required Uint8List fontBoldBytes,
   }) async {
-    if (reportJson.trim().isEmpty) {
-      throw ArgumentError.value(
-        reportJson.length,
-        'reportJson',
-        'Bulk PDF report JSON cannot be empty.',
-      );
-    }
-    if (reportJson.length > maxBulkPdfJsonBytes ||
-        (reportJson.length > maxBulkPdfJsonBytes ~/ 3 &&
-            utf8.encode(reportJson).length > maxBulkPdfJsonBytes)) {
-      throw ArgumentError.value(
-        reportJson.length,
-        'reportJson.length',
-        'Bulk PDF report JSON exceeds $maxBulkPdfJsonBytes bytes.',
-      );
-    }
-    if (fontRegularBytes.isEmpty ||
-        fontRegularBytes.length > maxBulkPdfFontBytes) {
-      throw ArgumentError.value(
-        fontRegularBytes.length,
-        'fontRegularBytes.length',
-        'Regular font buffer must be in 1..$maxBulkPdfFontBytes bytes.',
-      );
-    }
-    if (fontBoldBytes.isEmpty || fontBoldBytes.length > maxBulkPdfFontBytes) {
-      throw ArgumentError.value(
-        fontBoldBytes.length,
-        'fontBoldBytes.length',
-        'Bold font buffer must be in 1..$maxBulkPdfFontBytes bytes.',
-      );
-    }
+    validateBulkRentLedgerPdfArgs(
+      reportJson: reportJson,
+      fontRegularBytes: fontRegularBytes,
+      fontBoldBytes: fontBoldBytes,
+    );
     await _ensureInitialized();
     return bulk_pdf_api.buildBulkRentLedgerPdf(
       reportJson: reportJson,
       fontRegularBytes: fontRegularBytes,
       fontBoldBytes: fontBoldBytes,
     );
+  }
+
+  @override
+  Future<Uint8List> buildReceiptPdf({
+    required String receiptJson,
+    required Uint8List fontRegularBytes,
+    required Uint8List fontBoldBytes,
+  }) async {
+    validateReceiptPdfArgs(
+      receiptJson: receiptJson,
+      fontRegularBytes: fontRegularBytes,
+      fontBoldBytes: fontBoldBytes,
+    );
+    await _ensureInitialized();
+    return receipt_pdf_api.buildReceiptPdf(
+      receiptJson: receiptJson,
+      fontRegularBytes: fontRegularBytes,
+      fontBoldBytes: fontBoldBytes,
+    );
+  }
+
+  @override
+  Future<String> exportRentLedgerCsv(List<LedgerCsvRowInput> rows) async {
+    final mappedRows = validateAndMapRentLedgerCsvRows(rows);
+    await _ensureInitialized();
+    return csv_export_api.exportRentLedgerCsv(rows: mappedRows);
   }
 }

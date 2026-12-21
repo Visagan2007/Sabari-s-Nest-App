@@ -77,6 +77,111 @@ class RoomMatrixSnapshot {
     unassignedResidents: [],
   );
 
+  /// Reconstructs a [RoomMatrixSnapshot] from serialized offline cache JSON.
+  static RoomMatrixSnapshot? tryFromJson(Map<String, dynamic> json) {
+    final rawFloors = json['floors'];
+    final rawResidents = json['residents'];
+    if (rawFloors is! List || rawResidents is! List) return null;
+
+    final residents = <Map<String, dynamic>>[
+      for (final item in rawResidents)
+        if (item is Map) Map<String, dynamic>.from(item),
+    ];
+    final floors = <FloorDefinition>[];
+    for (final rawFloor in rawFloors) {
+      if (rawFloor is! Map) return null;
+      final floorNumber = rawFloor['floor_number'];
+      final floorName = rawFloor['floor_name'];
+      final rawRooms = rawFloor['rooms'];
+      if (floorNumber is! int || floorName is! String || rawRooms is! List) {
+        return null;
+      }
+      final rooms = <RoomDefinition>[];
+      for (final rawRoom in rawRooms) {
+        if (rawRoom is! Map) return null;
+        final roomNumber = rawRoom['room_number'];
+        final roomType = rawRoom['room_type'];
+        final roomFloorNumber = rawRoom['floor_number'];
+        final rawBeds = rawRoom['beds'];
+        if (roomNumber is! String ||
+            roomType is! String ||
+            roomFloorNumber is! int ||
+            rawBeds is! List) {
+          return null;
+        }
+        final beds = <BedDefinition>[];
+        for (final rawBed in rawBeds) {
+          if (rawBed is! Map) return null;
+          final rawIdentifier = rawBed['raw_identifier'];
+          final bedNumber = rawBed['bed_number'];
+          if (rawIdentifier is! String || bedNumber is! String) return null;
+          beds.add(
+            BedDefinition(
+              id: rawBed['id']?.toString(),
+              roomId: rawBed['room_id']?.toString(),
+              rawIdentifier: rawIdentifier,
+              bedNumber: bedNumber,
+            ),
+          );
+        }
+        rooms.add(
+          RoomDefinition(
+            id: rawRoom['id']?.toString(),
+            floorNumber: roomFloorNumber,
+            roomNumber: roomNumber,
+            roomType: roomType,
+            beds: List.unmodifiable(beds),
+          ),
+        );
+      }
+      floors.add(
+        FloorDefinition(
+          floorNumber: floorNumber,
+          floorName: floorName,
+          rooms: List.unmodifiable(rooms),
+        ),
+      );
+    }
+
+    final partitioned = _partitionResidents(residents);
+    return RoomMatrixSnapshot(
+      floors: List.unmodifiable(floors),
+      residents: partitioned.residents,
+      occupantsByBed: partitioned.occupantsByBed,
+      unassignedResidents: partitioned.unassignedResidents,
+    );
+  }
+
+  /// Serializes this snapshot cleanly for encrypted offline cache storage.
+  Map<String, dynamic> toJson() => {
+    'residents': residents,
+    'floors': [
+      for (final floor in floors)
+        {
+          'floor_number': floor.floorNumber,
+          'floor_name': floor.floorName,
+          'rooms': [
+            for (final room in floor.rooms)
+              {
+                'id': room.id,
+                'floor_number': room.floorNumber,
+                'room_number': room.roomNumber,
+                'room_type': room.roomType,
+                'beds': [
+                  for (final bed in room.beds)
+                    {
+                      'id': bed.id,
+                      'room_id': bed.roomId,
+                      'raw_identifier': bed.rawIdentifier,
+                      'bed_number': bed.bedNumber,
+                    },
+                ],
+              },
+          ],
+        },
+    ],
+  };
+
   final List<FloorDefinition> floors;
   final List<Map<String, dynamic>> residents;
   final Map<String, Map<String, dynamic>> occupantsByBed;
@@ -281,11 +386,13 @@ List<FloorDefinition> defaultHostelFloors() {
   ];
 }
 
-RoomMatrixSnapshot buildRoomMatrixSnapshot({
-  required List<Map<String, dynamic>> residents,
-  required List<Map<String, dynamic>> dbRooms,
-  required List<Map<String, dynamic>> dbBeds,
-}) {
+({
+  List<Map<String, dynamic>> residents,
+  Map<String, Map<String, dynamic>> occupantsByBed,
+  List<Map<String, dynamic>> unassignedResidents,
+  Map<String, Set<String>> extraRoomBeds,
+})
+_partitionResidents(List<Map<String, dynamic>> residents) {
   final normalizedResidents = residents
       .map((r) => Map<String, dynamic>.from(r))
       .toList(growable: false);
@@ -308,6 +415,25 @@ RoomMatrixSnapshot buildRoomMatrixSnapshot({
     }
     extraRoomBeds.putIfAbsent(roomKey, () => <String>{}).add(canonicalBed);
   }
+
+  return (
+    residents: List.unmodifiable(normalizedResidents),
+    occupantsByBed: Map.unmodifiable(occupants),
+    unassignedResidents: List.unmodifiable(unassigned),
+    extraRoomBeds: extraRoomBeds,
+  );
+}
+
+RoomMatrixSnapshot buildRoomMatrixSnapshot({
+  required List<Map<String, dynamic>> residents,
+  required List<Map<String, dynamic>> dbRooms,
+  required List<Map<String, dynamic>> dbBeds,
+}) {
+  final partitioned = _partitionResidents(residents);
+  final normalizedResidents = partitioned.residents;
+  final occupants = partitioned.occupantsByBed;
+  final unassigned = partitioned.unassignedResidents;
+  final extraRoomBeds = partitioned.extraRoomBeds;
 
   final List<FloorDefinition> floors;
   if (dbRooms.isEmpty) {

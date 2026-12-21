@@ -1,8 +1,13 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hostel_admin/admin/room_matrix_screen.dart';
 import 'package:hostel_admin/admin/rooms/room_matrix_models.dart';
+import 'package:hostel_admin/core/native/hostel_rust_bridge.dart';
+import 'package:hostel_admin/core/services/offline_sync_service.dart';
+import 'package:hostel_admin/core/services/student_read_cache.dart';
 import 'package:hostel_admin/core/state/admin_actions_bus.dart';
 import 'package:hostel_admin/core/theme/app_theme.dart';
 import 'package:http/http.dart' as http;
@@ -540,4 +545,438 @@ void main() {
       }
     },
   );
+
+  testWidgets(
+    'persists snapshot on online fetch, supports FTS5 resident search, and restores read-only offline snapshot with disabled mutations',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      await tester.binding.setSurfaceSize(const Size(430, 950));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      String jwtFor(String userId, String sessionId) {
+        String encode(Object value) =>
+            base64Url.encode(utf8.encode(jsonEncode(value)));
+        return '${encode({'alg': 'HS256'})}.'
+            '${encode({'iss': 'https://example.supabase.co/auth/v1', 'sub': userId, 'session_id': sessionId, 'exp': 2000000000})}.AA';
+      }
+
+      var failNetwork = false;
+      final api = _RoomOfflineRustApi();
+      final storage = _RoomMemoryStorage();
+      final offlineService = OfflineSyncService(
+        bridge: api,
+        storage: storage,
+        dbPathResolver: () async => '/tmp/room_matrix_offline.db',
+      );
+      addTearDown(offlineService.resetForTesting);
+
+      final transport = MockClient((request) async {
+        if (failNetwork) {
+          throw http.ClientException('Offline', request.url);
+        }
+        final path = request.url.path;
+        if (path.endsWith('/profiles')) {
+          return jsonResponse(request, [
+            {
+              'id': 'u-asha',
+              'name': 'Asha Devi',
+              'phone': '9876543210',
+              'guardian_name': 'Ramesh Rao',
+              'guardian_phone': '9000011111',
+              'role': 'student',
+              'institution': 'Anna University',
+              'room_no': 'F1',
+              'bed_no': '01',
+              'deposit_paid': true,
+            },
+            {
+              'id': 'u-vikram',
+              'name': 'Vikram Seth',
+              'phone': '9876500002',
+              'guardian_name': 'Suresh Seth',
+              'role': 'professional',
+              'room_no': 'S1',
+              'bed_no': '1',
+              'deposit_paid': false,
+            },
+            {
+              'id': 'u-bala',
+              'name': 'Bala',
+              'phone': '9876500001',
+              'role': 'student',
+              'room_no': null,
+              'bed_no': null,
+              'deposit_paid': false,
+            },
+          ]);
+        }
+        if (path.endsWith('/rooms')) {
+          return jsonResponse(request, [
+            {'id': 'rm-1', 'floor_number': 1, 'room_number': 'F1'},
+            {'id': 'rm-2', 'floor_number': 2, 'room_number': 'S1'},
+          ]);
+        }
+        if (path.endsWith('/beds')) {
+          return jsonResponse(request, [
+            {'id': 'b1', 'room_id': 'rm-1', 'bed_identifier': '01'},
+            {'id': 'b2', 'room_id': 'rm-1', 'bed_identifier': '02'},
+            {'id': 'b3', 'room_id': 'rm-2', 'bed_identifier': '1'},
+          ]);
+        }
+        return jsonResponse(request, <Object>[]);
+      });
+
+      await tester.runAsync(() async {
+        await Supabase.initialize(
+          url: 'https://example.supabase.co',
+          publishableKey: 'sb_publishable_test',
+          httpClient: transport,
+          postgrestOptions: const PostgrestClientOptions(retryEnabled: false),
+          authOptions: const FlutterAuthClientOptions(
+            autoRefreshToken: false,
+            persistSession: false,
+            detectSessionInUri: false,
+          ),
+          realtimeClientOptions: RealtimeClientOptions(
+            transport: (_, _) => throw StateError('Realtime disabled in test'),
+            disconnectOnEmptyChannelsAfter: Duration.zero,
+          ),
+        );
+        await Supabase.instance.client.auth.setInitialSession(
+          jsonEncode({
+            'access_token': jwtFor('admin-1', 'sess-admin-1'),
+            'token_type': 'bearer',
+            'user': {'id': 'admin-1'},
+          }),
+        );
+      });
+
+      final bus = AdminActionsBus.forTesting(
+        subscribeTimeout: const Duration(milliseconds: 50),
+      );
+      try {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            home: RoomMatrixScreen(
+              adminActionsBus: bus,
+              offlineSyncService: offlineService,
+            ),
+          ),
+        );
+        await waitForText(tester, 'Asha Devi');
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        final scope = StudentReadCache.scopeFor(
+          Supabase.instance.client.auth.currentSession,
+        )!;
+        expect(api.records[scope]?['room_matrix_snapshot'], hasLength(1));
+        expect(api.records[scope]?['room_matrix_residents'], hasLength(3));
+
+        // Search via FTS5-only guardian_name token ('Ramesh') keeps Room F1 visible and hides Room S1.
+        await tester.enterText(find.byType(TextField).first, 'ramesh');
+        await tester.pump();
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump();
+        expect(find.text('Room F1'), findsOneWidget);
+        expect(find.text('Room S1'), findsNothing);
+
+        // Cold-start offline restores cached snapshot with banner and disabled mutations.
+        failNetwork = true;
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            home: RoomMatrixScreen(
+              adminActionsBus: bus,
+              offlineSyncService: offlineService,
+            ),
+          ),
+        );
+        await waitForText(
+          tester,
+          'Showing saved offline snapshot. Refresh when online before making changes.',
+        );
+        expect(find.text('Asha Devi'), findsOneWidget);
+
+        // Vacant bed tap must be disabled offline, and Unassigned sheet Assign Room button disabled.
+        await tester.tap(find.text('1 Registered Resident Awaiting Room'));
+        await tester.pumpAndSettle();
+        final assignRoomBtn = tester.widget<ElevatedButton>(
+          find.widgetWithText(ElevatedButton, 'Assign Room'),
+        );
+        expect(assignRoomBtn.onPressed, isNull);
+        await tester.tapAt(const Offset(10, 10));
+        await tester.pumpAndSettle();
+
+        // Tapping Vacant bed tile does not open Assign Resident sheet while offline.
+        await tester.tap(find.text('Vacant'));
+        await tester.pumpAndSettle();
+        expect(find.text('Assign Resident'), findsNothing);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(() async {
+          await bus.dispose();
+          await Supabase.instance.dispose();
+          transport.close();
+        });
+      }
+    },
+  );
+}
+
+class _RoomMemoryStorage extends FlutterSecureStorage {
+  final Map<String, String> values = {};
+
+  @override
+  Future<String?> read({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async => values[key];
+
+  @override
+  Future<void> write({
+    required String key,
+    required String? value,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    if (value == null) {
+      values.remove(key);
+    } else {
+      values[key] = value;
+    }
+  }
+}
+
+class _RoomOfflineRustApi implements HostelRustApi {
+  final Map<String, Map<String, List<OfflineRecordInput>>> records = {};
+
+  @override
+  bool get isNativeAvailable => true;
+
+  @override
+  bool get isComputeAvailable => true;
+
+  @override
+  bool get isOfflineStoreAvailable => true;
+
+  @override
+  Future<bool> ensureComputeAvailable() async => true;
+
+  @override
+  Future<String> ping() async => 'hostel_core:fake:0.1.0';
+
+  @override
+  Future<Uint8List> optimizeAvatarPng(
+    Uint8List bytes, {
+    int maxDimension = 512,
+  }) async => bytes;
+
+  @override
+  Future<AvatarAssetPair> optimizeAvatarRgba({
+    required Uint8List rgbaBytes,
+    required int width,
+    required int height,
+    int maxDimension = 512,
+    int thumbDimension = 128,
+  }) async => AvatarAssetPair(fullPng: rgbaBytes, thumbPng: rgbaBytes);
+
+  @override
+  Future<AvatarAssetPair> optimizeAvatarPngPair(
+    Uint8List bytes, {
+    int maxDimension = 512,
+    int thumbDimension = 128,
+  }) async => AvatarAssetPair(fullPng: bytes, thumbPng: bytes);
+
+  @override
+  Future<QrVerificationOutcome> verifySignedQr({
+    required String token,
+    required List<QrPublicKeyEntry> keys,
+    List<String> revokedIds = const [],
+    required int nowUnixS,
+    int maxSkewS = 60,
+  }) async =>
+      const QrVerificationOutcome(valid: false, reason: 'native_unavailable');
+
+  @override
+  Future<DecodedBarcodeFrame?> decodeLumaFrame(
+    Uint8List lumaBytes, {
+    required int width,
+    required int height,
+    required int rowStride,
+  }) async => null;
+
+  @override
+  Future<DecodedBarcodeFrame?> decodeBgraFrame(
+    Uint8List bgraBytes, {
+    required int width,
+    required int height,
+    required int rowStride,
+    int? cropLeft,
+    int? cropTop,
+    int? cropWidth,
+    int? cropHeight,
+  }) async => null;
+
+  @override
+  Future<void> initOfflineStore({
+    required String dbPath,
+    required String hexKey,
+    required String accountScope,
+  }) async {}
+
+  @override
+  Future<int> upsertOfflineRecords({
+    required String scope,
+    required String collection,
+    required String rowsJson,
+  }) async => 0;
+
+  @override
+  Future<String> searchOfflineRecords({
+    required String scope,
+    required String collection,
+    required String query,
+    int limit = 20,
+  }) async => '[]';
+
+  @override
+  Future<int> upsertOfflineRecordsTyped({
+    required String scope,
+    required String collection,
+    required List<OfflineRecordInput> rows,
+  }) async {
+    final list = records
+        .putIfAbsent(scope, () => {})
+        .putIfAbsent(collection, () => []);
+    for (final row in rows) {
+      list.removeWhere((item) => item.id == row.id);
+      list.add(row);
+    }
+    return rows.length;
+  }
+
+  @override
+  Future<List<OfflineRecordHit>> searchOfflineRecordsTyped({
+    required String scope,
+    required String collection,
+    required String query,
+    int limit = 20,
+  }) async {
+    final list = records[scope]?[collection] ?? const [];
+    final tokens = query
+        .trim()
+        .toLowerCase()
+        .split(RegExp(r'\s+'))
+        .where((t) => t.isNotEmpty)
+        .toList();
+    return list
+        .where((item) {
+          final text = item.searchText.toLowerCase();
+          return tokens.every(text.contains);
+        })
+        .take(limit)
+        .map(
+          (item) => OfflineRecordHit(
+            id: item.id,
+            payloadJson: item.payloadJson,
+            updatedAtMs: item.updatedAtMs,
+          ),
+        )
+        .toList();
+  }
+
+  @override
+  Future<OfflineRecordHit?> getOfflineRecordExact({
+    required String scope,
+    required String collection,
+    required String recordId,
+  }) async {
+    for (final item
+        in records[scope]?[collection] ?? const <OfflineRecordInput>[]) {
+      if (item.id == recordId) {
+        return OfflineRecordHit(
+          id: item.id,
+          payloadJson: item.payloadJson,
+          updatedAtMs: item.updatedAtMs,
+        );
+      }
+    }
+    return null;
+  }
+
+  @override
+  Future<void> deleteOfflineRecord({
+    required String scope,
+    required String collection,
+    required String recordId,
+  }) async {
+    records[scope]?[collection]?.removeWhere((item) => item.id == recordId);
+  }
+
+  @override
+  Future<void> enqueueOfflineMutation({
+    required String scope,
+    required String opId,
+    required String opType,
+    required String payloadJson,
+    required int createdAtMs,
+  }) async {}
+
+  @override
+  Future<void> replaceOfflineMutation({
+    required String scope,
+    required String opId,
+    required String opType,
+    required String payloadJson,
+    required int createdAtMs,
+  }) async {}
+
+  @override
+  Future<String> peekOfflineMutations({
+    required String scope,
+    int limit = 50,
+  }) async => '[]';
+
+  @override
+  Future<void> ackOfflineMutation({
+    required String scope,
+    required String opId,
+  }) async {}
+
+  @override
+  Future<void> wipeOfflineScope({required String scope}) async {
+    records.remove(scope);
+  }
+
+  @override
+  Future<Uint8List> buildBulkRentLedgerPdf({
+    required String reportJson,
+    required Uint8List fontRegularBytes,
+    required Uint8List fontBoldBytes,
+  }) async => Uint8List(0);
+
+  @override
+  Future<Uint8List> buildReceiptPdf({
+    required String receiptJson,
+    required Uint8List fontRegularBytes,
+    required Uint8List fontBoldBytes,
+  }) async => Uint8List(0);
+
+  @override
+  Future<String> exportRentLedgerCsv(List<LedgerCsvRowInput> rows) async => '';
 }

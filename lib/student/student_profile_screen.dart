@@ -16,7 +16,9 @@ import '../core/state/load_state.dart';
 import '../core/state/refresh_coordinator.dart';
 import '../core/theme/app_theme.dart';
 import '../core/theme/motion.dart';
+import '../features/outpass/digital_id_token_service.dart';
 import '../shared/glass/frosted_glass_card.dart';
+import '../shared/utils/avatar_upload.dart';
 import '../shared/utils/bed_number.dart';
 import '../shared/widgets/app_state_widgets.dart';
 import '../shared/widgets/edit_profile_dialog.dart';
@@ -35,10 +37,12 @@ class StudentProfileScreen extends StatefulWidget {
     super.key,
     @visibleForTesting this.pickAvatarBytes,
     @visibleForTesting this.client,
+    @visibleForTesting this.digitalIdTokenService,
   });
 
   final Future<Uint8List?> Function()? pickAvatarBytes;
   final SupabaseClient? client;
+  final DigitalIdTokenService? digitalIdTokenService;
 
   @override
   State<StudentProfileScreen> createState() => _StudentProfileScreenState();
@@ -58,6 +62,9 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
   bool _confirmingSignOut = false;
   bool _isSigningOut = false;
   Map<String, dynamic>? _profile;
+  String? _signedIdToken;
+  String? _signedIdTokenUserId;
+  int _idTokenFetchVersion = 0;
 
   num? _monthlyTariff;
   int? _dbFloorNumber;
@@ -77,14 +84,29 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
   @override
   void didUpdateWidget(StudentProfileScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.client != widget.client) {
-      _load.reset();
-      unawaited(_fetchProfile());
+    if (oldWidget.client != widget.client ||
+        oldWidget.digitalIdTokenService != widget.digitalIdTokenService) {
+      _idTokenFetchVersion++;
+      _signedIdToken = null;
+      _signedIdTokenUserId = null;
+      if (oldWidget.client != widget.client) {
+        _load.reset();
+        unawaited(_fetchProfile());
+      } else {
+        final user = _supabase.auth.currentUser;
+        final role = _profile?['role']?.toString().trim().toLowerCase() ?? '';
+        if (user != null &&
+            const {'student', 'professional'}.contains(role) &&
+            (_profile?['is_approved'] == true)) {
+          unawaited(_refreshDigitalIdToken(expectedUserId: user.id));
+        }
+      }
     }
   }
 
   @override
   void dispose() {
+    _idTokenFetchVersion++;
     _refresh.dispose();
     _load.dispose();
     super.dispose();
@@ -123,6 +145,9 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
     _load.begin();
     final user = _supabase.auth.currentUser;
     if (user == null) {
+      _idTokenFetchVersion++;
+      _signedIdToken = null;
+      _signedIdTokenUserId = null;
       _load.fail(const AppSessionExpiredException());
       return;
     }
@@ -131,7 +156,7 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
         _supabase
             .from('profiles')
             .select(
-              'name, phone, institution, guardian_name, guardian_phone, avatar_url, room_no, bed_no, created_at, deposit_paid, security_deposit, role',
+              'name, phone, institution, guardian_name, guardian_phone, avatar_url, room_no, bed_no, created_at, deposit_paid, security_deposit, role, is_approved',
             )
             .eq('id', user.id)
             .maybeSingle(),
@@ -170,15 +195,25 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
       if (mounted) {
         final current = _supabase.auth.currentUser;
         if (current == null) {
+          _idTokenFetchVersion++;
+          _signedIdToken = null;
+          _signedIdTokenUserId = null;
           _load.fail(const AppSessionExpiredException());
           return;
         }
         if (current.id != user.id) {
+          _idTokenFetchVersion++;
+          _signedIdToken = null;
+          _signedIdTokenUserId = null;
           _load.reset();
           unawaited(_fetchProfile());
           return;
         }
         final tariff = _parseTariffAmount(rentRes?['amount_due']);
+        final role = res?['role']?.toString().trim().toLowerCase() ?? '';
+        final isApprovedResident =
+            const {'student', 'professional'}.contains(role) &&
+            (res?['is_approved'] == true);
         setState(() {
           _profile = res == null
               ? null
@@ -190,21 +225,69 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
           _dbFloorNumber = floorNumber;
           _avatarWriteUncertain = false;
           _profileWriteUncertain = false;
+          if (!isApprovedResident || _signedIdTokenUserId != user.id) {
+            _signedIdToken = null;
+            _signedIdTokenUserId = null;
+          }
         });
         _load.succeed(empty: res == null);
+        if (isApprovedResident) {
+          unawaited(_refreshDigitalIdToken(expectedUserId: user.id));
+        } else {
+          _idTokenFetchVersion++;
+        }
       }
     } catch (e, st) {
       reportAppError(e, source: 'student.profile_load', stackTrace: st);
       if (!mounted) return;
       final current = _supabase.auth.currentUser;
       if (current == null) {
+        _idTokenFetchVersion++;
+        _signedIdToken = null;
+        _signedIdTokenUserId = null;
         _load.fail(const AppSessionExpiredException());
       } else if (current.id != user.id) {
+        _idTokenFetchVersion++;
+        _signedIdToken = null;
+        _signedIdTokenUserId = null;
         _load.reset();
         unawaited(_fetchProfile());
       } else {
         _load.fail(e);
       }
+    }
+  }
+
+  Future<void> _refreshDigitalIdToken({required String expectedUserId}) async {
+    final version = ++_idTokenFetchVersion;
+    final service =
+        widget.digitalIdTokenService ??
+        DigitalIdTokenService(client: _supabase);
+    final token = await service.getTokenForCurrentResident();
+    if (!mounted || version != _idTokenFetchVersion) return;
+
+    final current = _supabase.auth.currentUser;
+    final role = _profile?['role']?.toString().trim().toLowerCase() ?? '';
+    final stillApprovedResident =
+        current != null &&
+        current.id == expectedUserId &&
+        const {'student', 'professional'}.contains(role) &&
+        (_profile?['is_approved'] == true);
+    if (!stillApprovedResident) {
+      if (_signedIdToken != null || _signedIdTokenUserId != null) {
+        setState(() {
+          _signedIdToken = null;
+          _signedIdTokenUserId = null;
+        });
+      }
+      return;
+    }
+
+    if (token != _signedIdToken || _signedIdTokenUserId != expectedUserId) {
+      setState(() {
+        _signedIdToken = token;
+        _signedIdTokenUserId = token == null ? null : expectedUserId;
+      });
     }
   }
 
@@ -328,50 +411,44 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
     final bytes = await _readPickedAvatarBytes();
     if (bytes == null || !mounted) return;
 
-    final croppedBytes = await showAvatarCropDialog(context, bytes);
+    final cropped = await showAvatarCropDialog(context, bytes);
 
     if (!mounted ||
-        croppedBytes == null ||
+        cropped == null ||
         _supabase.auth.currentUser?.id != user.id) {
       return;
     }
 
     try {
-      Uint8List uploadBytes = croppedBytes;
+      Uint8List uploadBytes;
+      Uint8List? thumbBytes;
       try {
-        uploadBytes = await HostelRustBridge.instance.optimizeAvatarPng(
-          croppedBytes,
-        );
+        final rustApi = HostelRustBridge.instance;
+        if (await rustApi.ensureComputeAvailable()) {
+          final pair = await rustApi.optimizeAvatarRgba(
+            rgbaBytes: cropped.rgbaBytes,
+            width: cropped.width,
+            height: cropped.height,
+          );
+          uploadBytes = pair.fullPng;
+          thumbBytes = pair.thumbPng;
+        } else {
+          uploadBytes = await encodeCroppedAvatarRgbaToPng(cropped);
+          thumbBytes = null;
+        }
       } catch (_) {
-        uploadBytes = croppedBytes;
+        uploadBytes = await encodeCroppedAvatarRgbaToPng(cropped);
+        thumbBytes = null;
       }
       if (!mounted || _supabase.auth.currentUser?.id != user.id) return;
 
-      final filePath = '${user.id}_avatar.png';
-
-      await _supabase.storage
-          .from('avatars')
-          .uploadBinary(
-            filePath,
-            uploadBytes,
-            fileOptions: const FileOptions(
-              upsert: true,
-              contentType: 'image/png',
-            ),
-          )
-          .timeout(const Duration(seconds: 15));
-
-      final baseUri = Uri.parse(
-        _supabase.storage.from('avatars').getPublicUrl(filePath),
+      final avatarUrl = await uploadAvatarAssets(
+        client: _supabase,
+        userId: user.id,
+        fullBytes: uploadBytes,
+        thumbBytes: thumbBytes,
+        thumbErrorSource: 'student.avatar_thumb_upload',
       );
-      final avatarUrl = baseUri
-          .replace(
-            queryParameters: <String, String>{
-              ...baseUri.queryParameters,
-              't': '${DateTime.now().millisecondsSinceEpoch}',
-            },
-          )
-          .toString();
 
       if (_supabase.auth.currentUser?.id != user.id) return;
       await _supabase
@@ -497,7 +574,7 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
       try {
         await _supabase.storage
             .from('avatars')
-            .remove(['${user.id}_avatar.png'])
+            .remove(['${user.id}_avatar.png', '${user.id}_avatar_thumb.png'])
             .timeout(const Duration(seconds: 15));
       } catch (storageError) {
         reportAppError(storageError, source: 'student.avatar_storage_remove');
@@ -565,7 +642,12 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
         },
       );
       if (confirm == true && mounted) {
-        setState(() => _isSigningOut = true);
+        setState(() {
+          _isSigningOut = true;
+          _idTokenFetchVersion++;
+          _signedIdToken = null;
+          _signedIdTokenUserId = null;
+        });
         signingOutSession = _supabase.auth.currentSession;
         await _supabase.auth
             .signOut(scope: SignOutScope.local)
@@ -640,6 +722,10 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
             _profile?['role']?.toString().trim().toLowerCase() ?? 'student';
         final isAdmin = isStaffRole(role);
         final isStudent = role == 'student';
+        final isApprovedResident =
+            !isAdmin &&
+            const {'student', 'professional'}.contains(role) &&
+            (_profile?['is_approved'] == true);
         final accountLabel = isAdmin
             ? '#SN-${role.toUpperCase()} • ${switch (role) {
                 'admin' => 'Administrator',
@@ -948,10 +1034,20 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                                         enabled: true,
                                         child: ElevatedButton(
                                           onPressed: () {
+                                            final next = !_showDigitalId;
                                             setState(
-                                              () => _showDigitalId =
-                                                  !_showDigitalId,
+                                              () => _showDigitalId = next,
                                             );
+                                            if (next &&
+                                                _signedIdToken == null &&
+                                                isApprovedResident &&
+                                                user != null) {
+                                              unawaited(
+                                                _refreshDigitalIdToken(
+                                                  expectedUserId: user.id,
+                                                ),
+                                              );
+                                            }
                                           },
                                           style: ElevatedButton.styleFrom(
                                             backgroundColor: palette.brand700,
@@ -1027,6 +1123,12 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                                                     userId: user?.id ?? '',
                                                     roomNo: roomNo,
                                                     bedNo: bedNo,
+                                                    signedToken:
+                                                        isApprovedResident &&
+                                                            _signedIdTokenUserId ==
+                                                                user?.id
+                                                        ? _signedIdToken
+                                                        : null,
                                                   ),
                                                 ],
                                               )

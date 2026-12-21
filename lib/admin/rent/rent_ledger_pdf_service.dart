@@ -69,8 +69,8 @@ class RentLedgerPdfService {
 
   static const String _hostelTitle = "Sabari's Nest Hostel";
 
-  /// Resident count above which single-month exports delegate to Rust.
-  static const int rustBulkThreshold = 100;
+  /// Resident count above which single-month exports delegate to Rust (all non-empty native exports).
+  static const int rustBulkThreshold = 0;
 
   static Uint8List? _regularFontBytes;
   static Uint8List? _boldFontBytes;
@@ -109,20 +109,7 @@ class RentLedgerPdfService {
     required Map<String, Map<String, dynamic>> invoicesByResidentId,
     required String timestamp,
   }) {
-    final sortedResidents = [...residents]
-      ..sort((a, b) {
-        final roomA = (a['room_no'] ?? '').toString().trim();
-        final roomB = (b['room_no'] ?? '').toString().trim();
-        final roomCmp = roomA.compareTo(roomB);
-        if (roomCmp != 0) return roomCmp;
-        final bedA = rentBedLabel(a['bed_no']);
-        final bedB = rentBedLabel(b['bed_no']);
-        final bedCmp = bedA.compareTo(bedB);
-        if (bedCmp != 0) return bedCmp;
-        return (a['name'] ?? '').toString().compareTo(
-          (b['name'] ?? '').toString(),
-        );
-      });
+    final sortedResidents = sortRentResidents(residents);
 
     final rows = sortedResidents
         .map((resident) {
@@ -188,7 +175,8 @@ class RentLedgerPdfService {
     );
 
     final activeApi = api ?? HostelRustBridge.instance;
-    if (residents.length > rustBulkThreshold && activeApi.isNativeAvailable) {
+    if (residents.length > rustBulkThreshold &&
+        await activeApi.ensureComputeAvailable()) {
       try {
         final fontBytes = await _loadFontBytes();
         final reportJson = jsonEncode({
@@ -236,7 +224,7 @@ class RentLedgerPdfService {
         .toList(growable: false);
 
     final activeApi = api ?? HostelRustBridge.instance;
-    if (sections.isNotEmpty && activeApi.isNativeAvailable) {
+    if (sections.isNotEmpty && await activeApi.ensureComputeAvailable()) {
       try {
         final fontBytes = await _loadFontBytes();
         final reportJson = jsonEncode({

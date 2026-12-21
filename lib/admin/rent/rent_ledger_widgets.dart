@@ -193,6 +193,8 @@ class RentExecutiveHeroCard extends StatelessWidget {
     required this.onRefresh,
     required this.onGenerateMissing,
     this.onExportPdf,
+    this.onExportCsv,
+    this.csvExportDisabled = false,
   });
 
   final String monthLabel;
@@ -206,6 +208,8 @@ class RentExecutiveHeroCard extends StatelessWidget {
   final VoidCallback onRefresh;
   final VoidCallback onGenerateMissing;
   final VoidCallback? onExportPdf;
+  final VoidCallback? onExportCsv;
+  final bool csvExportDisabled;
 
   @override
   Widget build(BuildContext context) {
@@ -251,6 +255,23 @@ class RentExecutiveHeroCard extends StatelessWidget {
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
+                    if (onExportCsv != null || csvExportDisabled) ...[
+                      IconButton(
+                        tooltip: 'Export monthly ledger CSV',
+                        constraints: const BoxConstraints(
+                          minWidth: 48,
+                          minHeight: 48,
+                        ),
+                        onPressed: csvExportDisabled ? null : onExportCsv,
+                        icon: Icon(
+                          Icons.table_view_rounded,
+                          color: csvExportDisabled
+                              ? palette.ink300
+                              : palette.brand700,
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                    ],
                     if (onExportPdf != null) ...[
                       IconButton(
                         tooltip: 'Export monthly ledger PDF',

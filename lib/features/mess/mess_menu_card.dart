@@ -4,7 +4,11 @@ import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../core/network/app_connectivity.dart';
 import '../../core/network/app_failure.dart';
+import '../../core/services/hostel_outbox_processor.dart';
+import '../../core/services/offline_sync_service.dart';
+import '../../core/services/student_read_cache.dart';
 import '../../core/services/time_service.dart';
 import '../../core/state/load_state.dart';
 import '../../core/theme/app_theme.dart';
@@ -16,9 +20,14 @@ import '../../shared/widgets/page_content.dart';
 import 'meal_cutoff.dart';
 
 class MessMealPlanScreen extends StatefulWidget {
-  const MessMealPlanScreen({super.key, @visibleForTesting this.client});
+  const MessMealPlanScreen({
+    super.key,
+    @visibleForTesting this.client,
+    @visibleForTesting this.offlineSyncService,
+  });
 
   final SupabaseClient? client;
+  final OfflineSyncService? offlineSyncService;
 
   @override
   State<MessMealPlanScreen> createState() => _MessMealPlanScreenState();
@@ -30,6 +39,8 @@ class _MessMealPlanScreenState extends State<MessMealPlanScreen>
   static final _headerDateFormat = DateFormat('EEEE, MMM d');
 
   SupabaseClient get _supabase => widget.client ?? Supabase.instance.client;
+  OfflineSyncService get _offlineSync =>
+      widget.offlineSyncService ?? OfflineSyncService.instance;
   final _loadState = LoadStateController();
 
   int _selectedTabIndex = 0; // 0 for Today, 1 for Tomorrow
@@ -249,6 +260,9 @@ class _MessMealPlanScreenState extends State<MessMealPlanScreen>
 
     final viewDate = _viewDate;
     final dateStr = _isoDateFormat.format(viewDate);
+    final scope = StudentReadCache.scopeFor(_supabase.auth.currentSession);
+    final isKnownOffline =
+        AppConnectivityScope.maybeOf(context)?.isOffline ?? false;
     final previousValue = switch (mealType) {
       'breakfast' => _attendingBreakfast,
       'lunch' => _attendingLunch,
@@ -263,55 +277,118 @@ class _MessMealPlanScreenState extends State<MessMealPlanScreen>
       if (mealType == 'dinner') _attendingDinner = isAttending;
     });
 
+    var queuedOffline = false;
+    var wroteOnline = false;
+
     try {
-      if (!isAttending) {
-        // Remove opt-in; select('id').single() ensures 0-row RLS misses throw.
-        await _supabase
-            .from('mess_opt_ins')
-            .delete()
-            .match({
-              'resident_id': userId,
-              'opt_in_date': dateStr,
-              'meal_type': mealType,
-            })
-            .select('id')
-            .single()
-            .timeout(const Duration(seconds: 15));
-      } else {
-        // Add opt-in
-        await _supabase
-            .from('mess_opt_ins')
-            .upsert(
-              {
+      if (isKnownOffline &&
+          scope != null &&
+          _offlineSync.isSupportedForScope(scope)) {
+        queuedOffline = await _enqueueMealMutation(
+          scope: scope,
+          userId: userId,
+          dateStr: dateStr,
+          mealType: mealType,
+          isAttending: isAttending,
+        );
+      }
+      if (!queuedOffline) {
+        if (!isAttending) {
+          // Remove opt-in; select('id').single() ensures 0-row RLS misses throw.
+          await _supabase
+              .from('mess_opt_ins')
+              .delete()
+              .match({
                 'resident_id': userId,
                 'opt_in_date': dateStr,
                 'meal_type': mealType,
-              },
-              onConflict: 'resident_id,opt_in_date,meal_type',
-              ignoreDuplicates: true,
-            )
-            .timeout(const Duration(seconds: 15));
+              })
+              .select('id')
+              .single()
+              .timeout(const Duration(seconds: 15));
+        } else {
+          // Add opt-in
+          await _supabase
+              .from('mess_opt_ins')
+              .upsert(
+                {
+                  'resident_id': userId,
+                  'opt_in_date': dateStr,
+                  'meal_type': mealType,
+                },
+                onConflict: 'resident_id,opt_in_date,meal_type',
+                ignoreDuplicates: true,
+              )
+              .timeout(const Duration(seconds: 15));
+        }
+        wroteOnline = true;
       }
       if (mounted && _supabase.auth.currentUser?.id == userId) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('Meal plan updated.')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              queuedOffline
+                  ? 'Saved offline — will sync when online'
+                  : 'Meal plan updated.',
+            ),
+          ),
+        );
       }
     } catch (e) {
-      // Revert UI on failure
       if (!mounted) return;
-      if (_viewDate == viewDate) {
-        setState(() {
-          if (mealType == 'breakfast') _attendingBreakfast = previousValue;
-          if (mealType == 'lunch') _attendingLunch = previousValue;
-          if (mealType == 'dinner') _attendingDinner = previousValue;
-        });
-      }
-      if (mounted) {
-        showActionFailure(
-          context,
-          e,
-          fallback: 'Could not update your meal plan.',
-        );
+      final offlineNow =
+          AppConnectivityScope.maybeOf(context)?.isOffline ?? false;
+      final isConnectionError = AppFailure.from(
+        e,
+        offline: offlineNow,
+      ).isConnectionFailure;
+      final cutoffPassed = hasMealCutoffPassed(
+        mealType,
+        viewDate,
+        TimeService.now(),
+      );
+      if (isConnectionError &&
+          !cutoffPassed &&
+          _supabase.auth.currentUser?.id == userId &&
+          await _enqueueMealMutation(
+            scope: scope,
+            userId: userId,
+            dateStr: dateStr,
+            mealType: mealType,
+            isAttending: isAttending,
+          )) {
+        queuedOffline = true;
+        if (mounted && _supabase.auth.currentUser?.id == userId) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Saved offline — will sync when online'),
+            ),
+          );
+        }
+      } else {
+        // Revert UI on failure
+        if (_viewDate == viewDate) {
+          setState(() {
+            if (mealType == 'breakfast') _attendingBreakfast = previousValue;
+            if (mealType == 'lunch') _attendingLunch = previousValue;
+            if (mealType == 'dinner') _attendingDinner = previousValue;
+          });
+        }
+        if (mounted) {
+          if (isConnectionError && cutoffPassed) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('Cutoff time has passed for this meal.'),
+              ),
+            );
+          } else {
+            showActionFailure(
+              context,
+              e,
+              fallback: 'Could not update your meal plan.',
+            );
+          }
+        }
       }
     } finally {
       if (mounted) {
@@ -320,16 +397,43 @@ class _MessMealPlanScreenState extends State<MessMealPlanScreen>
         final nextToday = _calendarDate(now);
         if (nextToday != _today) {
           _pendingSyncAfterWrite = false;
-          _syncDatesAndSchedule(refresh: true);
+          _syncDatesAndSchedule(refresh: !queuedOffline);
         } else {
           _scheduleRolloverTimer(now);
-          if (_pendingSyncAfterWrite || _viewDate == viewDate) {
+          if (!queuedOffline &&
+              (wroteOnline ||
+                  _pendingSyncAfterWrite ||
+                  _viewDate == viewDate)) {
             _pendingSyncAfterWrite = false;
             await _fetchOptIns();
+          } else {
+            _pendingSyncAfterWrite = false;
           }
         }
       }
     }
+  }
+
+  Future<bool> _enqueueMealMutation({
+    required String? scope,
+    required String userId,
+    required String dateStr,
+    required String mealType,
+    required bool isAttending,
+  }) async {
+    if (scope == null) return false;
+    return _offlineSync.enqueueMutation(
+      scope: scope,
+      opId: 'mess:$dateStr:$mealType',
+      opType: HostelOutboxProcessor.opMessOptInSet,
+      payload: {
+        'resident_id': userId,
+        'opt_in_date': dateStr,
+        'meal_type': mealType,
+        'attending': isAttending,
+      },
+      replace: true,
+    );
   }
 
   Widget _buildSegmentTab({

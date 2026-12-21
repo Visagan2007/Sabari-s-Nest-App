@@ -1,0 +1,14 @@
+[package]
+name = "hostel_shared"
+version = "0.1.0"
+edition = "2021"
+
+[features]
+default = []
+pdf = ["dep:krilla", "dep:rustybuzz", "dep:serde", "dep:serde_json"]
+
+[dependencies]
+krilla = { version = "0.8.2", default-features = false, optional = true }
+rustybuzz = { version = "0.20.1", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }

@@ -119,6 +119,54 @@ jobs:
       - name: Build iOS app without codesigning
         run: flutter build ios --no-codesign
 
+  web_rust_ci:
+    name: Web Rust WASM & Flutter Web Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Cache rustup toolchain and targets
+        uses: actions/cache@v4
+        with:
+          path: ~/.rustup
+          key: ${{ runner.os }}-rustup-1.100.0-wasm32-${{ hashFiles('rust/hostel_core/rust-toolchain.toml') }}
+      - uses: dtolnay/rust-toolchain@1.100.0
+        with:
+          components: clippy
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust -> target
+      - name: Cache WASM CLI tools
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/wasm-pack
+            ~/.cache/.wasm-pack
+          key: ${{ runner.os }}-wasm-pack-wb-0.2.130
+      - name: Install wasm-pack
+        run: |
+          if ! command -v wasm-pack >/dev/null 2>&1; then
+            cargo install --locked wasm-pack
+          fi
+      - name: Lint hostel_core for wasm32-unknown-unknown
+        run: cargo clippy --manifest-path rust/Cargo.toml -p hostel_core --target wasm32-unknown-unknown -- -D warnings
+      - name: Build WebAssembly bundle into web/pkg
+        run: |
+          wasm-pack build -t no-modules -d "$GITHUB_WORKSPACE/web/pkg" --no-typescript --out-name hostel_core --release rust/hostel_core
+          test -s web/pkg/hostel_core.js
+          test -s web/pkg/hostel_core_bg.wasm
+      - name: Install dependencies
+        run: flutter pub get
+      - name: Build Flutter Web bundle
+        run: |
+          flutter build web --no-pub
+          test -s build/web/pkg/hostel_core.js
+          test -s build/web/pkg/hostel_core_bg.wasm
+
   postgres:
     name: Supabase SQL Audit & Restore Tests
     runs-on: ubuntu-latest
@@ -217,7 +265,66 @@ jobs:
           # Apply 20261219000000 twice: first run creates all objects on a pre-20261219 DB; second verifies idempotency.
           psql -X -h localhost -U postgres -d hostel_upgrade -v ON_ERROR_STOP=1 -f supabase/migrations/20261219000000_rust_worker_outbox_and_signatures.sql
           psql -X -h localhost -U postgres -d hostel_upgrade -v ON_ERROR_STOP=1 -f supabase/migrations/20261219000000_rust_worker_outbox_and_signatures.sql
-          # Execute the Task 7 regression assertions from audit_regression.sql against the upgraded DB.
+          # Apply 20261220000000 twice: verifies upgrade + idempotency for *_avatar_thumb.png storage.objects RLS.
+          psql -X -h localhost -U postgres -d hostel_upgrade -v ON_ERROR_STOP=1 -f supabase/migrations/20261220000000_avatar_thumb_rls.sql
+          psql -X -h localhost -U postgres -d hostel_upgrade -v ON_ERROR_STOP=1 -f supabase/migrations/20261220000000_avatar_thumb_rls.sql
+          psql -X -h localhost -U postgres -d hostel_upgrade -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$ BEGIN
+            IF to_regclass('private.outpass_signing_queue') IS NOT NULL
+               OR to_regprocedure('private.enqueue_outpass_signing()') IS NOT NULL THEN
+              RAISE EXCEPTION 'Task 8 objects unexpectedly existed prior to 20261221000000';
+            END IF;
+          END $$;
+          SQL
+          # Apply 20261221000000 twice: verifies upgrade + idempotency for outpass signing queue & trigger.
+          psql -X -h localhost -U postgres -d hostel_upgrade -v ON_ERROR_STOP=1 -f supabase/migrations/20261221000000_outpass_signing_queue.sql
+          psql -X -h localhost -U postgres -d hostel_upgrade -v ON_ERROR_STOP=1 -f supabase/migrations/20261221000000_outpass_signing_queue.sql
+          psql -X -h localhost -U postgres -d hostel_upgrade -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$ BEGIN
+            IF to_regclass('private.scheduler_sent_markers') IS NOT NULL THEN
+              RAISE EXCEPTION 'Task 9 objects unexpectedly existed prior to 20261222000000';
+            END IF;
+          END $$;
+          SQL
+          # Apply 20261222000000 twice: verifies upgrade + idempotency for scheduler sent markers.
+          psql -X -h localhost -U postgres -d hostel_upgrade -v ON_ERROR_STOP=1 -f supabase/migrations/20261222000000_scheduler_markers.sql
+          psql -X -h localhost -U postgres -d hostel_upgrade -v ON_ERROR_STOP=1 -f supabase/migrations/20261222000000_scheduler_markers.sql
+          psql -X -h localhost -U postgres -d hostel_upgrade -v ON_ERROR_STOP=1 <<'SQL'
+          BEGIN;
+          SET LOCAL ROLE authenticated;
+          SET LOCAL request.jwt.claim.sub = '00000000-0000-0000-0000-000000000001';
+          INSERT INTO storage.objects(bucket_id, name) VALUES
+            ('avatars', '00000000-0000-0000-0000-000000000001_avatar.png'),
+            ('avatars', '00000000-0000-0000-0000-000000000001_avatar_thumb.png');
+          INSERT INTO storage.objects(bucket_id, name) VALUES
+            ('avatars', '00000000-0000-0000-0000-000000000001_avatar_thumb.png')
+            ON CONFLICT (bucket_id, name) DO UPDATE SET name = EXCLUDED.name;
+          DO $$ BEGIN
+            BEGIN
+              INSERT INTO storage.objects(bucket_id, name) VALUES
+                ('avatars', '00000000-0000-0000-0000-000000000002_avatar_thumb.png');
+              RAISE EXCEPTION 'other user avatar thumb unexpectedly allowed';
+            EXCEPTION WHEN insufficient_privilege THEN NULL;
+            END;
+            BEGIN
+              INSERT INTO storage.objects(bucket_id, name) VALUES
+                ('avatars', '00000000-0000-0000-0000-000000000001_arbitrary.png');
+              RAISE EXCEPTION 'arbitrary avatar filename unexpectedly allowed';
+            EXCEPTION WHEN insufficient_privilege THEN NULL;
+            END;
+            IF (SELECT count(*) FROM storage.objects) <> 2 THEN
+              RAISE EXCEPTION 'expected 2 own avatar objects visible';
+            END IF;
+          END $$;
+          DELETE FROM storage.objects WHERE bucket_id = 'avatars' AND name = '00000000-0000-0000-0000-000000000001_avatar_thumb.png';
+          DO $$ BEGIN
+            IF (SELECT count(*) FROM storage.objects) <> 1 THEN
+              RAISE EXCEPTION 'expected 1 own avatar object after thumb delete';
+            END IF;
+          END $$;
+          ROLLBACK;
+          SQL
+          # Execute the Task 7 & Task 8 regression assertions from audit_regression.sql against the upgraded DB.
           {
             sed '/-- TASK7_HELPER_END/q' supabase/tests/audit_regression.sql
             cat <<'SQL'

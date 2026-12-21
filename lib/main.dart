@@ -20,6 +20,8 @@ import 'core/network/app_error_handler.dart';
 import 'core/network/app_failure.dart';
 import 'core/network/external_uri.dart';
 import 'core/services/account_role.dart';
+import 'core/services/hostel_outbox_processor.dart';
+import 'core/services/offline_sync_service.dart';
 import 'core/services/onesignal_manager.dart';
 import 'core/services/student_read_cache.dart';
 import 'core/services/time_service.dart';
@@ -303,11 +305,15 @@ class AuthGate extends StatefulWidget {
     this.sessionRecoveryRequired,
     @visibleForTesting this.loadAdminLibrary,
     @visibleForTesting this.loadStudentLibrary,
+    @visibleForTesting this.offlineSyncService,
+    @visibleForTesting this.clock,
   });
 
   final ValueNotifier<bool>? sessionRecoveryRequired;
   final Future<void> Function()? loadAdminLibrary;
   final Future<void> Function()? loadStudentLibrary;
+  final OfflineSyncService? offlineSyncService;
+  final DateTime Function()? clock;
 
   @override
   State<AuthGate> createState() => _AuthGateState();
@@ -317,6 +323,13 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
   static const _routeCacheKey = 'account-route';
   final _cache = StudentReadCache.instance;
   final _writeGuard = AccountWriteGuard.instance;
+  OfflineSyncService get _offlineSync =>
+      widget.offlineSyncService ?? OfflineSyncService.instance;
+  SupabaseClient? get _client =>
+      _isSupabaseInitialized() ? Supabase.instance.client : null;
+  late final HostelOutboxProcessor _outboxProcessor = HostelOutboxProcessor(
+    clientResolver: () => _client,
+  );
   String? _profileUserId;
   String? _profileScope;
   int _profileRevision = 0;
@@ -415,13 +428,19 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
     _tokenWasExpired = tokenExpired;
     if (userId == _profileUserId && scope == _profileScope) {
       setState(() {});
-      if (tokenRecovered) _refreshUnverified(force: true);
+      if (tokenRecovered) {
+        _refreshUnverified(force: true);
+        if (_writeGuard.verified && scope != null) {
+          unawaited(_drainOutboxForScope(scope, _profileRevision));
+        }
+      }
       return;
     }
 
     final previousScope = _profileScope;
     final revision = ++_profileRevision;
     _writeGuard.verified = false;
+    _offlineSync.configureOutboxSender(null);
     setState(() {
       _profileUserId = userId;
       _profileScope = scope;
@@ -435,7 +454,7 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
       _restoringProfile =
           scope != null && usableSession?.refreshToken?.isNotEmpty == true;
     });
-    if (previousScope != null) unawaited(_cache.clearScope(previousScope));
+    if (previousScope != null) unawaited(_clearOfflineScope(previousScope));
     _resetNavigation(revision);
 
     if (userId == null) {
@@ -450,6 +469,57 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _clearOfflineScope(String scope) async {
+    await _cache.clearScope(scope);
+    if (widget.offlineSyncService != null) {
+      await widget.offlineSyncService!.wipeScopeIfInitialized(scope);
+    }
+  }
+
+  Future<bool> _ensureFreshSessionForOutbox(String scope, int revision) async {
+    if (!_isCurrent(revision) || !_writeGuard.verified) return false;
+    if (_offlineSync.activeScope != scope) return false;
+
+    final client = _client;
+    final session = client?.auth.currentSession;
+    final expiresAt = session?.expiresAt;
+    if (client != null && session != null && expiresAt != null) {
+      final expiry = DateTime.fromMillisecondsSinceEpoch(
+        expiresAt * 1000,
+        isUtc: true,
+      );
+      final refreshAt = expiry.subtract(const Duration(seconds: 30));
+      final nowUtc = (widget.clock ?? DateTime.now)().toUtc();
+      if (!nowUtc.isBefore(refreshAt)) {
+        try {
+          await client.auth.refreshSession().timeout(
+            const Duration(seconds: 10),
+          );
+        } catch (error, stack) {
+          reportAppError(
+            error,
+            source: 'Outbox session refresh',
+            stackTrace: stack,
+          );
+          return false;
+        }
+        if (!_isCurrent(revision) ||
+            !_writeGuard.verified ||
+            _offlineSync.activeScope != scope) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  Future<void> _drainOutboxForScope(String scope, int revision) async {
+    final ready = await _offlineSync.ensureInitializedForScope(scope);
+    if (!ready || !_isCurrent(revision) || !_writeGuard.verified) return;
+    if (_offlineSync.activeScope != scope) return;
+    await _offlineSync.drainActiveScope();
+  }
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -457,7 +527,11 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
     if (_network == NetworkAvailability.offline &&
         next == NetworkAvailability.available) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _refreshUnverified();
+        if (!mounted) return;
+        _refreshUnverified();
+        if (_writeGuard.verified && _profileScope != null) {
+          unawaited(_drainOutboxForScope(_profileScope!, _profileRevision));
+        }
       });
     }
     _network = next;
@@ -465,12 +539,18 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) _refreshUnverified();
+    if (state == AppLifecycleState.resumed) {
+      _refreshUnverified();
+      if (_writeGuard.verified && _profileScope != null) {
+        unawaited(_drainOutboxForScope(_profileScope!, _profileRevision));
+      }
+    }
   }
 
   @override
   void dispose() {
     _writeGuard.verified = false;
+    _offlineSync.configureOutboxSender(null);
     WidgetsBinding.instance.removeObserver(this);
     _authState.removeListener(_onAuthStateChanged);
     _sessionRecovery.removeListener(_onSessionRecoveryChanged);
@@ -542,6 +622,7 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
 
   void _discardSavedProfile(String? scope, int revision) {
     _restoringProfile = false;
+    _offlineSync.configureOutboxSender(null);
     if (_usingSavedProfile) {
       setState(() {
         _profile = null;
@@ -549,7 +630,7 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
       });
       _resetNavigation(revision);
     }
-    if (scope != null) unawaited(_cache.clearScope(scope));
+    if (scope != null) unawaited(_clearOfflineScope(scope));
   }
 
   Future<void> _loadProfile(String userId, String? scope, int revision) async {
@@ -584,6 +665,15 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
         _usingSavedProfile = false;
       });
       _profileState.succeed();
+      if (profile.isApproved && scope != null) {
+        _offlineSync.configureOutboxSender(
+          _outboxProcessor.processMutation,
+          beforeDrain: () => _ensureFreshSessionForOutbox(scope, revision),
+        );
+        unawaited(_drainOutboxForScope(scope, revision));
+      } else {
+        _offlineSync.configureOutboxSender(null);
+      }
     } catch (error) {
       if (!_isCurrent(revision)) return;
       // Once the server has verified the resident, a feature download

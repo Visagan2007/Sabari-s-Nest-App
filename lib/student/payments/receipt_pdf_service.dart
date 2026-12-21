@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:barcode/barcode.dart';
 import 'package:flutter/foundation.dart';
@@ -7,6 +8,8 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 
+import '../../core/native/hostel_rust_bridge.dart';
+import '../../core/network/app_error_handler.dart';
 import '../../core/services/time_service.dart';
 import 'payment_config.dart';
 import 'payments_models.dart';
@@ -245,8 +248,9 @@ abstract final class ReceiptPdfService {
 
   static Future<Uint8List> build(
     RentInvoice invoice,
-    ResidentProfile profile,
-  ) async {
+    ResidentProfile profile, {
+    @visibleForTesting HostelRustApi? api,
+  }) async {
     final fontBytes = await _loadFontBytes();
     // Built-in Helvetica has no ₹ glyph; fall back to "Rs." when offline.
     String money(num v) => fontBytes != null
@@ -268,6 +272,22 @@ abstract final class ReceiptPdfService {
     }
 
     final title = paid ? 'Official Rent Receipt' : 'Rent Invoice';
+    final issued = PaymentDates.full.format(now);
+    final dueDateText = invoice.dueDate == null
+        ? null
+        : PaymentDates.full.format(invoice.dueDate!);
+    final roomRentText = invoice.roomRent == null
+        ? null
+        : money(invoice.roomRent!);
+    final messChargesText = invoice.messCharges == null
+        ? null
+        : money(invoice.messCharges!);
+    final consolidatedAmountText = money(invoice.amountDue);
+    final amountReceivedText = invoice.settledPaise > 0
+        ? money(invoice.settled)
+        : null;
+    final totalLabel = paid ? 'Total paid' : 'Balance due';
+    final totalValueText = money(invoice.displayAmount);
     final qrData = (!paid && invoice.outstandingPaise >= 1)
         ? UpiPaymentRequest(
             amount: invoice.outstanding,
@@ -276,10 +296,51 @@ abstract final class ReceiptPdfService {
           ).upiLink
         : null;
 
+    final activeApi = api ?? HostelRustBridge.instance;
+    if (fontBytes != null && await activeApi.ensureComputeAvailable()) {
+      try {
+        final receiptJson = jsonEncode({
+          'title': title,
+          'receipt_number': invoice.receiptNumber,
+          'issued': issued,
+          'status_label': statusLabel,
+          'is_paid': paid,
+          'hostel_name': HostelPaymentConfig.hostelName,
+          'payee_name': HostelPaymentConfig.payeeName,
+          'upi_id': HostelPaymentConfig.upiId,
+          'ifsc': HostelPaymentConfig.ifsc,
+          'bank_branch': HostelPaymentConfig.bankBranch,
+          'resident_name': profile.name,
+          'room_bed_label': profile.roomBedLabel,
+          'month_year': invoice.monthYear,
+          'due_date_text': dueDateText,
+          'has_breakdown': invoice.hasBreakdown,
+          'room_rent_text': roomRentText,
+          'mess_charges_text': messChargesText,
+          'consolidated_amount_text': consolidatedAmountText,
+          'amount_received_text': amountReceivedText,
+          'total_label': totalLabel,
+          'total_value_text': totalValueText,
+          'qr_data': qrData,
+        });
+        return await activeApi.buildReceiptPdf(
+          receiptJson: receiptJson,
+          fontRegularBytes: fontBytes.regular,
+          fontBoldBytes: fontBytes.bold,
+        );
+      } catch (error, stackTrace) {
+        reportAppError(
+          error,
+          source: 'ReceiptPdfService.build',
+          stackTrace: stackTrace,
+        );
+      }
+    }
+
     final payload = _ReceiptPdfPayload(
       title: title,
       receiptNumber: invoice.receiptNumber,
-      issued: PaymentDates.full.format(now),
+      issued: issued,
       statusLabel: statusLabel,
       isPaid: paid,
       hostelName: HostelPaymentConfig.hostelName,
@@ -290,20 +351,14 @@ abstract final class ReceiptPdfService {
       residentName: profile.name,
       roomBedLabel: profile.roomBedLabel,
       monthYear: invoice.monthYear,
-      dueDateText: invoice.dueDate == null
-          ? null
-          : PaymentDates.full.format(invoice.dueDate!),
+      dueDateText: dueDateText,
       hasBreakdown: invoice.hasBreakdown,
-      roomRentText: invoice.roomRent == null ? null : money(invoice.roomRent!),
-      messChargesText: invoice.messCharges == null
-          ? null
-          : money(invoice.messCharges!),
-      consolidatedAmountText: money(invoice.amountDue),
-      amountReceivedText: invoice.settledPaise > 0
-          ? money(invoice.settled)
-          : null,
-      totalLabel: paid ? 'Total paid' : 'Balance due',
-      totalValueText: money(invoice.displayAmount),
+      roomRentText: roomRentText,
+      messChargesText: messChargesText,
+      consolidatedAmountText: consolidatedAmountText,
+      amountReceivedText: amountReceivedText,
+      totalLabel: totalLabel,
+      totalValueText: totalValueText,
       qrData: qrData,
       regularFontBytes: fontBytes?.regular,
       boldFontBytes: fontBytes?.bold,

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/theme/app_theme.dart';
 import '../../core/theme/motion.dart';
 import '../../core/network/app_connectivity.dart';
 import '../../core/network/app_failure.dart';
@@ -743,5 +744,42 @@ void showActionFailure(
     );
   } else {
     _showFailure(context, failure);
+  }
+}
+
+/// Read-only notice displayed when an admin screen restores a saved offline snapshot.
+class OfflineSnapshotBanner extends StatelessWidget {
+  const OfflineSnapshotBanner({
+    super.key,
+    required this.onRetry,
+    this.message = 'Showing saved offline snapshot. Refresh when online before making changes.',
+  });
+
+  final VoidCallback onRetry;
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      color: palette.surface50,
+      child: Row(
+        children: [
+          Icon(Icons.cloud_off_rounded, color: palette.ink700, size: 20),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              message,
+              style: TextStyle(color: palette.ink700, fontSize: 13),
+            ),
+          ),
+          MotionPress(
+            child: TextButton(onPressed: onRetry, child: const Text('Retry')),
+          ),
+        ],
+      ),
+    );
   }
 }

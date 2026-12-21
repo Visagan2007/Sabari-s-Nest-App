@@ -40,15 +40,15 @@ fn sample_outpass_payload(kid: &str, nbf: i64, exp: i64) -> Value {
     })
 }
 
-#[test]
-fn valid_outpass_token_within_skew_window_succeeds() {
+#[tokio::test]
+async fn valid_outpass_token_within_skew_window_succeeds() {
     let (sk, entry) = generate_key("k-2026-01");
     let nbf = 1_760_000_000;
     let exp = nbf + 3600;
     let token = sign_payload(&sk, &sample_outpass_payload("k-2026-01", nbf, exp));
 
     for now in [nbf - 60, nbf, nbf + 1800, exp, exp + 60] {
-        let out = verify_signed_qr(token.clone(), vec![entry.clone()], vec![], now, 60);
+        let out = verify_signed_qr(token.clone(), vec![entry.clone()], vec![], now, 60).await;
         assert!(
             out.valid,
             "expected valid at now={now}, got {:?}",
@@ -68,8 +68,8 @@ fn valid_outpass_token_within_skew_window_succeeds() {
     }
 }
 
-#[test]
-fn valid_digital_id_token_without_pass_id_succeeds() {
+#[tokio::test]
+async fn valid_digital_id_token_without_pass_id_succeeds() {
     let (sk, entry) = generate_key("k-id-1");
     let nbf = 1_760_000_000;
     let exp = nbf + 86_400;
@@ -90,7 +90,8 @@ fn valid_digital_id_token_without_pass_id_succeeds() {
         vec![],
         nbf + 10,
         30,
-    );
+    )
+    .await;
     assert!(out.valid);
     assert_eq!(out.reason, "ok");
     assert_eq!(out.kind.as_deref(), Some("id"));
@@ -118,13 +119,14 @@ fn valid_digital_id_token_without_pass_id_succeeds() {
         vec![],
         nbf + 10,
         30,
-    );
+    )
+    .await;
     assert!(out_null.valid);
     assert_eq!(out_null.pass_id, None);
 }
 
-#[test]
-fn rejects_payload_with_version_not_equal_2() {
+#[tokio::test]
+async fn rejects_payload_with_version_not_equal_2() {
     let (sk, entry) = generate_key("k-ver");
     for version in [0, 1, 3] {
         let mut payload = sample_outpass_payload("k-ver", 1000, 2000);
@@ -135,15 +137,16 @@ fn rejects_payload_with_version_not_equal_2() {
             vec![],
             1500,
             0,
-        );
+        )
+        .await;
         assert!(!out.valid);
         assert_eq!(out.reason, "malformed");
         assert_eq!(out.subject_id, None);
     }
 }
 
-#[test]
-fn tampered_payload_or_signature_returns_invalid_signature_before_expiry_or_revocation() {
+#[tokio::test]
+async fn tampered_payload_or_signature_returns_invalid_signature_before_expiry_or_revocation() {
     let (sk, entry) = generate_key("k-tamper");
     let nbf = 1_760_000_000;
     let exp = nbf + 600;
@@ -166,7 +169,8 @@ fn tampered_payload_or_signature_returns_invalid_signature_before_expiry_or_revo
         ],
         exp + 99_999,
         0,
-    );
+    )
+    .await;
     assert!(!out.valid);
     assert_eq!(out.reason, "invalid_signature");
     assert_eq!(out.kind, None);
@@ -182,7 +186,7 @@ fn tampered_payload_or_signature_returns_invalid_signature_before_expiry_or_revo
         parts[1],
         sig_chars.into_iter().collect::<String>()
     );
-    let bad_sig_out = verify_signed_qr(bad_sig_token, vec![entry], vec![], nbf + 10, 60);
+    let bad_sig_out = verify_signed_qr(bad_sig_token, vec![entry], vec![], nbf + 10, 60).await;
     assert!(!bad_sig_out.valid);
     assert_eq!(bad_sig_out.reason, "invalid_signature");
     assert_eq!(bad_sig_out.subject_id, None);
@@ -193,23 +197,24 @@ fn tampered_payload_or_signature_returns_invalid_signature_before_expiry_or_revo
         .encode(serde_json::to_vec(&sample_outpass_payload("k-dom", nbf, exp)).unwrap());
     let wrong_domain_sig = URL_SAFE_NO_PAD.encode(sk2.sign(payload_b64.as_bytes()).to_bytes());
     let wrong_domain_token = format!("SN2.{payload_b64}.{wrong_domain_sig}");
-    let wrong_domain_out = verify_signed_qr(wrong_domain_token, vec![entry2], vec![], nbf + 10, 60);
+    let wrong_domain_out =
+        verify_signed_qr(wrong_domain_token, vec![entry2], vec![], nbf + 10, 60).await;
     assert!(!wrong_domain_out.valid);
     assert_eq!(wrong_domain_out.reason, "invalid_signature");
 }
 
-#[test]
-fn rejects_unknown_kid_and_invalid_public_keys() {
+#[tokio::test]
+async fn rejects_unknown_kid_and_invalid_public_keys() {
     let (sk, _) = generate_key("k-unknown");
     let (_, other_entry) = generate_key("k-known");
     let token = sign_payload(&sk, &sample_outpass_payload("k-unknown", 1000, 2000));
 
-    let unknown_out = verify_signed_qr(token.clone(), vec![other_entry], vec![], 1500, 60);
+    let unknown_out = verify_signed_qr(token.clone(), vec![other_entry], vec![], 1500, 60).await;
     assert!(!unknown_out.valid);
     assert_eq!(unknown_out.reason, "unknown_key");
     assert_eq!(unknown_out.subject_id, None);
 
-    let empty_keys_out = verify_signed_qr(token.clone(), vec![], vec![], 1500, 60);
+    let empty_keys_out = verify_signed_qr(token.clone(), vec![], vec![], 1500, 60).await;
     assert!(!empty_keys_out.valid);
     assert_eq!(empty_keys_out.reason, "unknown_key");
 
@@ -217,7 +222,7 @@ fn rejects_unknown_kid_and_invalid_public_keys() {
         kid: "k-unknown".to_string(),
         public_key_b64: "!!!not-base64!!!".to_string(),
     };
-    let bad_b64_out = verify_signed_qr(token.clone(), vec![bad_b64_key], vec![], 1500, 60);
+    let bad_b64_out = verify_signed_qr(token.clone(), vec![bad_b64_key], vec![], 1500, 60).await;
     assert!(!bad_b64_out.valid);
     assert_eq!(bad_b64_out.reason, "invalid_key");
 
@@ -225,13 +230,13 @@ fn rejects_unknown_kid_and_invalid_public_keys() {
         kid: "k-unknown".to_string(),
         public_key_b64: STANDARD.encode([7u8; 16]),
     };
-    let short_out = verify_signed_qr(token, vec![short_key], vec![], 1500, 60);
+    let short_out = verify_signed_qr(token, vec![short_key], vec![], 1500, 60).await;
     assert!(!short_out.valid);
     assert_eq!(short_out.reason, "invalid_key");
 }
 
-#[test]
-fn rejects_revoked_pass_id_and_subject_id_before_time_bounds() {
+#[tokio::test]
+async fn rejects_revoked_pass_id_and_subject_id_before_time_bounds() {
     let (sk, entry) = generate_key("k-rev");
     let nbf = 10_000;
     let exp = 20_000;
@@ -244,7 +249,8 @@ fn rejects_revoked_pass_id_and_subject_id_before_time_bounds() {
         vec!["22222222-2222-4222-8222-222222222222".to_string()],
         exp + 5000,
         0,
-    );
+    )
+    .await;
     assert!(!rev_pass.valid);
     assert_eq!(rev_pass.reason, "revoked");
     assert_eq!(
@@ -259,18 +265,19 @@ fn rejects_revoked_pass_id_and_subject_id_before_time_bounds() {
         vec!["11111111-1111-4111-8111-111111111111".to_string()],
         nbf - 5000,
         0,
-    );
+    )
+    .await;
     assert!(!rev_sub.valid);
     assert_eq!(rev_sub.reason, "revoked");
 
     // Empty string inside revoked_ids must not revoke valid tokens.
-    let not_revoked = verify_signed_qr(token, vec![entry], vec!["".to_string()], 15_000, 0);
+    let not_revoked = verify_signed_qr(token, vec![entry], vec!["".to_string()], 15_000, 0).await;
     assert!(not_revoked.valid);
     assert_eq!(not_revoked.reason, "ok");
 }
 
-#[test]
-fn enforces_time_bounds_and_clamps_max_skew_safely() {
+#[tokio::test]
+async fn enforces_time_bounds_and_clamps_max_skew_safely() {
     let (sk, entry) = generate_key("k-time");
     let nbf = 10_000;
     let exp = 20_000;
@@ -278,37 +285,61 @@ fn enforces_time_bounds_and_clamps_max_skew_safely() {
 
     // Negative max_skew_s clamps to 0.
     assert_eq!(
-        verify_signed_qr(token.clone(), vec![entry.clone()], vec![], nbf - 1, -50).reason,
+        verify_signed_qr(token.clone(), vec![entry.clone()], vec![], nbf - 1, -50)
+            .await
+            .reason,
         "not_yet_valid"
     );
-    assert!(verify_signed_qr(token.clone(), vec![entry.clone()], vec![], nbf, -50).valid);
-    assert!(verify_signed_qr(token.clone(), vec![entry.clone()], vec![], exp, -50).valid);
+    assert!(
+        verify_signed_qr(token.clone(), vec![entry.clone()], vec![], nbf, -50)
+            .await
+            .valid
+    );
+    assert!(
+        verify_signed_qr(token.clone(), vec![entry.clone()], vec![], exp, -50)
+            .await
+            .valid
+    );
     assert_eq!(
-        verify_signed_qr(token.clone(), vec![entry.clone()], vec![], exp + 1, -50).reason,
+        verify_signed_qr(token.clone(), vec![entry.clone()], vec![], exp + 1, -50)
+            .await
+            .reason,
         "expired"
     );
 
     // Excessive max_skew_s clamps to 120.
     assert_eq!(
-        verify_signed_qr(token.clone(), vec![entry.clone()], vec![], nbf - 121, 9999).reason,
+        verify_signed_qr(token.clone(), vec![entry.clone()], vec![], nbf - 121, 9999)
+            .await
+            .reason,
         "not_yet_valid"
     );
-    assert!(verify_signed_qr(token.clone(), vec![entry.clone()], vec![], nbf - 120, 9999).valid);
-    assert!(verify_signed_qr(token.clone(), vec![entry.clone()], vec![], exp + 120, 9999).valid);
+    assert!(
+        verify_signed_qr(token.clone(), vec![entry.clone()], vec![], nbf - 120, 9999)
+            .await
+            .valid
+    );
+    assert!(
+        verify_signed_qr(token.clone(), vec![entry.clone()], vec![], exp + 120, 9999)
+            .await
+            .valid
+    );
     assert_eq!(
-        verify_signed_qr(token, vec![entry.clone()], vec![], exp + 121, 9999).reason,
+        verify_signed_qr(token, vec![entry.clone()], vec![], exp + 121, 9999)
+            .await
+            .reason,
         "expired"
     );
 
     // Extreme i64 boundaries must saturate without panicking.
     let extreme_token = sign_payload(&sk, &sample_outpass_payload("k-time", i64::MIN, i64::MAX));
-    let extreme_out = verify_signed_qr(extreme_token, vec![entry], vec![], 0, 120);
+    let extreme_out = verify_signed_qr(extreme_token, vec![entry], vec![], 0, 120).await;
     assert!(extreme_out.valid);
     assert_eq!(extreme_out.reason, "ok");
 }
 
-#[test]
-fn rejects_exp_before_nbf_and_missing_or_invalid_claims_as_malformed() {
+#[tokio::test]
+async fn rejects_exp_before_nbf_and_missing_or_invalid_claims_as_malformed() {
     let (sk, entry) = generate_key("k-claims");
 
     let cases = vec![
@@ -363,14 +394,15 @@ fn rejects_exp_before_nbf_and_missing_or_invalid_claims_as_malformed() {
             vec![],
             1500,
             0,
-        );
+        )
+        .await;
         assert!(!out.valid, "expected invalid for {payload}");
         assert_eq!(out.reason, "malformed", "wrong reason for {payload}");
     }
 }
 
-#[test]
-fn rejects_legacy_unsigned_tokens_and_malformed_or_oversized_inputs() {
+#[tokio::test]
+async fn rejects_legacy_unsigned_tokens_and_malformed_or_oversized_inputs() {
     let (_, entry) = generate_key("k-legacy");
 
     for legacy in [
@@ -378,7 +410,7 @@ fn rejects_legacy_unsigned_tokens_and_malformed_or_oversized_inputs() {
         "{\"student_id\":\"abc\",\"destination\":\"Home\"}",
         "#OUT-ABCDEF12",
     ] {
-        let out = verify_signed_qr(legacy.to_string(), vec![entry.clone()], vec![], 1500, 60);
+        let out = verify_signed_qr(legacy.to_string(), vec![entry.clone()], vec![], 1500, 60).await;
         assert!(!out.valid);
         assert_eq!(out.reason, "legacy_unsigned", "token={legacy}");
     }
@@ -418,7 +450,7 @@ fn rejects_legacy_unsigned_tokens_and_malformed_or_oversized_inputs() {
         oversized_sn2,
         oversized_raw,
     ] {
-        let out = verify_signed_qr(bad.clone(), vec![entry.clone()], vec![], 1500, 60);
+        let out = verify_signed_qr(bad.clone(), vec![entry.clone()], vec![], 1500, 60).await;
         assert!(!out.valid, "expected invalid for len={}", bad.len());
         assert_eq!(
             out.reason,

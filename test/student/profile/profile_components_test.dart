@@ -44,6 +44,15 @@ class _FakeAvatarRustApi implements HostelRustApi {
   bool get isNativeAvailable => false;
 
   @override
+  bool get isComputeAvailable => false;
+
+  @override
+  bool get isOfflineStoreAvailable => false;
+
+  @override
+  Future<bool> ensureComputeAvailable() async => false;
+
+  @override
   Future<String> ping() async => 'hostel_core:fake:0.1.0';
 
   @override
@@ -59,6 +68,22 @@ class _FakeAvatarRustApi implements HostelRustApi {
     }
     return bytes;
   }
+
+  @override
+  Future<AvatarAssetPair> optimizeAvatarRgba({
+    required Uint8List rgbaBytes,
+    required int width,
+    required int height,
+    int maxDimension = 512,
+    int thumbDimension = 128,
+  }) async => AvatarAssetPair(fullPng: rgbaBytes, thumbPng: rgbaBytes);
+
+  @override
+  Future<AvatarAssetPair> optimizeAvatarPngPair(
+    Uint8List bytes, {
+    int maxDimension = 512,
+    int thumbDimension = 128,
+  }) async => AvatarAssetPair(fullPng: bytes, thumbPng: bytes);
 
   @override
   Future<QrVerificationOutcome> verifySignedQr({
@@ -79,6 +104,18 @@ class _FakeAvatarRustApi implements HostelRustApi {
   }) async => null;
 
   @override
+  Future<DecodedBarcodeFrame?> decodeBgraFrame(
+    Uint8List bgraBytes, {
+    required int width,
+    required int height,
+    required int rowStride,
+    int? cropLeft,
+    int? cropTop,
+    int? cropWidth,
+    int? cropHeight,
+  }) async => null;
+
+  @override
   Future<void> initOfflineStore({
     required String dbPath,
     required String hexKey,
@@ -93,6 +130,13 @@ class _FakeAvatarRustApi implements HostelRustApi {
   }) async => 0;
 
   @override
+  Future<int> upsertOfflineRecordsTyped({
+    required String scope,
+    required String collection,
+    required List<OfflineRecordInput> rows,
+  }) async => 0;
+
+  @override
   Future<String> searchOfflineRecords({
     required String scope,
     required String collection,
@@ -101,7 +145,38 @@ class _FakeAvatarRustApi implements HostelRustApi {
   }) async => '[]';
 
   @override
+  Future<List<OfflineRecordHit>> searchOfflineRecordsTyped({
+    required String scope,
+    required String collection,
+    required String query,
+    int limit = 20,
+  }) async => const [];
+
+  @override
+  Future<OfflineRecordHit?> getOfflineRecordExact({
+    required String scope,
+    required String collection,
+    required String recordId,
+  }) async => null;
+
+  @override
+  Future<void> deleteOfflineRecord({
+    required String scope,
+    required String collection,
+    required String recordId,
+  }) async {}
+
+  @override
   Future<void> enqueueOfflineMutation({
+    required String scope,
+    required String opId,
+    required String opType,
+    required String payloadJson,
+    required int createdAtMs,
+  }) async {}
+
+  @override
+  Future<void> replaceOfflineMutation({
     required String scope,
     required String opId,
     required String opType,
@@ -130,6 +205,16 @@ class _FakeAvatarRustApi implements HostelRustApi {
     required Uint8List fontRegularBytes,
     required Uint8List fontBoldBytes,
   }) async => Uint8List(0);
+
+  @override
+  Future<Uint8List> buildReceiptPdf({
+    required String receiptJson,
+    required Uint8List fontRegularBytes,
+    required Uint8List fontBoldBytes,
+  }) async => Uint8List(0);
+
+  @override
+  Future<String> exportRentLedgerCsv(List<LedgerCsvRowInput> rows) async => '';
 }
 
 void main() {
@@ -259,7 +344,7 @@ void main() {
 
   group('AvatarCropDialog & FullscreenAvatarDialog', () {
     testWidgets(
-      'showAvatarCropDialog cancels cleanly and returns PNG bytes on Crop & Upload',
+      'showAvatarCropDialog cancels cleanly and returns raw RGBA crop on Crop & Upload',
       (tester) async {
         final pngBytes = await _createTestPngBytes(tester);
         late BuildContext rootContext;
@@ -348,7 +433,122 @@ void main() {
 
         final cropped = await cropFuture;
         expect(cropped, isNotNull);
-        expect(cropped!.isNotEmpty, isTrue);
+        expect(cropped!.width, greaterThan(0));
+        expect(cropped.height, greaterThan(0));
+        expect(cropped.rgbaBytes.length, cropped.width * cropped.height * 4);
+        final fallbackPng = await tester.runAsync(
+          () => encodeCroppedAvatarRgbaToPng(cropped),
+        );
+        expect(fallbackPng!.sublist(0, 8), [
+          0x89,
+          0x50,
+          0x4E,
+          0x47,
+          0x0D,
+          0x0A,
+          0x1A,
+          0x0A,
+        ]);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'showAvatarCropDialog emits straight alpha and fallback encoder avoids darkening semi-transparent pixels',
+      (tester) async {
+        // Build a 16x16 PNG with uniform straight RGBA (200, 100, 50, 128).
+        final straightInput = Uint8List(16 * 16 * 4);
+        for (var i = 0; i < straightInput.length; i += 4) {
+          straightInput[i] = 200;
+          straightInput[i + 1] = 100;
+          straightInput[i + 2] = 50;
+          straightInput[i + 3] = 128;
+        }
+        final CroppedAvatarRgba inputCrop = (
+          rgbaBytes: Uint8List.fromList(straightInput),
+          width: 16,
+          height: 16,
+        );
+        late Uint8List semiTransparentPng;
+        late Uint8List decodedStraight;
+        await tester.runAsync(() async {
+          semiTransparentPng = await encodeCroppedAvatarRgbaToPng(inputCrop);
+          final codec = await ui.instantiateImageCodec(semiTransparentPng);
+          final frame = await codec.getNextFrame();
+          final data = await frame.image.toByteData(
+            format: ui.ImageByteFormat.rawStraightRgba,
+          );
+          frame.image.dispose();
+          codec.dispose();
+          decodedStraight = data!.buffer.asUint8List(
+            data.offsetInBytes,
+            data.lengthInBytes,
+          );
+        });
+
+        // Caller buffer must not be mutated.
+        expect(inputCrop.rgbaBytes.sublist(0, 4), [200, 100, 50, 128]);
+        // Round-tripped PNG must preserve straight RGB (~200,100,50,128), not
+        // darkened premultiplied RGB (~100,50,25,128).
+        expect(decodedStraight[0], closeTo(200, 2));
+        expect(decodedStraight[1], closeTo(100, 2));
+        expect(decodedStraight[2], closeTo(50, 2));
+        expect(decodedStraight[3], 128);
+
+        // Verify showAvatarCropDialog also outputs straight RGBA bytes.
+        late BuildContext rootContext;
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            home: Scaffold(
+              body: Builder(
+                builder: (context) {
+                  rootContext = context;
+                  return const SizedBox.shrink();
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.runAsync(
+          () => precacheImage(
+            MemoryImage(semiTransparentPng),
+            rootContext,
+          ).timeout(const Duration(seconds: 5)),
+        );
+        final cropFuture = showAvatarCropDialog(
+          rootContext,
+          semiTransparentPng,
+        );
+        await tester.pumpAndSettle();
+
+        final cropBtn = find.ancestor(
+          of: find.text('Crop & Upload'),
+          matching: find.byType(ElevatedButton),
+        );
+        await tester.tap(cropBtn);
+        final watch = Stopwatch()..start();
+        var croppedResolved = false;
+        CroppedAvatarRgba? cropped;
+        unawaited(
+          cropFuture.then((value) {
+            cropped = value;
+            croppedResolved = true;
+          }),
+        );
+        while (!croppedResolved && watch.elapsed < const Duration(seconds: 5)) {
+          await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+          await tester.pump(const Duration(milliseconds: 20));
+        }
+        await tester.pumpAndSettle();
+        expect(cropped, isNotNull);
+        final cx = cropped!.width ~/ 2;
+        final cy = cropped!.height ~/ 2;
+        final offset = (cy * cropped!.width + cx) * 4;
+        expect(cropped!.rgbaBytes[offset], closeTo(200, 3));
+        expect(cropped!.rgbaBytes[offset + 1], closeTo(100, 3));
+        expect(cropped!.rgbaBytes[offset + 2], closeTo(50, 3));
+        expect(cropped!.rgbaBytes[offset + 3], closeTo(128, 2));
         expect(tester.takeException(), isNull);
       },
     );

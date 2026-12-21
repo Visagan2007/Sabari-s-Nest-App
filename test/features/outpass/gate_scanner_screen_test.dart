@@ -2,13 +2,16 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:camera/camera.dart';
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart'
     show TargetPlatform, debugDefaultTargetPlatformOverride;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hostel_admin/core/native/hostel_rust_bridge.dart';
+import 'package:hostel_admin/core/network/app_connectivity.dart';
 import 'package:hostel_admin/core/network/app_failure.dart';
 import 'package:hostel_admin/core/services/offline_sync_service.dart';
+import 'package:hostel_admin/core/services/student_read_cache.dart';
 import 'package:hostel_admin/core/services/time_service.dart';
 import 'package:hostel_admin/core/theme/app_theme.dart';
 import 'package:hostel_admin/features/outpass/gate_scanner_screen.dart';
@@ -23,6 +26,23 @@ import 'ephemeral_ed25519_signer.dart';
 
 class _FakeOfflineSyncService extends OfflineSyncService {
   final Map<String, Map<String, Object?>> _records = {};
+  final List<({String scope, String opId, String opType, Object? payload})>
+  enqueued = [];
+
+  @override
+  bool isSupportedForScope(String scope) => scope.trim().isNotEmpty;
+
+  @override
+  Future<bool> enqueueMutation({
+    required String scope,
+    required String opId,
+    required String opType,
+    required Object? payload,
+    bool replace = false,
+  }) async {
+    enqueued.add((scope: scope, opId: opId, opType: opType, payload: payload));
+    return true;
+  }
 
   @override
   Future<int> upsertSnapshot({
@@ -74,6 +94,17 @@ class _DecodeOverrideRealVerifyApi implements HostelRustApi {
   bool get isNativeAvailable => HostelRustBridge.instance.isNativeAvailable;
 
   @override
+  bool get isComputeAvailable => HostelRustBridge.instance.isComputeAvailable;
+
+  @override
+  bool get isOfflineStoreAvailable =>
+      HostelRustBridge.instance.isOfflineStoreAvailable;
+
+  @override
+  Future<bool> ensureComputeAvailable() =>
+      HostelRustBridge.instance.ensureComputeAvailable();
+
+  @override
   Future<String> ping() => HostelRustBridge.instance.ping();
 
   @override
@@ -83,6 +114,32 @@ class _DecodeOverrideRealVerifyApi implements HostelRustApi {
   }) => HostelRustBridge.instance.optimizeAvatarPng(
     bytes,
     maxDimension: maxDimension,
+  );
+
+  @override
+  Future<AvatarAssetPair> optimizeAvatarRgba({
+    required Uint8List rgbaBytes,
+    required int width,
+    required int height,
+    int maxDimension = 512,
+    int thumbDimension = 128,
+  }) => HostelRustBridge.instance.optimizeAvatarRgba(
+    rgbaBytes: rgbaBytes,
+    width: width,
+    height: height,
+    maxDimension: maxDimension,
+    thumbDimension: thumbDimension,
+  );
+
+  @override
+  Future<AvatarAssetPair> optimizeAvatarPngPair(
+    Uint8List bytes, {
+    int maxDimension = 512,
+    int thumbDimension = 128,
+  }) => HostelRustBridge.instance.optimizeAvatarPngPair(
+    bytes,
+    maxDimension: maxDimension,
+    thumbDimension: thumbDimension,
   );
 
   @override
@@ -120,6 +177,18 @@ class _DecodeOverrideRealVerifyApi implements HostelRustApi {
   }
 
   @override
+  Future<DecodedBarcodeFrame?> decodeBgraFrame(
+    Uint8List bgraBytes, {
+    required int width,
+    required int height,
+    required int rowStride,
+    int? cropLeft,
+    int? cropTop,
+    int? cropWidth,
+    int? cropHeight,
+  }) async => null;
+
+  @override
   Future<void> initOfflineStore({
     required String dbPath,
     required String hexKey,
@@ -134,6 +203,13 @@ class _DecodeOverrideRealVerifyApi implements HostelRustApi {
   }) async => 0;
 
   @override
+  Future<int> upsertOfflineRecordsTyped({
+    required String scope,
+    required String collection,
+    required List<OfflineRecordInput> rows,
+  }) async => 0;
+
+  @override
   Future<String> searchOfflineRecords({
     required String scope,
     required String collection,
@@ -142,7 +218,38 @@ class _DecodeOverrideRealVerifyApi implements HostelRustApi {
   }) async => '[]';
 
   @override
+  Future<List<OfflineRecordHit>> searchOfflineRecordsTyped({
+    required String scope,
+    required String collection,
+    required String query,
+    int limit = 20,
+  }) async => const [];
+
+  @override
+  Future<OfflineRecordHit?> getOfflineRecordExact({
+    required String scope,
+    required String collection,
+    required String recordId,
+  }) async => null;
+
+  @override
+  Future<void> deleteOfflineRecord({
+    required String scope,
+    required String collection,
+    required String recordId,
+  }) async {}
+
+  @override
   Future<void> enqueueOfflineMutation({
+    required String scope,
+    required String opId,
+    required String opType,
+    required String payloadJson,
+    required int createdAtMs,
+  }) async {}
+
+  @override
+  Future<void> replaceOfflineMutation({
     required String scope,
     required String opId,
     required String opType,
@@ -171,10 +278,20 @@ class _DecodeOverrideRealVerifyApi implements HostelRustApi {
     required Uint8List fontRegularBytes,
     required Uint8List fontBoldBytes,
   }) async => Uint8List(0);
+
+  @override
+  Future<Uint8List> buildReceiptPdf({
+    required String receiptJson,
+    required Uint8List fontRegularBytes,
+    required Uint8List fontBoldBytes,
+  }) async => Uint8List(0);
+
+  @override
+  Future<String> exportRentLedgerCsv(List<LedgerCsvRowInput> rows) async => '';
 }
 
 class _FakeRustApi implements HostelRustApi {
-  _FakeRustApi({this.onDecode, this.onVerify});
+  _FakeRustApi({this.onDecode, this.onDecodeBgra, this.onVerify});
 
   final Future<DecodedBarcodeFrame?> Function(
     Uint8List lumaBytes,
@@ -183,12 +300,29 @@ class _FakeRustApi implements HostelRustApi {
     int rowStride,
   )?
   onDecode;
+  final Future<DecodedBarcodeFrame?> Function(
+    Uint8List bgraBytes,
+    int width,
+    int height,
+    int rowStride,
+  )?
+  onDecodeBgra;
   final Future<QrVerificationOutcome> Function(String token)? onVerify;
 
   int decodeCalls = 0;
+  int decodeBgraCalls = 0;
 
   @override
   bool get isNativeAvailable => true;
+
+  @override
+  bool get isComputeAvailable => true;
+
+  @override
+  bool get isOfflineStoreAvailable => true;
+
+  @override
+  Future<bool> ensureComputeAvailable() async => true;
 
   @override
   Future<String> ping() async => 'hostel_core:fake:0.1.0';
@@ -198,6 +332,22 @@ class _FakeRustApi implements HostelRustApi {
     Uint8List bytes, {
     int maxDimension = 512,
   }) async => bytes;
+
+  @override
+  Future<AvatarAssetPair> optimizeAvatarRgba({
+    required Uint8List rgbaBytes,
+    required int width,
+    required int height,
+    int maxDimension = 512,
+    int thumbDimension = 128,
+  }) async => AvatarAssetPair(fullPng: rgbaBytes, thumbPng: rgbaBytes);
+
+  @override
+  Future<AvatarAssetPair> optimizeAvatarPngPair(
+    Uint8List bytes, {
+    int maxDimension = 512,
+    int thumbDimension = 128,
+  }) async => AvatarAssetPair(fullPng: bytes, thumbPng: bytes);
 
   @override
   Future<QrVerificationOutcome> verifySignedQr({
@@ -230,6 +380,25 @@ class _FakeRustApi implements HostelRustApi {
   }
 
   @override
+  Future<DecodedBarcodeFrame?> decodeBgraFrame(
+    Uint8List bgraBytes, {
+    required int width,
+    required int height,
+    required int rowStride,
+    int? cropLeft,
+    int? cropTop,
+    int? cropWidth,
+    int? cropHeight,
+  }) async {
+    decodeBgraCalls++;
+    final handler = onDecodeBgra;
+    if (handler != null) {
+      return handler(bgraBytes, width, height, rowStride);
+    }
+    return null;
+  }
+
+  @override
   Future<void> initOfflineStore({
     required String dbPath,
     required String hexKey,
@@ -244,6 +413,13 @@ class _FakeRustApi implements HostelRustApi {
   }) async => 0;
 
   @override
+  Future<int> upsertOfflineRecordsTyped({
+    required String scope,
+    required String collection,
+    required List<OfflineRecordInput> rows,
+  }) async => 0;
+
+  @override
   Future<String> searchOfflineRecords({
     required String scope,
     required String collection,
@@ -252,7 +428,38 @@ class _FakeRustApi implements HostelRustApi {
   }) async => '[]';
 
   @override
+  Future<List<OfflineRecordHit>> searchOfflineRecordsTyped({
+    required String scope,
+    required String collection,
+    required String query,
+    int limit = 20,
+  }) async => const [];
+
+  @override
+  Future<OfflineRecordHit?> getOfflineRecordExact({
+    required String scope,
+    required String collection,
+    required String recordId,
+  }) async => null;
+
+  @override
+  Future<void> deleteOfflineRecord({
+    required String scope,
+    required String collection,
+    required String recordId,
+  }) async {}
+
+  @override
   Future<void> enqueueOfflineMutation({
+    required String scope,
+    required String opId,
+    required String opType,
+    required String payloadJson,
+    required int createdAtMs,
+  }) async {}
+
+  @override
+  Future<void> replaceOfflineMutation({
     required String scope,
     required String opId,
     required String opType,
@@ -281,6 +488,16 @@ class _FakeRustApi implements HostelRustApi {
     required Uint8List fontRegularBytes,
     required Uint8List fontBoldBytes,
   }) async => Uint8List(0);
+
+  @override
+  Future<Uint8List> buildReceiptPdf({
+    required String receiptJson,
+    required Uint8List fontRegularBytes,
+    required Uint8List fontBoldBytes,
+  }) async => Uint8List(0);
+
+  @override
+  Future<String> exportRentLedgerCsv(List<LedgerCsvRowInput> rows) async => '';
 }
 
 class _FakeScannerController implements GateScannerController {
@@ -443,6 +660,76 @@ void main() {
         findsOneWidget,
       );
       expect(controller.disposed, isFalse);
+    },
+  );
+
+  testWidgets(
+    'routes BGRA8888 GateScannerFrame directly to decodeBgraFrame zero-copy',
+    (tester) async {
+      final controller = _FakeScannerController();
+      final rawBgra = Uint8List.fromList([
+        0,
+        100,
+        200,
+        255,
+        255,
+        255,
+        255,
+        255,
+      ]);
+      Uint8List? seenBytes;
+      int? seenWidth;
+      int? seenHeight;
+      int? seenRowStride;
+      final api = _FakeRustApi(
+        onDecodeBgra: (bytes, width, height, rowStride) async {
+          seenBytes = bytes;
+          seenWidth = width;
+          seenHeight = height;
+          seenRowStride = rowStride;
+          return const DecodedBarcodeFrame(
+            format: 'qr',
+            rawText: 'SN2.bgra.ok',
+          );
+        },
+        onVerify: (_) async => const QrVerificationOutcome(
+          valid: true,
+          reason: 'ok',
+          kind: 'outpass',
+          subjectId: '11111111-1111-4111-8111-111111111111',
+          passId: '22222222-2222-4222-8222-222222222222',
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.light),
+          home: GateScannerScreen(
+            api: api,
+            verifier: OutpassVerifierService(api: api),
+            controller: controller,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      controller.emitFrame(
+        GateScannerFrame.bgra(
+          bgraBytes: rawBgra,
+          width: 2,
+          height: 1,
+          rowStride: 8,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(api.decodeCalls, 0);
+      expect(api.decodeBgraCalls, 1);
+      expect(identical(seenBytes, rawBgra), isTrue);
+      expect(seenWidth, 2);
+      expect(seenHeight, 1);
+      expect(seenRowStride, 8);
+      expect(find.text('Verified Offline'), findsOneWidget);
     },
   );
 
@@ -753,10 +1040,10 @@ void main() {
     },
   );
 
-  test('extractLumaFrameFromCameraImage handles YUV420, BGRA8888, and rejects invalid formats', () {
+  test('extractScannerFrameFromCameraImage handles YUV420, BGRA8888, and rejects invalid formats', () {
     // Empty planes -> null
     expect(
-      extractLumaFrameFromCameraImage(
+      extractScannerFrameFromCameraImage(
         _buildCameraImage(
           platform: TargetPlatform.android,
           rawFormat: 35,
@@ -770,7 +1057,7 @@ void main() {
 
     // Android YUV_420_888 (35) with row stride padding and bytesPerPixel == 1 -> zero copy
     final yuvBytes = Uint8List.fromList(List<int>.generate(2 * 8, (i) => i));
-    final yuvFrame = extractLumaFrameFromCameraImage(
+    final yuvFrame = extractScannerFrameFromCameraImage(
       _buildCameraImage(
         platform: TargetPlatform.android,
         rawFormat: 35,
@@ -782,11 +1069,12 @@ void main() {
       ),
     );
     expect(yuvFrame, isNotNull);
-    expect(identical(yuvFrame!.lumaBytes, yuvBytes), isTrue);
+    expect(yuvFrame!.pixelFormat, GateFramePixelFormat.luma8);
+    expect(identical(yuvFrame.lumaBytes, yuvBytes), isTrue);
     expect(yuvFrame.rowStride, 8);
 
     // YUV_420_888 with null bytesPerPixel also accepted
-    final yuvNullBpp = extractLumaFrameFromCameraImage(
+    final yuvNullBpp = extractScannerFrameFromCameraImage(
       _buildCameraImage(
         platform: TargetPlatform.android,
         rawFormat: 35,
@@ -801,7 +1089,7 @@ void main() {
 
     // YUV_420_888 with bytesPerPixel == 2 rejected
     expect(
-      extractLumaFrameFromCameraImage(
+      extractScannerFrameFromCameraImage(
         _buildCameraImage(
           platform: TargetPlatform.android,
           rawFormat: 35,
@@ -817,7 +1105,7 @@ void main() {
 
     // Short YUV buffer rejected
     expect(
-      extractLumaFrameFromCameraImage(
+      extractScannerFrameFromCameraImage(
         _buildCameraImage(
           platform: TargetPlatform.android,
           rawFormat: 35,
@@ -831,9 +1119,9 @@ void main() {
       isNull,
     );
 
-    // iOS BGRA8888 (1111970369) converts B=0, G=100, R=200 -> (77*200 + 150*100 + 0) >> 8 = 118
+    // iOS BGRA8888 (1111970369) passes plane bytes zero-copy to Rust.
     final bgra = Uint8List.fromList([0, 100, 200, 255, 255, 255, 255, 255]);
-    final bgraFrame = extractLumaFrameFromCameraImage(
+    final bgraFrame = extractScannerFrameFromCameraImage(
       _buildCameraImage(
         platform: TargetPlatform.iOS,
         rawFormat: 1111970369,
@@ -845,12 +1133,13 @@ void main() {
       ),
     );
     expect(bgraFrame, isNotNull);
-    expect(bgraFrame!.rowStride, 2);
-    expect(bgraFrame.lumaBytes, orderedEquals([118, 255]));
+    expect(bgraFrame!.pixelFormat, GateFramePixelFormat.bgra8888);
+    expect(bgraFrame.rowStride, 8);
+    expect(identical(bgraFrame.bgraBytes, bgra), isTrue);
 
     // Unknown single-plane format with wide stride (>= width * 4) MUST be rejected
     expect(
-      extractLumaFrameFromCameraImage(
+      extractScannerFrameFromCameraImage(
         _buildCameraImage(
           platform: TargetPlatform.android,
           rawFormat: 99999,
@@ -1439,6 +1728,210 @@ void main() {
           find.textContaining('22222222-2222-4222-8222-222222222222'),
           findsOneWidget,
         );
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(() async {
+          await client.dispose();
+          transport.close();
+        });
+      }
+    },
+  );
+
+  Future<SupabaseClient> createSignedInTestClient(
+    WidgetTester tester,
+    MockClient transport, {
+    String userId = 'warden-1',
+    String sessionId = 'sess-gate-1',
+  }) async {
+    final client = await createTestClient(tester, transport);
+    String encode(Object value) =>
+        base64Url.encode(utf8.encode(jsonEncode(value)));
+    final token =
+        '${encode({'alg': 'HS256'})}.'
+        '${encode({'iss': 'https://example.supabase.co/auth/v1', 'sub': userId, 'session_id': sessionId, 'exp': 4102444800})}.AA';
+    await tester.runAsync(
+      () => client.auth.setInitialSession(
+        jsonEncode({
+          'access_token': token,
+          'token_type': 'bearer',
+          'user': {'id': userId},
+        }),
+      ),
+    );
+    return client;
+  }
+
+  testWidgets(
+    'allows warden offline check-in for valid SN2 outpass when AppConnectivityScope is offline and rejects Digital ID',
+    (tester) async {
+      final transport = MockClient(
+        (request) async => http.Response('[]', 200, request: request),
+      );
+      final client = await createSignedInTestClient(tester, transport);
+      final fakeStore = _FakeOfflineSyncService();
+      final controller = _FakeScannerController();
+      var kind = 'id';
+      String? passId;
+      final api = _FakeRustApi(
+        onVerify: (_) async => QrVerificationOutcome(
+          valid: true,
+          reason: 'ok',
+          kind: kind,
+          subjectId: '11111111-1111-4111-8111-111111111111',
+          passId: passId,
+        ),
+      );
+      final connectivity = AppConnectivity(
+        check: () async => [ConnectivityResult.none],
+        changes: const Stream.empty(),
+      );
+      connectivity.start();
+      await tester.pump();
+      final expectedScope = StudentReadCache.scopeFor(
+        client.auth.currentSession,
+      )!;
+
+      try {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            home: AppConnectivityScope(
+              connectivity: connectivity,
+              child: GateScannerScreen(
+                api: api,
+                verifier: OutpassVerifierService(api: api),
+                controller: controller,
+                client: client,
+                offlineSyncService: fakeStore,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Digital ID (`kind == 'id'`) cannot be marked completed.
+        await tester.enterText(
+          find.byKey(const ValueKey('manual-token-input')),
+          'SN2.id.sig',
+        );
+        await tester.ensureVisible(find.text('Verify Code'));
+        await tester.tap(find.text('Verify Code'));
+        await tester.pumpAndSettle();
+        expect(find.text('Verified Offline'), findsOneWidget);
+        expect(find.text('Mark Completed'), findsNothing);
+
+        // Valid SN2 outpass while offline exposes Mark Completed even with _onlinePass == null.
+        kind = 'outpass';
+        passId = '22222222-2222-4222-8222-222222222222';
+        await tester.enterText(
+          find.byKey(const ValueKey('manual-token-input')),
+          'SN2.outpass.sig',
+        );
+        await tester.ensureVisible(find.text('Verify Code'));
+        await tester.tap(find.text('Verify Code'));
+        await tester.pumpAndSettle();
+        expect(find.text('Verified Offline'), findsOneWidget);
+        expect(find.text('Mark Completed'), findsOneWidget);
+
+        await tester.ensureVisible(find.text('Mark Completed'));
+        await tester.tap(find.text('Mark Completed'));
+        await tester.pumpAndSettle();
+
+        expect(fakeStore.enqueued, hasLength(1));
+        expect(fakeStore.enqueued.single.scope, expectedScope);
+        expect(
+          fakeStore.enqueued.single.opId,
+          'gate_complete:22222222-2222-4222-8222-222222222222',
+        );
+        expect(fakeStore.enqueued.single.opType, 'gate_pass_complete');
+        expect(fakeStore.enqueued.single.payload, {
+          'pass_id': '22222222-2222-4222-8222-222222222222',
+        });
+        expect(
+          find.text('Saved offline — will sync when online'),
+          findsAtLeastNWidgets(1),
+        );
+        expect(find.text('Mark Completed'), findsNothing);
+        expect(tester.takeException(), isNull);
+      } finally {
+        connectivity.dispose();
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(() async {
+          await client.dispose();
+          transport.close();
+        });
+      }
+    },
+  );
+
+  testWidgets(
+    'queues gate_pass_complete when Look Up Online or Mark Completed hits transport failure',
+    (tester) async {
+      final transport = MockClient((request) async {
+        throw http.ClientException('socket closed');
+      });
+      final client = await createSignedInTestClient(tester, transport);
+      final fakeStore = _FakeOfflineSyncService();
+      final controller = _FakeScannerController();
+      final api = _FakeRustApi(
+        onVerify: (_) async => const QrVerificationOutcome(
+          valid: true,
+          reason: 'ok',
+          kind: 'outpass',
+          subjectId: '11111111-1111-4111-8111-111111111111',
+          passId: '33333333-3333-4333-8333-333333333333',
+        ),
+      );
+
+      try {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            home: GateScannerScreen(
+              api: api,
+              verifier: OutpassVerifierService(api: api),
+              controller: controller,
+              client: client,
+              offlineSyncService: fakeStore,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const ValueKey('manual-token-input')),
+          'SN2.timeout.sig',
+        );
+        await tester.ensureVisible(find.text('Verify Code'));
+        await tester.tap(find.text('Verify Code'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Mark Completed'), findsNothing);
+
+        await tester.ensureVisible(find.text('Look Up Online'));
+        await tester.tap(find.text('Look Up Online'));
+        await tester.pumpAndSettle();
+
+        // Lookup failed with transport error -> offline check-in CTA is unlocked.
+        expect(find.text('Mark Completed'), findsOneWidget);
+
+        await tester.ensureVisible(find.text('Mark Completed'));
+        await tester.tap(find.text('Mark Completed'));
+        await tester.pumpAndSettle();
+
+        expect(fakeStore.enqueued, hasLength(1));
+        expect(
+          fakeStore.enqueued.single.opId,
+          'gate_complete:33333333-3333-4333-8333-333333333333',
+        );
+        expect(fakeStore.enqueued.single.opType, 'gate_pass_complete');
+        expect(
+          find.text('Saved offline — will sync when online'),
+          findsAtLeastNWidgets(1),
+        );
+        expect(find.text('Mark Completed'), findsNothing);
+        expect(tester.takeException(), isNull);
       } finally {
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.runAsync(() async {

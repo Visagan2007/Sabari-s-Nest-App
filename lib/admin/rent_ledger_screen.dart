@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -15,6 +16,7 @@ import '../core/state/refresh_coordinator.dart';
 import '../core/theme/app_theme.dart';
 import '../core/theme/motion.dart';
 import '../shared/widgets/app_state_widgets.dart';
+import 'rent/rent_ledger_csv_service.dart';
 import 'rent/rent_ledger_dialogs.dart';
 import 'rent/rent_ledger_models.dart';
 import 'rent/rent_ledger_pdf_service.dart';
@@ -26,10 +28,12 @@ class RentLedgerScreen extends StatefulWidget {
     super.key,
     @visibleForTesting this.adminActionsBus,
     @visibleForTesting this.offlineSyncService,
+    @visibleForTesting this.csvFileSaver,
   });
 
   final AdminActionsBus? adminActionsBus;
   final OfflineSyncService? offlineSyncService;
+  final CsvFileSaver? csvFileSaver;
 
   @override
   State<RentLedgerScreen> createState() => _RentLedgerScreenState();
@@ -59,6 +63,7 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
       _requiresFinanceRefresh ||
       !_loadState.hasLoaded;
   bool _isSaving = false;
+  bool _isExportingCsv = false;
   late final _refresh = RefreshCoordinator(_loadData);
   RealtimeChannel? _realtimeChannel;
   StreamSubscription<AdminAction>? _adminSub;
@@ -539,6 +544,90 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
     }
   }
 
+  Future<void> _exportLedgerCsv() async {
+    if (_isExportingCsv) return;
+    setState(() => _isExportingCsv = true);
+    final monthLabel = _currentMonthStr;
+    final residents = [..._residents];
+    final invoices = {..._currentMonthInvoices};
+    try {
+      final prepared = await RentLedgerCsvService.prepareCsv(
+        monthLabel: monthLabel,
+        residents: residents,
+        invoicesByResidentId: invoices,
+      );
+      if (!mounted) return;
+
+      final saveOutcome = await RentLedgerCsvService.trySaveCsv(
+        filename: prepared.filename,
+        csvContent: prepared.csv,
+        fileSaver: widget.csvFileSaver,
+      );
+      if (!mounted) return;
+
+      var copied = false;
+      Object? clipboardError;
+      try {
+        await Clipboard.setData(ClipboardData(text: prepared.csv));
+        copied = true;
+      } catch (error) {
+        clipboardError = error;
+      }
+      if (!mounted) return;
+
+      final savedPath = saveOutcome.savedPath;
+      final saveError = saveOutcome.saveError;
+      final count = prepared.rowCount;
+      final noun = 'resident${count == 1 ? '' : 's'}';
+
+      if (!copied && savedPath == null) {
+        ScaffoldMessenger.of(context).hideCurrentSnackBar();
+        showActionFailure(
+          context,
+          clipboardError ?? saveError ?? StateError('CSV export failed.'),
+          fallback: 'Could not export monthly CSV ledger.',
+        );
+        return;
+      }
+
+      final String message;
+      if (copied && saveError == null) {
+        final savedNote = savedPath != null ? ' and saved to $savedPath' : '';
+        message = 'Exported $count $noun CSV (copied to clipboard$savedNote).';
+      } else if (copied && saveError != null) {
+        message =
+            'Copied $count $noun CSV to clipboard, but could not save file to disk.';
+      } else {
+        message =
+            'Saved $count $noun CSV to $savedPath, but could not copy to clipboard.';
+      }
+
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(message),
+            behavior: SnackBarBehavior.floating,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+            ),
+          ),
+        );
+    } catch (error) {
+      if (mounted) {
+        showActionFailure(
+          context,
+          error,
+          fallback: 'Could not export monthly CSV ledger.',
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isExportingCsv = false);
+      }
+    }
+  }
+
   Future<void> _editFinancesImpl(
     String residentId,
     String name,
@@ -963,6 +1052,10 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
                               onRefresh: _fetchData,
                               onGenerateMissing: _generateAllMissingInvoices,
                               onExportPdf: _exportLedgerPdf,
+                              onExportCsv: _isExportingCsv
+                                  ? null
+                                  : _exportLedgerCsv,
+                              csvExportDisabled: _isExportingCsv,
                             ),
                           ),
                         ),

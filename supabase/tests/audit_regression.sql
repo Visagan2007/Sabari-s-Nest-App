@@ -171,12 +171,19 @@ SELECT audit_tests.assert((SELECT status='rejected' FROM public.outpasses),'resi
 SELECT audit_tests.reject('INSERT INTO public.outpasses(student_id,destination,status,departure_time,return_time) VALUES(auth.uid(),''Library'',''approved'',now()+interval ''1 hour'',now()+interval ''2 hours'')','42501','preapproved pass insert blocked');
 SELECT audit_tests.reject('INSERT INTO public.outpasses(student_id,destination,departure_time,return_time) VALUES(auth.uid(),''Library'',now(),now())','42501','zero duration request blocked');
 
--- Avatar INSERT and UPDATE are both required for upsert.
+-- Avatar INSERT and UPDATE are both required for upsert (full + 128px thumb).
 INSERT INTO storage.objects(bucket_id,name) VALUES('avatars',auth.uid()::text||'_avatar.png');
 INSERT INTO storage.objects(bucket_id,name) VALUES('avatars',auth.uid()::text||'_avatar.png')
 ON CONFLICT(bucket_id,name) DO UPDATE SET name=excluded.name;
-SELECT audit_tests.assert((SELECT count(*)=1 FROM storage.objects),'avatar upsert works');
+INSERT INTO storage.objects(bucket_id,name) VALUES('avatars',auth.uid()::text||'_avatar_thumb.png');
+INSERT INTO storage.objects(bucket_id,name) VALUES('avatars',auth.uid()::text||'_avatar_thumb.png')
+ON CONFLICT(bucket_id,name) DO UPDATE SET name=excluded.name;
+SELECT audit_tests.assert((SELECT count(*)=2 FROM storage.objects),'avatar full and thumb upsert works');
 SELECT audit_tests.reject('INSERT INTO storage.objects(bucket_id,name) VALUES(''avatars'',''00000000-0000-0000-0000-000000000002_avatar.png'')','42501','other avatar write blocked');
+SELECT audit_tests.reject('INSERT INTO storage.objects(bucket_id,name) VALUES(''avatars'',''00000000-0000-0000-0000-000000000002_avatar_thumb.png'')','42501','other avatar thumb write blocked');
+SELECT audit_tests.reject('INSERT INTO storage.objects(bucket_id,name) VALUES(''avatars'',auth.uid()::text||''_arbitrary.png'')','42501','arbitrary avatar filename blocked');
+DELETE FROM storage.objects WHERE bucket_id='avatars' AND name=auth.uid()::text||'_avatar_thumb.png';
+SELECT audit_tests.assert((SELECT count(*)=1 FROM storage.objects),'own avatar thumb delete works');
 
 -- UTC connection uses exactly the same IST cutoff rules as an IST connection.
 SET LOCAL TIME ZONE 'UTC';
@@ -592,6 +599,205 @@ SELECT audit_tests.assert(
       AND qr_signature = 'ed25519-sig-b64' AND signed_kid = 'k-active-1'
   ),
   'service_role writes outpass signature metadata'
+);
+RESET ROLE;
+
+-- ============================================================================
+-- Task 8: private.outpass_signing_queue trigger, deduplication, cascade, and isolation
+-- ============================================================================
+SELECT audit_tests.assert(
+  EXISTS (
+    SELECT 1 FROM pg_trigger t
+    JOIN pg_class c ON c.oid = t.tgrelid
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public' AND c.relname = 'outpasses'
+      AND t.tgname = 'trg_outpasses_enqueue_signing'
+      AND NOT t.tgisinternal
+  )
+  AND pg_get_functiondef('private.enqueue_outpass_signing()'::regprocedure) ILIKE '%outpass_sign_wakeup%',
+  'trg_outpasses_enqueue_signing installed and emits outpass_sign_wakeup'
+);
+
+-- Seed an isolated approved resident for outpass signing queue tests.
+INSERT INTO auth.users(id,raw_user_meta_data) VALUES
+('00000000-0000-0000-0000-000000000007','{"name":"Outpass Signing Resident","role":"student"}');
+UPDATE public.profiles SET is_approved = true WHERE id = '00000000-0000-0000-0000-000000000007';
+
+-- Unprivileged roles have zero privileges on private.outpass_signing_queue and its trigger function.
+SELECT audit_tests.assert(
+  NOT has_table_privilege('anon', 'private.outpass_signing_queue', 'SELECT')
+  AND NOT has_table_privilege('authenticated', 'private.outpass_signing_queue', 'SELECT')
+  AND NOT has_table_privilege('authenticated', 'private.outpass_signing_queue', 'INSERT')
+  AND NOT has_table_privilege('authenticated', 'private.outpass_signing_queue', 'UPDATE')
+  AND NOT has_table_privilege('authenticated', 'private.outpass_signing_queue', 'DELETE'),
+  'anon and authenticated have zero table privileges on private.outpass_signing_queue'
+);
+
+SET LOCAL ROLE authenticated;
+SET LOCAL request.jwt.claim.sub = '00000000-0000-0000-0000-000000000007';
+SELECT audit_tests.reject(
+  $$SELECT 1 FROM private.outpass_signing_queue$$,
+  '42501',
+  'authenticated resident cannot read private.outpass_signing_queue'
+);
+SELECT audit_tests.reject(
+  $$INSERT INTO private.outpass_signing_queue(outpass_id,student_id) VALUES('20000000-0000-0000-0000-000000000088',auth.uid())$$,
+  '42501',
+  'authenticated resident cannot insert private.outpass_signing_queue'
+);
+SELECT audit_tests.reject(
+  $$SELECT private.enqueue_outpass_signing()$$,
+  '42501',
+  'authenticated resident cannot execute private.enqueue_outpass_signing'
+);
+
+RESET ROLE;
+SET LOCAL ROLE anon;
+SET LOCAL request.jwt.claim.sub = '';
+SELECT audit_tests.reject(
+  $$SELECT 1 FROM private.outpass_signing_queue$$,
+  '42501',
+  'anon cannot read private.outpass_signing_queue'
+);
+
+-- Pending outpass does not enqueue; approving unsigned future outpass enqueues exactly 1 pending row.
+RESET ROLE;
+INSERT INTO public.outpasses(id,student_id,destination,departure_time,return_time,status) VALUES
+('20000000-0000-0000-0000-000000000089','00000000-0000-0000-0000-000000000007','Airport',now()+interval '1 hour',now()+interval '4 hours','pending');
+SELECT audit_tests.assert(
+  NOT EXISTS (
+    SELECT 1 FROM private.outpass_signing_queue
+    WHERE outpass_id = '20000000-0000-0000-0000-000000000089'
+  ),
+  'pending outpass insert does not enqueue signing work'
+);
+
+UPDATE public.outpasses
+SET status = 'approved'
+WHERE id = '20000000-0000-0000-0000-000000000089';
+SELECT audit_tests.assert(
+  (SELECT count(*) = 1 FROM private.outpass_signing_queue
+   WHERE outpass_id = '20000000-0000-0000-0000-000000000089'
+     AND student_id = '00000000-0000-0000-0000-000000000007'
+     AND status = 'pending'
+     AND attempts = 0),
+  'approving unsigned outpass enqueues exactly one pending signing row'
+);
+
+-- Repeated approved updates before or after signing never duplicate or reset signed rows.
+UPDATE public.outpasses
+SET destination = 'Airport Terminal 2', status = 'approved'
+WHERE id = '20000000-0000-0000-0000-000000000089';
+SELECT audit_tests.assert(
+  (SELECT count(*) = 1 FROM private.outpass_signing_queue
+   WHERE outpass_id = '20000000-0000-0000-0000-000000000089'),
+  'repeated approved update before signing does not duplicate queue row'
+);
+
+SET LOCAL ROLE service_role;
+UPDATE public.outpasses
+SET qr_code_data = 'SN2.mock.sig', qr_signature = 'sig', signed_kid = 'k-active-1'
+WHERE id = '20000000-0000-0000-0000-000000000089';
+UPDATE private.outpass_signing_queue
+SET status = 'signed', leased_until = NULL
+WHERE outpass_id = '20000000-0000-0000-0000-000000000089';
+UPDATE public.outpasses
+SET destination = 'Airport Terminal 3', status = 'approved'
+WHERE id = '20000000-0000-0000-0000-000000000089';
+SELECT audit_tests.assert(
+  (SELECT count(*) = 1 AND bool_and(status = 'signed')
+   FROM private.outpass_signing_queue
+   WHERE outpass_id = '20000000-0000-0000-0000-000000000089'),
+  'updating already-signed approved outpass does not re-enqueue'
+);
+
+-- Deleting outpass cascades cleanly to private.outpass_signing_queue.
+DELETE FROM public.outpasses WHERE id = '20000000-0000-0000-0000-000000000089';
+SELECT audit_tests.assert(
+  NOT EXISTS (
+    SELECT 1 FROM private.outpass_signing_queue
+    WHERE outpass_id = '20000000-0000-0000-0000-000000000089'
+  ),
+  'deleting outpass cascades to private.outpass_signing_queue'
+);
+RESET ROLE;
+
+-- ============================================================================
+-- Task 9: private.scheduler_sent_markers isolation and idempotent dedup
+-- ============================================================================
+SELECT audit_tests.assert(
+  NOT has_table_privilege('anon', 'private.scheduler_sent_markers', 'SELECT')
+  AND NOT has_table_privilege('anon', 'private.scheduler_sent_markers', 'INSERT')
+  AND NOT has_table_privilege('anon', 'private.scheduler_sent_markers', 'UPDATE')
+  AND NOT has_table_privilege('anon', 'private.scheduler_sent_markers', 'DELETE')
+  AND NOT has_table_privilege('authenticated', 'private.scheduler_sent_markers', 'SELECT')
+  AND NOT has_table_privilege('authenticated', 'private.scheduler_sent_markers', 'INSERT')
+  AND NOT has_table_privilege('authenticated', 'private.scheduler_sent_markers', 'UPDATE')
+  AND NOT has_table_privilege('authenticated', 'private.scheduler_sent_markers', 'DELETE'),
+  'anon and authenticated have zero table privileges on private.scheduler_sent_markers'
+);
+
+SET LOCAL ROLE authenticated;
+SET LOCAL request.jwt.claim.sub = '00000000-0000-0000-0000-000000000007';
+SELECT audit_tests.reject(
+  $$SELECT 1 FROM private.scheduler_sent_markers$$,
+  '42501',
+  'authenticated resident cannot read private.scheduler_sent_markers'
+);
+SELECT audit_tests.reject(
+  $$INSERT INTO private.scheduler_sent_markers(marker_key) VALUES('rent_due:test:2099-02-08')$$,
+  '42501',
+  'authenticated resident cannot insert private.scheduler_sent_markers'
+);
+
+RESET ROLE;
+SET LOCAL ROLE anon;
+SET LOCAL request.jwt.claim.sub = '';
+SELECT audit_tests.reject(
+  $$SELECT 1 FROM private.scheduler_sent_markers$$,
+  '42501',
+  'anon cannot read private.scheduler_sent_markers'
+);
+SELECT audit_tests.reject(
+  $$INSERT INTO private.scheduler_sent_markers(marker_key) VALUES('rent_due:test:2099-02-08')$$,
+  '42501',
+  'anon cannot insert private.scheduler_sent_markers'
+);
+
+RESET ROLE;
+SET LOCAL ROLE service_role;
+WITH first_claim AS (
+  INSERT INTO private.scheduler_sent_markers(marker_key)
+  VALUES ('rent_due:20000000-0000-0000-0000-000000000099:2099-02-08')
+  ON CONFLICT (marker_key) DO NOTHING
+  RETURNING marker_key
+)
+SELECT audit_tests.assert(
+  (SELECT count(*) = 1 FROM first_claim),
+  'service_role claims fresh scheduler_sent_markers key'
+);
+
+WITH duplicate_claim AS (
+  INSERT INTO private.scheduler_sent_markers(marker_key)
+  VALUES ('rent_due:20000000-0000-0000-0000-000000000099:2099-02-08')
+  ON CONFLICT (marker_key) DO NOTHING
+  RETURNING marker_key
+)
+SELECT audit_tests.assert(
+  (SELECT count(*) = 0 FROM duplicate_claim)
+  AND (SELECT count(*) = 1 FROM private.scheduler_sent_markers
+       WHERE marker_key = 'rent_due:20000000-0000-0000-0000-000000000099:2099-02-08'),
+  'duplicate scheduler_sent_markers insert is ignored idempotently'
+);
+
+DELETE FROM private.scheduler_sent_markers
+WHERE marker_key = 'rent_due:20000000-0000-0000-0000-000000000099:2099-02-08';
+SELECT audit_tests.assert(
+  NOT EXISTS (
+    SELECT 1 FROM private.scheduler_sent_markers
+    WHERE marker_key = 'rent_due:20000000-0000-0000-0000-000000000099:2099-02-08'
+  ),
+  'service_role deletes scheduler_sent_markers key cleanly'
 );
 RESET ROLE;
 

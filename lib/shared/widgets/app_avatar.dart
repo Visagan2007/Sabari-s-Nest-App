@@ -4,9 +4,10 @@ import '../../core/network/external_uri.dart';
 
 /// A fixed-size avatar with a bounded decode and a persistent initial fallback.
 ///
-/// Decode dimensions are physical pixels (logical diameter times DPR). They
-/// affect decoded image memory, not download size; the server can supply a
-/// thumbnail URL when bandwidth also needs to be bounded.
+/// Decode dimensions are physical pixels (logical diameter times DPR). When
+/// the URL advertises `has_thumb=1` and the target size fits within 128px,
+/// [resolveAvatarUri] automatically fetches the sibling `*_avatar_thumb.png`
+/// object to keep list scrolling bandwidth and memory small.
 class AppAvatar extends StatelessWidget {
   const AppAvatar({
     super.key,
@@ -21,6 +22,22 @@ class AppAvatar extends StatelessWidget {
     this.semanticLabel,
   }) : assert(radius > 0);
 
+  /// Rewrites `*_avatar.png` to `*_avatar_thumb.png` strictly when
+  /// [targetPixels] fits inside the 128px thumbnail and [uri] carries
+  /// `has_thumb=1`.
+  static Uri resolveAvatarUri(Uri uri, double targetPixels) {
+    if (targetPixels > 128 || uri.queryParameters['has_thumb'] != '1') {
+      return uri;
+    }
+    const suffix = '_avatar.png';
+    if (!uri.path.endsWith(suffix)) {
+      return uri;
+    }
+    final thumbPath =
+        '${uri.path.substring(0, uri.path.length - suffix.length)}_avatar_thumb.png';
+    return uri.replace(path: thumbPath);
+  }
+
   final String? imageUrl;
   final String name;
   final double radius;
@@ -33,10 +50,13 @@ class AppAvatar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final uri = parseHttpsUri(imageUrl);
+    final rawUri = parseHttpsUri(imageUrl);
     final pixels = (radius * 2 * MediaQuery.devicePixelRatioOf(context))
         .ceil()
         .clamp(1, 1024);
+    final uri = rawUri == null
+        ? null
+        : resolveAvatarUri(rawUri, pixels.toDouble());
     final trimmed = name.trim();
     final initial = trimmed.isEmpty
         ? fallback

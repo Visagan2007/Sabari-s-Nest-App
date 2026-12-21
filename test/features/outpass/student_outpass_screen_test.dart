@@ -6,9 +6,11 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hostel_admin/core/services/time_service.dart';
 import 'package:hostel_admin/core/theme/app_theme.dart';
+import 'package:hostel_admin/features/outpass/outpass_active_pass_view.dart';
 import 'package:hostel_admin/features/outpass/student_outpass_screen.dart';
 import 'package:hostel_admin/shared/widgets/app_avatar.dart';
 import 'package:hostel_admin/shared/widgets/app_state_widgets.dart';
+import 'package:hostel_admin/shared/widgets/barcode_painter.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
@@ -921,4 +923,86 @@ void main() {
       });
     }
   });
+
+  testWidgets(
+    'activeQuery selects qr_code_data, qr_signature, signed_kid and renders signed SN2 pass',
+    (tester) async {
+      TimeService.configureForTesting(
+        clock: () => DateTime.utc(2026, 10, 12, 4, 30),
+      );
+      final signedToken =
+          'SN2.${base64UrlEncode(utf8.encode(jsonEncode({'v': 2, 'kind': 'outpass', 'sub': residentId, 'pass_id': 'signed-pass-1', 'kid': 'k-1', 'nbf': 1760000000, 'exp': 1760050000}))).replaceAll('=', '')}.mocksig';
+      String? activeSelectParam;
+
+      final transport = await initSupabase(tester, (request) async {
+        if (request.url.path.endsWith('/profiles')) {
+          return jsonResponse(request, {
+            'name': 'Resident Student',
+            'role': 'student',
+            'room_no': '101',
+            'bed_no': '1',
+            'avatar_url': null,
+          });
+        }
+        if (request.url.path.endsWith('/outpasses')) {
+          final orParam = request.url.queryParameters['or'] ?? '';
+          if (orParam.contains('pending')) {
+            activeSelectParam = request.url.queryParameters['select'];
+            return jsonResponse(request, [
+              {
+                'id': 'signed-pass-1',
+                'student_id': residentId,
+                'status': 'approved',
+                'destination': 'City Mall',
+                'purpose': 'Errands',
+                'leave_type': 'Day Out',
+                'departure_time': '2026-10-12T06:00:00Z',
+                'return_time': '2026-10-12T15:30:00Z',
+                'created_at': '2026-10-12T04:00:00Z',
+                'qr_code_data': signedToken,
+                'qr_signature': 'mocksig',
+                'signed_kid': 'k-1',
+              },
+            ]);
+          }
+          return jsonResponse(request, <Object>[]);
+        }
+        return jsonResponse(request, <Object>[]);
+      });
+
+      try {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            home: const StudentOutpassScreen(),
+          ),
+        );
+        await waitUntil(
+          tester,
+          () => find
+              .byKey(const ValueKey('outpass-signed-qr-code'))
+              .evaluate()
+              .isNotEmpty,
+        );
+
+        expect(activeSelectParam, isNotNull);
+        expect(activeSelectParam, contains('qr_code_data'));
+        expect(activeSelectParam, contains('qr_signature'));
+        expect(activeSelectParam, contains('signed_kid'));
+
+        final view = tester.widget<OutpassActivePassView>(
+          find.byType(OutpassActivePassView),
+        );
+        expect(view.activePass['qr_code_data'], signedToken);
+        final qrPaint = tester.widget<CustomPaint>(
+          find.byKey(const ValueKey('outpass-signed-qr-code')),
+        );
+        expect((qrPaint.painter as EncodedBarcodePainter).data, signedToken);
+        expect(find.text('Tap QR to enlarge for gate scanner'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await disposeSupabase(tester, transport);
+      }
+    },
+  );
 }

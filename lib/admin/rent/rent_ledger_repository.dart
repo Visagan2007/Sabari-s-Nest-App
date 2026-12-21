@@ -14,9 +14,9 @@ class RentLedgerRepository {
   static const _maxRows = 1000;
 
   static const _extendedRentColumns =
-      'id, resident_id, amount_due, amount_paid, status, room_rent, mess_charges, payment_method, upi_reference, created_at';
+      'id, resident_id, amount_due, amount_paid, due_date, status, room_rent, mess_charges, payment_method, upi_reference, created_at';
   static const _legacyRentColumns =
-      'id, resident_id, amount_due, amount_paid, status, created_at';
+      'id, resident_id, amount_due, amount_paid, due_date, status, created_at';
 
   bool _isMissingColumn(PostgrestException error) => error.code == '42703';
 

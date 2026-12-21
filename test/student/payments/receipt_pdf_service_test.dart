@@ -3,15 +3,211 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hostel_admin/core/native/hostel_rust_bridge.dart';
 import 'package:hostel_admin/core/services/time_service.dart';
 import 'package:hostel_admin/student/payments/payments_models.dart';
 import 'package:hostel_admin/student/payments/receipt_pdf_service.dart';
+
+class _RecordingReceiptRustApi implements HostelRustApi {
+  _RecordingReceiptRustApi({
+    required this.isNativeAvailable,
+    bool? isComputeAvailable,
+    bool? isOfflineStoreAvailable,
+    this.shouldThrow = false,
+  }) : isComputeAvailable = isComputeAvailable ?? isNativeAvailable,
+       isOfflineStoreAvailable = isOfflineStoreAvailable ?? isNativeAvailable;
+
+  @override
+  final bool isNativeAvailable;
+  @override
+  final bool isComputeAvailable;
+  @override
+  final bool isOfflineStoreAvailable;
+  final bool shouldThrow;
+
+  @override
+  Future<bool> ensureComputeAvailable() async => isComputeAvailable;
+
+  int buildReceiptPdfCalls = 0;
+  String? lastReceiptJson;
+  int? lastRegularFontLength;
+  int? lastBoldFontLength;
+
+  final Uint8List sentinelPdf = Uint8List.fromList(
+    ascii.encode('%PDF-1.7\n%rust-receipt-sentinel\n%%EOF\n'),
+  );
+
+  @override
+  Future<Uint8List> buildReceiptPdf({
+    required String receiptJson,
+    required Uint8List fontRegularBytes,
+    required Uint8List fontBoldBytes,
+  }) async {
+    buildReceiptPdfCalls++;
+    lastReceiptJson = receiptJson;
+    lastRegularFontLength = fontRegularBytes.length;
+    lastBoldFontLength = fontBoldBytes.length;
+    if (shouldThrow) {
+      throw StateError('Simulated native receipt PDF error');
+    }
+    return sentinelPdf;
+  }
+
+  @override
+  Future<String> exportRentLedgerCsv(List<LedgerCsvRowInput> rows) async => '';
+
+  @override
+  Future<String> ping() async => 'hostel_core:fake:0.1.0';
+
+  @override
+  Future<Uint8List> optimizeAvatarPng(
+    Uint8List bytes, {
+    int maxDimension = 512,
+  }) async => bytes;
+
+  @override
+  Future<AvatarAssetPair> optimizeAvatarRgba({
+    required Uint8List rgbaBytes,
+    required int width,
+    required int height,
+    int maxDimension = 512,
+    int thumbDimension = 128,
+  }) async => AvatarAssetPair(fullPng: rgbaBytes, thumbPng: rgbaBytes);
+
+  @override
+  Future<AvatarAssetPair> optimizeAvatarPngPair(
+    Uint8List bytes, {
+    int maxDimension = 512,
+    int thumbDimension = 128,
+  }) async => AvatarAssetPair(fullPng: bytes, thumbPng: bytes);
+
+  @override
+  Future<QrVerificationOutcome> verifySignedQr({
+    required String token,
+    required List<QrPublicKeyEntry> keys,
+    List<String> revokedIds = const [],
+    required int nowUnixS,
+    int maxSkewS = 60,
+  }) async =>
+      const QrVerificationOutcome(valid: false, reason: 'native_unavailable');
+
+  @override
+  Future<DecodedBarcodeFrame?> decodeLumaFrame(
+    Uint8List lumaBytes, {
+    required int width,
+    required int height,
+    required int rowStride,
+  }) async => null;
+
+  @override
+  Future<DecodedBarcodeFrame?> decodeBgraFrame(
+    Uint8List bgraBytes, {
+    required int width,
+    required int height,
+    required int rowStride,
+    int? cropLeft,
+    int? cropTop,
+    int? cropWidth,
+    int? cropHeight,
+  }) async => null;
+
+  @override
+  Future<void> initOfflineStore({
+    required String dbPath,
+    required String hexKey,
+    required String accountScope,
+  }) async {}
+
+  @override
+  Future<int> upsertOfflineRecords({
+    required String scope,
+    required String collection,
+    required String rowsJson,
+  }) async => 0;
+
+  @override
+  Future<int> upsertOfflineRecordsTyped({
+    required String scope,
+    required String collection,
+    required List<OfflineRecordInput> rows,
+  }) async => 0;
+
+  @override
+  Future<String> searchOfflineRecords({
+    required String scope,
+    required String collection,
+    required String query,
+    int limit = 20,
+  }) async => '[]';
+
+  @override
+  Future<List<OfflineRecordHit>> searchOfflineRecordsTyped({
+    required String scope,
+    required String collection,
+    required String query,
+    int limit = 20,
+  }) async => const [];
+
+  @override
+  Future<OfflineRecordHit?> getOfflineRecordExact({
+    required String scope,
+    required String collection,
+    required String recordId,
+  }) async => null;
+
+  @override
+  Future<void> deleteOfflineRecord({
+    required String scope,
+    required String collection,
+    required String recordId,
+  }) async {}
+
+  @override
+  Future<void> enqueueOfflineMutation({
+    required String scope,
+    required String opId,
+    required String opType,
+    required String payloadJson,
+    required int createdAtMs,
+  }) async {}
+
+  @override
+  Future<void> replaceOfflineMutation({
+    required String scope,
+    required String opId,
+    required String opType,
+    required String payloadJson,
+    required int createdAtMs,
+  }) async {}
+
+  @override
+  Future<String> peekOfflineMutations({
+    required String scope,
+    int limit = 50,
+  }) async => '[]';
+
+  @override
+  Future<void> ackOfflineMutation({
+    required String scope,
+    required String opId,
+  }) async {}
+
+  @override
+  Future<void> wipeOfflineScope({required String scope}) async {}
+
+  @override
+  Future<Uint8List> buildBulkRentLedgerPdf({
+    required String reportJson,
+    required Uint8List fontRegularBytes,
+    required Uint8List fontBoldBytes,
+  }) async => sentinelPdf;
+}
 
 List<String> _decodedPdfStreams(Uint8List bytes) {
   final pdf = latin1.decode(bytes);
   final streams = <String>[];
   for (final match in RegExp(
-    r'stream\n([\s\S]*?)\nendstream',
+    r'stream\r?\n([\s\S]*?)\r?\nendstream',
   ).allMatches(pdf)) {
     final raw = latin1.encode(match.group(1)!);
     try {
@@ -253,6 +449,99 @@ void main() {
     expect(partialText, contains('PARTIAL'));
     expect(partialText, contains('Amount received'));
     expect(partialText, contains('Rs. 5,000'));
+  });
+
+  test('delegates to HostelRustApi.buildReceiptPdf when native is available and fonts load', () async {
+    TimeService.configureForTesting(
+      clock: () => DateTime.utc(2026, 10, 15, 6, 0),
+    );
+    final fakeApi = _RecordingReceiptRustApi(isNativeAvailable: true);
+    final invoice = RentInvoice.fromJson(const {
+      'id': 'inv-rust-01',
+      'amount_due': 9000,
+      'amount_paid': 1000,
+      'status': 'partial',
+      'month_year': 'October 2026',
+      'due_date': '2026-10-05',
+      'room_rent': 7000,
+      'mess_charges': 2000,
+    });
+    const resident = ResidentProfile(
+      name: 'Asha Rao',
+      roomNo: '101',
+      bedNo: 'A',
+    );
+
+    final bytes = await ReceiptPdfService.build(
+      invoice,
+      resident,
+      api: fakeApi,
+    );
+    expect(fakeApi.buildReceiptPdfCalls, 1);
+    expect(bytes, fakeApi.sentinelPdf);
+    expect(fakeApi.lastRegularFontLength, greaterThan(100000));
+    expect(fakeApi.lastBoldFontLength, greaterThan(100000));
+    final payload =
+        jsonDecode(fakeApi.lastReceiptJson!) as Map<String, dynamic>;
+    expect(payload['status_label'], 'OVERDUE');
+    expect(payload['has_breakdown'], isTrue);
+    expect(payload['total_value_text'], contains('₹'));
+    expect(payload['qr_data'], startsWith('upi://pay?'));
+
+    // Web/unavailable skips Rust and falls back to Dart PDF.
+    final webApi = _RecordingReceiptRustApi(isNativeAvailable: false);
+    final webBytes = await ReceiptPdfService.build(
+      invoice,
+      resident,
+      api: webApi,
+    );
+    expect(webApi.buildReceiptPdfCalls, 0);
+    expect(latin1.decode(webBytes).startsWith('%PDF-'), isTrue);
+
+    // Native throw falls back transparently to Dart PDF.
+    final failingApi = _RecordingReceiptRustApi(
+      isNativeAvailable: true,
+      shouldThrow: true,
+    );
+    final fallbackBytes = await ReceiptPdfService.build(
+      invoice,
+      resident,
+      api: failingApi,
+    );
+    expect(failingApi.buildReceiptPdfCalls, 1);
+    expect(fallbackBytes, isNot(equals(failingApi.sentinelPdf)));
+    expect(latin1.decode(fallbackBytes).startsWith('%PDF-'), isTrue);
+
+    // Web WASM profile (compute true, offline store false) delegates to Rust.
+    ReceiptPdfService.resetForTesting();
+    final wasmApi = _RecordingReceiptRustApi(
+      isNativeAvailable: false,
+      isComputeAvailable: true,
+      isOfflineStoreAvailable: false,
+    );
+    final wasmBytes = await ReceiptPdfService.build(
+      invoice,
+      resident,
+      api: wasmApi,
+    );
+    expect(wasmApi.buildReceiptPdfCalls, 1);
+    expect(wasmBytes, wasmApi.sentinelPdf);
+
+    // Offline font load failure skips Rust and uses Helvetica fallback.
+    ReceiptPdfService.resetForTesting();
+    ReceiptPdfService.fontLoader = (_) async {
+      throw StateError('Offline font failure');
+    };
+    final offlineApi = _RecordingReceiptRustApi(isNativeAvailable: true);
+    final offlineBytes = await ReceiptPdfService.build(
+      invoice,
+      resident,
+      api: offlineApi,
+    );
+    expect(offlineApi.buildReceiptPdfCalls, 0);
+    final offlinePdf = latin1.decode(offlineBytes);
+    expect(offlinePdf.startsWith('%PDF-'), isTrue);
+    expect(offlinePdf.contains('/FontFile2'), isFalse);
   });
 
   test(

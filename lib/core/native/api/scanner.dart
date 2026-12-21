@@ -7,8 +7,8 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `decode_with_hints`, `map_supported_format`, `pack_luma_rows`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `eq`, `fmt`
+// These functions are ignored because they are not marked as `pub`: `bgra_crop_to_luma`, `decode_bgra_frame_sync`, `decode_luma_frame_sync`, `decode_packed_luma`, `decode_with_hints`, `map_supported_format`, `pack_luma_rows`, `resolve_crop_bounds`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `eq`, `eq`, `fmt`, `fmt`
 
 /// Decodes a QR Code or Code-128 barcode directly from an 8-bit luma camera plane.
 ///
@@ -25,6 +25,25 @@ Future<DecodedBarcodeFrame?> decodeLumaFrame({
   width: width,
   height: height,
   rowStride: rowStride,
+);
+
+/// Decodes a QR Code or Code-128 barcode directly from a BGRA8888 camera frame.
+///
+/// Converts only pixels inside `crop` (or the entire frame when `None`) to
+/// packed 8-bit Rec.601 luma while skipping row-stride padding and ignoring alpha.
+/// Returns `Ok(None)` when a valid frame contains no supported barcode.
+Future<DecodedBarcodeFrame?> decodeBgraFrame({
+  required List<int> bgraBytes,
+  required int width,
+  required int height,
+  required int rowStride,
+  ScanCropRect? crop,
+}) => HostelRustCore.instance.api.crateApiScannerDecodeBgraFrame(
+  bgraBytes: bgraBytes,
+  width: width,
+  height: height,
+  rowStride: rowStride,
+  crop: crop,
 );
 
 /// Barcode payload decoded from an 8-bit grayscale camera frame.
@@ -45,4 +64,33 @@ class DecodedBarcodeFrame {
           runtimeType == other.runtimeType &&
           format == other.format &&
           rawText == other.rawText;
+}
+
+/// Axis-aligned pixel crop rectangle within a camera frame.
+class ScanCropRect {
+  final int left;
+  final int top;
+  final int width;
+  final int height;
+
+  const ScanCropRect({
+    required this.left,
+    required this.top,
+    required this.width,
+    required this.height,
+  });
+
+  @override
+  int get hashCode =>
+      left.hashCode ^ top.hashCode ^ width.hashCode ^ height.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ScanCropRect &&
+          runtimeType == other.runtimeType &&
+          left == other.left &&
+          top == other.top &&
+          width == other.width &&
+          height == other.height;
 }

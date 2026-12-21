@@ -1,5 +1,7 @@
 pub mod cli;
 pub mod push_dispatcher;
+pub mod reports;
+pub mod scheduler;
 pub mod signing;
 pub mod webhooks;
 
@@ -17,7 +19,11 @@ use thiserror::Error;
 use crate::push_dispatcher::{
     OneSignalConfig, DEFAULT_BATCH_SIZE, DEFAULT_FALLBACK_POLL_INTERVAL, DEFAULT_ONESIGNAL_API_URL,
 };
-use crate::signing::{OutpassSigningKey, SigningStore, SigningStoreError, MAX_SIGN_BODY_BYTES};
+use crate::reports::{NoopReportsStore, ReportsStore};
+use crate::signing::{
+    OutpassSigningKey, ResidentIdProfile, SigningPersistOutcome, SigningQueueItem, SigningStore,
+    SigningStoreError, SigningTerminalStatus, MAX_SIGN_BODY_BYTES,
+};
 use crate::webhooks::{
     PaymentSettlement, SettlementOutcome, WebhookSettlementStore, WebhookStoreError,
     DEFAULT_WEBHOOK_SIGNATURE_HEADER, MAX_WEBHOOK_BODY_BYTES,
@@ -35,6 +41,7 @@ pub struct WorkerConfig {
     pub webhook_secret: Option<String>,
     pub webhook_signature_header: String,
     pub internal_secret: Option<String>,
+    pub supabase_jwt_secret: Option<String>,
     pub signing_key: Option<OutpassSigningKey>,
 }
 
@@ -51,6 +58,10 @@ impl std::fmt::Debug for WorkerConfig {
             .field(
                 "internal_secret_configured",
                 &self.internal_secret.is_some(),
+            )
+            .field(
+                "supabase_jwt_secret_configured",
+                &self.supabase_jwt_secret.is_some(),
             )
             .field(
                 "signing_kid",
@@ -122,6 +133,7 @@ impl WorkerConfig {
             .map_err(|_| ConfigError::InvalidWebhookSignatureHeader)?;
 
         let internal_secret = trim_non_empty(lookup("WORKER_INTERNAL_SECRET"));
+        let supabase_jwt_secret = trim_non_empty(lookup("SUPABASE_JWT_SECRET"));
         let signing_kid = trim_non_empty(lookup("OUTPASS_ED25519_KID"));
         let signing_seed_b64 = trim_non_empty(lookup("OUTPASS_ED25519_PRIVATE_KEY_B64"));
         let signing_key = match (signing_kid, signing_seed_b64) {
@@ -142,6 +154,7 @@ impl WorkerConfig {
             webhook_secret,
             webhook_signature_header,
             internal_secret,
+            supabase_jwt_secret,
             signing_key,
         })
     }
@@ -155,6 +168,7 @@ pub struct WorkerAppState<W, S> {
     pub config: Arc<WorkerConfig>,
     pub webhook_store: Arc<W>,
     pub signing_store: Arc<S>,
+    pub reports_store: Arc<dyn ReportsStore>,
 }
 
 impl<W, S> Clone for WorkerAppState<W, S> {
@@ -163,6 +177,7 @@ impl<W, S> Clone for WorkerAppState<W, S> {
             config: Arc::clone(&self.config),
             webhook_store: Arc::clone(&self.webhook_store),
             signing_store: Arc::clone(&self.signing_store),
+            reports_store: Arc::clone(&self.reports_store),
         }
     }
 }
@@ -173,7 +188,13 @@ impl<W, S> WorkerAppState<W, S> {
             config: Arc::new(config),
             webhook_store: Arc::new(webhook_store),
             signing_store: Arc::new(signing_store),
+            reports_store: Arc::new(NoopReportsStore),
         }
+    }
+
+    pub fn with_reports_store<R: ReportsStore + 'static>(mut self, reports_store: R) -> Self {
+        self.reports_store = Arc::new(reports_store);
+        self
     }
 }
 
@@ -201,6 +222,55 @@ impl SigningStore for NoopSigningStore {
     ) -> Result<(), SigningStoreError> {
         Err(SigningStoreError::Unavailable)
     }
+
+    async fn fetch_resident_id_profile(
+        &self,
+        _user_id: uuid::Uuid,
+    ) -> Result<Option<ResidentIdProfile>, SigningStoreError> {
+        Err(SigningStoreError::Unavailable)
+    }
+
+    async fn claim_pending_outpasses(
+        &self,
+        _batch_size: usize,
+    ) -> Result<Vec<SigningQueueItem>, String> {
+        Err("signing store unavailable".to_owned())
+    }
+
+    async fn complete_signed_outpass(
+        &self,
+        _queue_id: uuid::Uuid,
+        _outpass_id: uuid::Uuid,
+        _student_id: uuid::Uuid,
+        _leased_until: chrono::DateTime<chrono::Utc>,
+        _qr_code_data: &str,
+        _qr_signature: &str,
+        _signed_kid: &str,
+    ) -> Result<SigningPersistOutcome, String> {
+        Err("signing store unavailable".to_owned())
+    }
+
+    async fn mark_signing_terminal(
+        &self,
+        _queue_id: uuid::Uuid,
+        _leased_until: chrono::DateTime<chrono::Utc>,
+        _status: SigningTerminalStatus,
+        _next_attempts: Option<i32>,
+        _last_error: Option<&str>,
+    ) -> Result<bool, String> {
+        Err("signing store unavailable".to_owned())
+    }
+
+    async fn mark_signing_retry(
+        &self,
+        _queue_id: uuid::Uuid,
+        _leased_until: chrono::DateTime<chrono::Utc>,
+        _next_attempts: i32,
+        _backoff: Duration,
+        _last_error: &str,
+    ) -> Result<bool, String> {
+        Err("signing store unavailable".to_owned())
+    }
 }
 
 pub fn app() -> Router {
@@ -213,6 +283,7 @@ pub fn app() -> Router {
         webhook_secret: None,
         webhook_signature_header: DEFAULT_WEBHOOK_SIGNATURE_HEADER.to_owned(),
         internal_secret: None,
+        supabase_jwt_secret: None,
         signing_key: None,
     };
     app_with_state(WorkerAppState::new(
@@ -243,6 +314,14 @@ where
 
     Router::new()
         .route("/healthz", get(healthz))
+        .route(
+            "/v1/resident/id-token",
+            get(signing::handle_get_resident_id_token::<W, S>),
+        )
+        .route(
+            "/v1/admin/ledger/export",
+            get(reports::handle_export_ledger::<W, S>),
+        )
         .merge(webhook_route)
         .merge(sign_route)
         .with_state(state)

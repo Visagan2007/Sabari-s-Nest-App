@@ -1,0 +1,197 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="1280" height="400" viewBox="0 0 1280 400" role="img" aria-labelledby="title description">
+  <title id="title">Sabari’s Nest</title>
+  <desc id="description">A pink parrot watches over a ladies’ hostel among palm trees and rolling hills.</desc>
+  <style>
+    .sky { fill: #fff2d9 }
+    .ink { fill: #153f38 }
+    .accent { fill: #b84d53 }
+    .mist { color: #fffaf0 }
+    .far { fill: #b9d1b6 }
+    .middle { fill: #73ac96 }
+    .near { color: #307669 }
+    .front { color: #144b44 }
+    .facade { fill: #fff0ca }
+    .shade { fill: #e4af7f }
+    .glass { fill: #265853 }
+    .roof { fill: #dc7152 }
+    .night { display: none }
+    @media (prefers-color-scheme: dark) {
+      .sky { fill: #102f35 }
+      .ink { fill: #fff1d7 }
+      .accent { fill: #ffa59b }
+      .mist { color: #92cfbf; opacity: .17 }
+      .far { fill: #396561 }
+      .middle { fill: #23534f }
+      .near { color: #133f40 }
+      .front { color: #09262b }
+      .facade { fill: #79a29a }
+      .shade { fill: #4d7675 }
+      .glass { fill: #ffdb96 }
+      .roof { fill: #a94e48 }
+      .night { display: inline }
+      .day { display: none }
+    }
+  </style>
+  <defs>
+    <clipPath id="frame"><rect width="1280" height="400" rx="26"/></clipPath>
+    <radialGradient id="sunset" cx=".7" cy=".8" r=".65">
+      <stop stop-color="#ffad6a"/><stop offset="1" stop-color="#ffbe8c" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="breast" x2=".3" y2="1">
+      <stop stop-color="#ffbdb3"/><stop offset=".65" stop-color="#fc928d"/><stop offset="1" stop-color="#d95d69"/>
+    </linearGradient>
+    <path id="spark" d="M0-11Q1-1 8 0Q1 1 0 11Q-1 1-8 0Q-1-1 0-11"/>
+    <path id="swift" d="M-21-6Q-8-8 0 1Q8-11 23-10Q9-6 1 7L-1 7Q-8-2-21-6"/>
+    <path id="cloud" fill="currentColor" d="M0 0Q7-12 29-10C27-28 50-34 63-25C73-64 128-63 141-22Q161-32 177-11Q204-13 217 0Z"/>
+    <g id="frond" fill="currentColor">
+      <path d="M0 0Q36-34 76-7Q58-12 48-11L52-6L41-10L45-5L31-9L36-3Q17-6 0 0"/>
+    </g>
+    <g id="palm" fill="currentColor">
+      <path d="M-3 2Q-17 68-2 152H10Q-10 72 2 2"/>
+      <use xlink:href="#frond" transform="rotate(9)"/>
+      <use xlink:href="#frond" transform="rotate(44) scale(.89 1)"/>
+      <use xlink:href="#frond" transform="rotate(82) scale(.68 .91)"/>
+      <use xlink:href="#frond" transform="rotate(-28) scale(.74 1)"/>
+      <use xlink:href="#frond" transform="scale(-1 1) rotate(-15) scale(.75 .85)"/>
+      <use xlink:href="#frond" transform="scale(-1 1) rotate(19)"/>
+      <use xlink:href="#frond" transform="scale(-1 1) rotate(57) scale(.85 1)"/>
+    </g>
+    <g id="sprig" fill="currentColor">
+      <path d="M0 0Q34-38 42-96Q28-55 0 0M39-81Q43-115 64-129Q67-109 39-81M32-58Q51-92 82-86Q69-67 32-58M28-49Q2-79 14-108Q34-98 28-49M10-21Q-18-44-17-73Q8-63 10-21M12-19Q36-53 69-40Q51-21 12-19"/>
+    </g>
+    <g id="windows">
+      <path class="glass" d="M0 0h20v32H0zM34 0h20v32H34zM68 0h20v32H68z"/>
+      <path class="facade" d="M9 0h2v32H9zM43 0h2v32h-2zM77 0h2v32h-2zM0 9h88v2H0z"/>
+      <path d="M-4 32h28m6 0h28m6 0h28" fill="none" stroke="#924b41" stroke-width="3"/>
+    </g>
+    <g id="balcony">
+      <path class="shade" d="M0 0h242v9H0z"/>
+      <use xlink:href="#windows" x="16" y="12"/>
+      <use xlink:href="#windows" x="138" y="12"/>
+      <path class="shade" d="M0 47h242v5H0z"/>
+    </g>
+  </defs>
+
+  <g clip-path="url(#frame)">
+    <path class="sky" d="M0 0h1280v400H0z"/>
+    <g class="day">
+      <path fill="url(#sunset)" d="M0 0h1280v400H0z"/>
+      <circle cx="838" cy="154" r="113" fill="#ffc475"/>
+      <circle cx="838" cy="154" r="91" fill="#ffecae"/>
+    </g>
+    <g class="night" fill="#fff2c2">
+      <circle cx="838" cy="136" r="84" opacity=".06"/>
+      <circle cx="838" cy="136" r="68" opacity=".09"/>
+      <circle cx="838" cy="136" r="51"/>
+      <use xlink:href="#spark" x="78" y="75"/>
+      <use xlink:href="#spark" x="446" y="52"/>
+      <use xlink:href="#spark" x="717" y="42"/>
+      <use xlink:href="#spark" x="897" y="58"/>
+      <use xlink:href="#spark" x="1155" y="129"/>
+      <path d="M185 47h1m178 40h1m134-45h1m72 85h1m75-62h1m100 45h1m24-76h1m141 64h1m118-70h1m175 163h1"
+            stroke="#fff2c2" stroke-linecap="round" stroke-width="4"/>
+    </g>
+    <g class="mist">
+      <use xlink:href="#cloud" transform="translate(-85 70) scale(.92)"/>
+      <use xlink:href="#cloud" transform="translate(480 94) scale(.58)"/>
+      <use xlink:href="#cloud" transform="translate(789 172) scale(.85)"/>
+      <use xlink:href="#cloud" transform="translate(1123 175) scale(1.14)"/>
+    </g>
+    <g class="ink">
+      <use xlink:href="#swift" transform="translate(699 92) rotate(4)"/>
+      <use xlink:href="#swift" transform="translate(663 124) scale(.6)"/>
+      <use xlink:href="#swift" transform="translate(700 141) scale(.44)"/>
+    </g>
+
+    <!-- Lettering and the key to the hostel -->
+    <g transform="translate(80 127)">
+      <g fill="none" stroke="#db8a4b" stroke-width="4.5" stroke-linecap="round">
+        <circle r="10" cx="10"/>
+        <path d="M21 0h37m-13 0v8m11-8v8"/>
+      </g>
+      <text class="ink" x="79" y="7" font-family="Arial, sans-serif" font-size="21" font-weight="700" letter-spacing="5">LADIES’ HOSTEL</text>
+    </g>
+    <g font-family="Georgia, 'Times New Roman', serif" font-size="108" font-weight="bold" letter-spacing="-4">
+      <text class="ink" x="73" y="238" textLength="356" lengthAdjust="spacingAndGlyphs">Sabari’s</text>
+      <text class="accent" x="450" y="238" textLength="185" lengthAdjust="spacingAndGlyphs" font-style="italic">Nest</text>
+    </g>
+
+    <!-- The hillside and the hostel -->
+    <path class="far" d="M0 297Q69 263 167 307T366 312Q489 261 573 275T781 247Q909 143 1050 220Q1187 262 1280 206V400H0Z"/>
+    <path class="middle" d="M0 323Q130 280 240 325T471 333Q617 275 787 296T1047 261Q1163 200 1280 233V400H0Z"/>
+    <g class="near">
+      <use xlink:href="#palm" transform="translate(621 273) scale(-.47 .51)"/>
+      <use xlink:href="#palm" transform="translate(952 210) scale(.8 1)"/>
+      <use xlink:href="#palm" transform="translate(1207 205) scale(-.78 .91)"/>
+      <path fill="currentColor" d="M0 314Q93 310 215 358T476 358Q529 337 558 342Q580 314 607 331Q631 294 697 326Q888 314 951 287Q1094 222 1280 266V400H0Z"/>
+    </g>
+    <g transform="translate(692 209)">
+      <path class="facade" d="M0 0h242v172H0z"/>
+      <path class="roof" d="M-14 0l32-32h206l32 32z"/>
+      <path stroke="#884540" stroke-width="5" d="M-14 0h270"/>
+      <use xlink:href="#balcony" y="3"/>
+      <use xlink:href="#balcony" y="56"/>
+      <use xlink:href="#balcony" y="109"/>
+      <path class="shade" d="M85 1h72v166H85z"/>
+      <path class="facade" d="M91-3l30-31 30 31v172H91z"/>
+      <path class="roof" d="M78 1l43-48 43 48-10 2-33-35-33 35z"/>
+      <path class="glass" d="M106 53V30a15 15 0 0 1 30 0v23zM106 104V81a15 15 0 0 1 30 0v23zM103 164v-31a18 18 0 0 1 36 0v31z"/>
+      <path class="shade" d="M91 53h60v5H91zM91 104h60v5H91z"/>
+      <circle class="accent" cx="121" cy="-7" r="7"/>
+    </g>
+    <g class="front">
+      <use xlink:href="#palm" transform="translate(687 267) scale(-.71 .76) rotate(-7)"/>
+      <path fill="currentColor" d="M0 340Q57 329 94 357Q137 343 176 371Q241 365 269 400H0ZM369 400Q410 365 477 379Q522 345 569 366Q597 343 651 360Q712 309 764 358Q792 346 806 365Q854 327 904 346Q937 300 977 325L1280 307V400Z"/>
+      <use xlink:href="#sprig" transform="translate(-19 393) scale(1.08)"/>
+      <use xlink:href="#sprig" transform="translate(51 410) rotate(20) scale(.69)"/>
+      <use xlink:href="#sprig" transform="translate(1263 -28) rotate(200) scale(1.4)"/>
+      <use xlink:href="#sprig" transform="translate(1290 -4) rotate(249) scale(1.05)"/>
+      <use xlink:href="#sprig" transform="translate(1226 352) rotate(-4)"/>
+    </g>
+
+    <!-- A woven nest, with the pink parrot from the crest -->
+    <g stroke-linecap="round" stroke-linejoin="round">
+      <path fill="#7b4040" d="M927 277Q927 234 1045 233Q1164 224 1190 274Q1182 346 1091 359Q970 380 927 277"/>
+      <ellipse cx="1059" cy="273" rx="121" ry="34" fill="#4c3032"/>
+      <path d="M927 259Q1041 180 1180 257M947 238Q1069 208 1190 272" fill="none" stroke="#ea9771" stroke-width="8"/>
+      <path fill="url(#breast)" d="M1054 291C959 284 956 211 978 145C985 120 974 92 998 69C1027 38 1086 43 1105 83C1122 118 1104 149 1138 199L1187 296Z"/>
+      <path fill="#ffcdc1" d="M986 86C999 32 1081 38 1104 83Q1060 46 1007 81Z"/>
+      <path fill="#fff0d7" d="M994 84C1014 64 1065 72 1063 111C1060 142 1021 149 998 133Q972 110 994 84"/>
+      <path fill="#1a3335" d="M1000 93Q971 108 978 142Q1007 143 1013 122Q996 108 1000 93"/>
+      <path fill="#ffb44b" d="M995 82C951 79 936 125 959 152Q964 129 987 124Q1009 117 995 82"/>
+      <path d="M953 120Q948 100 971 91" fill="none" stroke="#ffe29f" stroke-width="5"/>
+      <circle cx="1028" cy="99" r="13" fill="#fff"/>
+      <circle cx="1028" cy="99" r="9.5" fill="#172f32"/>
+      <circle cx="1025" cy="96" r="3" fill="#fff"/>
+      <path d="M1016 119Q1032 129 1048 112M1007 82Q1023 68 1041 78" fill="none" stroke="#ec9983" stroke-width="3"/>
+      <path fill="#ffd5b9" d="M989 165Q996 182 1010 176Q994 192 989 165M1014 190Q1024 208 1037 200Q1022 218 1014 190M980 203Q990 223 1007 217Q987 236 980 203"/>
+
+      <path d="M934 279Q984 323 1149 292L1181 282Q1160 369 1042 367Q966 358 934 279" fill="#a8584a"/>
+      <g fill="none" stroke-width="8">
+        <path stroke="#ef9d73" d="M915 270Q1007 330 1162 284M936 293Q1025 361 1180 292M962 327Q1046 384 1161 321"/>
+        <path stroke="#ffc18b" d="M941 315Q1035 348 1131 275M988 351Q1096 362 1180 282M938 265Q1023 310 1142 313"/>
+        <path stroke="#81423e" d="M917 292Q1008 278 1120 345M959 295Q1022 350 1161 326"/>
+        <path stroke="#ffa57b" d="M933 301Q1013 320 1136 281M984 340Q1068 302 1188 298"/>
+      </g>
+      <path d="M982 294q-1-25 20-12M996 298q-1-27 19-14M1035 299q-4-24 15-15M1049 298q-1-23 15-13" fill="none" stroke="#293739" stroke-width="7"/>
+
+      <path fill="#0d343c" d="M1088 193Q1176 207 1253 404Q1166 365 1081 235Z"/>
+      <path fill="#167c79" d="M1113 234Q1195 291 1233 380Q1144 314 1113 234"/>
+      <path fill="#0c545a" d="M1057 150Q1114 106 1168 220L1217 325Q1150 300 1091 245Q1046 209 1057 150"/>
+      <path fill="#179487" d="M1054 154Q1113 120 1159 217L1195 285Q1170 280 1151 255Q1157 280 1112 240Q1112 252 1087 229Q1055 204 1054 154"/>
+      <path fill="#ff9d98" d="M1053 187C1033 114 1104 101 1140 167Q1159 195 1172 239Q1141 225 1124 200Q1132 224 1113 218Q1093 211 1085 192Q1087 211 1072 204Q1062 200 1053 187"/>
+      <path d="M1065 137Q1100 110 1140 173" fill="none" stroke="#ffccc0" stroke-width="7"/>
+    </g>
+    <use xlink:href="#sprig" transform="translate(928 415) rotate(-66) scale(.88)" color="#1c635b"/>
+    <use xlink:href="#sprig" transform="translate(886 413) rotate(-9) scale(.8)" color="#389080"/>
+    <use xlink:href="#sprig" transform="translate(1300 390) rotate(-41) scale(.84)" color="#226a60"/>
+    <use xlink:href="#sprig" transform="translate(3 439) rotate(47) scale(.93)" color="#388678"/>
+    <g fill="#ffb18a">
+      <use xlink:href="#spark" x="157" y="363"/>
+      <use xlink:href="#spark" x="524" y="359"/>
+      <use xlink:href="#spark" x="1189" y="159"/>
+      <use xlink:href="#spark" x="933" y="62"/>
+    </g>
+  </g>
+</svg>

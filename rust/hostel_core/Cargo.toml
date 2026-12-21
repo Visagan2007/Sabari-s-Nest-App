@@ -11,21 +11,31 @@ base64 = "0.22"
 color_quant = "2.0.0"
 ed25519-dalek = { version = "2", default-features = false, features = ["std", "fast"] }
 flutter_rust_bridge = "=2.13.0"
+hostel_shared = { path = "../hostel_shared", features = ["pdf"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
 krilla = { version = "0.8.2", default-features = false }
-oxipng = { version = "10.2.1", default-features = false }
 rustybuzz = "0.20.1"
-rxing = { version = "0.9.4", default-features = false, features = ["decoders", "encoding_rs", "qrcode", "oned"] }
+rxing = { version = "0.9.4", default-features = false, features = ["decoders", "encoders", "encoding_rs", "qrcode", "oned"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+oxipng = { version = "10.2.1", default-features = false }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# Use pure-Rust PNG encoding on WASM because oxipng unconditionally depends on
+# libdeflate-sys (C compilation via clang).
+png = { version = "0.18.1", default-features = false }
+
 [dev-dependencies]
 ed25519-dalek = { version = "2", features = ["rand_core"] }
+flate2 = "1.1"
+png = { version = "0.18.1", default-features = false }
 rand_core = { version = "0.6", features = ["getrandom"] }
-rxing = { version = "0.9.4", default-features = false, features = ["decoders", "encoders", "encoding_rs", "qrcode", "oned"] }
+tokio = { version = "1", features = ["macros", "rt"] }
 
-[build-dependencies]
+[target.'cfg(not(target_arch = "wasm32"))'.build-dependencies]
 cc = "1"
 sqlite3mc-src = "208.0.0"
 

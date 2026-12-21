@@ -16,8 +16,11 @@ import 'package:hostel_admin/main.dart';
 import 'package:hostel_admin/app/account_write_guard.dart';
 import 'package:hostel_admin/app/animated_startup_splash.dart';
 import 'package:hostel_admin/app/theme_preferences.dart';
+import 'package:hostel_admin/core/native/hostel_rust_bridge.dart';
 import 'package:hostel_admin/core/network/app_connectivity.dart';
 import 'package:hostel_admin/core/network/app_error_handler.dart';
+import 'package:hostel_admin/core/services/hostel_outbox_processor.dart';
+import 'package:hostel_admin/core/services/offline_sync_service.dart';
 import 'package:hostel_admin/core/services/student_read_cache.dart';
 import 'package:hostel_admin/core/services/time_service.dart';
 import 'package:hostel_admin/shared/widgets/app_state_widgets.dart';
@@ -46,10 +49,12 @@ Map<String, dynamic> _session(
   String userId, {
   String? sessionId,
   bool expired = false,
+  Duration? expiresIn,
 }) {
   String encode(Object value) =>
       base64Url.encode(utf8.encode(jsonEncode(value)));
-  final expiry = DateTime.now().add(Duration(hours: expired ? -1 : 1));
+  final ttl = expiresIn ?? Duration(hours: expired ? -1 : 1);
+  final expiry = DateTime.now().add(ttl);
   final token = sessionId == null
       ? 'test-session-token'
       : '${encode({'alg': 'HS256'})}.'
@@ -1236,6 +1241,470 @@ void main() {
       }
     },
   );
+
+  testWidgets(
+    'AuthGate configures HostelOutboxProcessor on approved activation, drains on connectivity recovery, and clears on sign-out',
+    (tester) async {
+      TimeService.configureForTesting(
+        clock: () => DateTime.utc(2026, 10, 12, 3, 30),
+      );
+      final requests = <http.Request>[];
+      final transport = await _initialize(
+        tester,
+        profiles: {'resident-1': _profile('resident-1', 'student')},
+        passwordUser: 'resident-1',
+        requests: requests,
+        onRequest: (request) {
+          if (request.url.path.endsWith('/mess_opt_ins')) {
+            return http.Response('[]', 201, request: request);
+          }
+          return null;
+        },
+      );
+      final storage = _AuthGateInMemorySecureStorage();
+      final bridge = _AuthGateInMemoryOutboxBridge();
+      final offlineSync = OfflineSyncService(
+        bridge: bridge,
+        storage: storage,
+        dbPathResolver: () async => '/tmp/auth_gate_outbox_test.db',
+      );
+      final expectedScope = jsonEncode([
+        'https://example.supabase.co/auth/v1',
+        'resident-1',
+        'new-session',
+      ]);
+      final controller = StreamController<List<ConnectivityResult>>.broadcast();
+      final connectivity = AppConnectivity(
+        check: () async => [ConnectivityResult.wifi],
+        changes: controller.stream,
+      );
+      connectivity.start();
+
+      try {
+        // Queue a pending mess opt-in before sign-in activates the session.
+        expect(
+          await offlineSync.enqueueMutation(
+            scope: expectedScope,
+            opId: 'mess:2026-10-12:lunch',
+            opType: HostelOutboxProcessor.opMessOptInSet,
+            payload: {
+              'resident_id': 'resident-1',
+              'opt_in_date': '2026-10-12',
+              'meal_type': 'lunch',
+              'attending': true,
+            },
+          ),
+          isTrue,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(disableAnimations: true),
+              child: AppConnectivityScope(
+                connectivity: connectivity,
+                child: child!,
+              ),
+            ),
+            home: AuthGate(offlineSyncService: offlineSync),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byType(LoginScreen), findsOneWidget);
+
+        await tester.enterText(
+          find.byType(TextField).at(0),
+          'resident-1@example.com',
+        );
+        await tester.enterText(find.byType(TextField).at(1), 'valid-password');
+        final button = find.widgetWithText(ElevatedButton, 'Sign In securely');
+        await tester.ensureVisible(button);
+        await tester.tap(button);
+        await _waitFor(tester, _screen('StudentDashboardScreen'));
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        await tester.pump();
+
+        expect(
+          bridge.ackedOps,
+          contains('$expectedScope:mess:2026-10-12:lunch'),
+        );
+        expect(
+          requests.where((r) => r.url.path.endsWith('/mess_opt_ins')),
+          hasLength(1),
+        );
+
+        // Simulate offline -> available connectivity transition with a new queued op.
+        controller.add([ConnectivityResult.none]);
+        await tester.pump();
+        await offlineSync.enqueueMutation(
+          scope: expectedScope,
+          opId: 'mess:2026-10-12:dinner',
+          opType: HostelOutboxProcessor.opMessOptInSet,
+          payload: {
+            'resident_id': 'resident-1',
+            'opt_in_date': '2026-10-12',
+            'meal_type': 'dinner',
+            'attending': true,
+          },
+        );
+        controller.add([ConnectivityResult.wifi]);
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        await tester.pump();
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        await tester.pump();
+
+        expect(
+          bridge.ackedOps,
+          contains('$expectedScope:mess:2026-10-12:dinner'),
+        );
+        expect(
+          requests.where((r) => r.url.path.endsWith('/mess_opt_ins')),
+          hasLength(2),
+        );
+
+        // Sign out clears sender and wipes scope.
+        await tester.runAsync(
+          () =>
+              Supabase.instance.client.auth.signOut(scope: SignOutScope.local),
+        );
+        await _waitFor(tester, find.byType(LoginScreen));
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+
+        expect(bridge.wipedScopes, contains(expectedScope));
+        expect(await offlineSync.drainActiveScope(), 0);
+        expect(tester.takeException(), isNull);
+      } finally {
+        offlineSync.resetForTesting();
+        connectivity.dispose();
+        await controller.close();
+        await _close(tester, transport);
+      }
+    },
+  );
+
+  testWidgets(
+    'AuthGate refreshes expired JWT before draining outbox and retains mutations when refresh fails',
+    (tester) async {
+      TimeService.configureForTesting(
+        clock: () => DateTime.utc(2026, 10, 12, 3, 30),
+      );
+      var authClock = DateTime.now().toUtc();
+      var refreshShouldFail = true;
+      var refreshAttempts = 0;
+      final messRequests = <http.Request>[];
+      final initialSession = _session(
+        'resident-1',
+        sessionId: 'sess-expired-jwt',
+        expiresIn: const Duration(hours: 1),
+      );
+      final refreshedSession = _session(
+        'resident-1',
+        sessionId: 'sess-expired-jwt',
+        expiresIn: const Duration(hours: 2),
+      );
+      final transport = await _initialize(
+        tester,
+        profiles: {'resident-1': _profile('resident-1', 'student')},
+        passwordUser: 'resident-1',
+        onRequest: (request) {
+          if (request.url.path.endsWith('/token')) {
+            if (request.url.queryParameters['grant_type'] == 'refresh_token') {
+              refreshAttempts++;
+              if (refreshShouldFail) {
+                return http.Response(
+                  jsonEncode({'message': 'refresh temporarily unavailable'}),
+                  503,
+                  headers: {'content-type': 'application/json'},
+                  request: request,
+                );
+              }
+              return http.Response(
+                jsonEncode(refreshedSession),
+                200,
+                headers: {'content-type': 'application/json'},
+                request: request,
+              );
+            }
+            return http.Response(
+              jsonEncode(initialSession),
+              200,
+              headers: {'content-type': 'application/json'},
+              request: request,
+            );
+          }
+          if (request.url.path.endsWith('/mess_opt_ins') &&
+              request.method != 'GET') {
+            messRequests.add(request);
+            return http.Response('[]', 201, request: request);
+          }
+          return null;
+        },
+      );
+      final storage = _AuthGateInMemorySecureStorage();
+      final bridge = _AuthGateInMemoryOutboxBridge();
+      final offlineSync = OfflineSyncService(
+        bridge: bridge,
+        storage: storage,
+        dbPathResolver: () async => '/tmp/auth_gate_expired_jwt_test.db',
+      );
+      final expectedScope = jsonEncode([
+        'https://example.supabase.co/auth/v1',
+        'resident-1',
+        'sess-expired-jwt',
+      ]);
+      final controller = StreamController<List<ConnectivityResult>>.broadcast();
+      final connectivity = AppConnectivity(
+        check: () async => [ConnectivityResult.wifi],
+        changes: controller.stream,
+      );
+      connectivity.start();
+
+      try {
+        await tester.pumpWidget(
+          MaterialApp(
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(disableAnimations: true),
+              child: AppConnectivityScope(
+                connectivity: connectivity,
+                child: child!,
+              ),
+            ),
+            home: AuthGate(
+              offlineSyncService: offlineSync,
+              clock: () => authClock,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byType(LoginScreen), findsOneWidget);
+
+        await tester.enterText(
+          find.byType(TextField).at(0),
+          'resident-1@example.com',
+        );
+        await tester.enterText(find.byType(TextField).at(1), 'valid-password');
+        final button = find.widgetWithText(ElevatedButton, 'Sign In securely');
+        await tester.ensureVisible(button);
+        await tester.tap(button);
+        await _waitFor(tester, _screen('StudentDashboardScreen'));
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        await tester.pump();
+        expect(refreshAttempts, 0);
+
+        // Simulate going offline, queueing an op, and letting the JWT expire.
+        controller.add([ConnectivityResult.none]);
+        await tester.pump();
+        expect(
+          await offlineSync.enqueueMutation(
+            scope: expectedScope,
+            opId: 'mess:2026-10-12:dinner',
+            opType: HostelOutboxProcessor.opMessOptInSet,
+            payload: {
+              'resident_id': 'resident-1',
+              'opt_in_date': '2026-10-12',
+              'meal_type': 'dinner',
+              'attending': true,
+            },
+            replace: true,
+          ),
+          isTrue,
+        );
+        authClock = authClock.add(const Duration(hours: 1, minutes: 5));
+
+        // Reconnect while refresh fails -> must NOT drain or drop outbox.
+        controller.add([ConnectivityResult.wifi]);
+        await tester.pump();
+        await tester.pump();
+        for (var i = 0; i < 12; i++) {
+          await tester.pump(const Duration(seconds: 1));
+          await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        }
+
+        expect(refreshAttempts, greaterThanOrEqualTo(1));
+        expect(messRequests, isEmpty);
+        expect(bridge.ackedOps, isEmpty);
+        expect(
+          bridge.outbox[expectedScope]?.containsKey('mess:2026-10-12:dinner'),
+          isTrue,
+        );
+
+        // Once refresh recovers on next reconnect, outbox drains with the refreshed JWT.
+        refreshShouldFail = false;
+        controller.add([ConnectivityResult.none]);
+        await tester.pump();
+        await tester.pump();
+        controller.add([ConnectivityResult.wifi]);
+        await tester.pump();
+        await tester.pump();
+        for (var i = 0; i < 12; i++) {
+          await tester.pump(const Duration(seconds: 1));
+          await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+          if (bridge.ackedOps.isNotEmpty) break;
+        }
+
+        expect(
+          bridge.ackedOps,
+          contains('$expectedScope:mess:2026-10-12:dinner'),
+        );
+        expect(messRequests, hasLength(1));
+        expect(
+          messRequests.single.headers['authorization'],
+          'Bearer ${refreshedSession['access_token']}',
+        );
+        expect(bridge.outbox[expectedScope], isEmpty);
+        expect(tester.takeException(), isNull);
+      } finally {
+        offlineSync.resetForTesting();
+        connectivity.dispose();
+        await controller.close();
+        await _close(tester, transport);
+      }
+    },
+  );
+}
+
+class _AuthGateInMemorySecureStorage extends FlutterSecureStorage {
+  final Map<String, String> values = {};
+
+  @override
+  Future<String?> read({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async => values[key];
+
+  @override
+  Future<void> write({
+    required String key,
+    required String? value,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    if (value == null) {
+      values.remove(key);
+    } else {
+      values[key] = value;
+    }
+  }
+
+  @override
+  Future<void> delete({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async => values.remove(key);
+}
+
+class _AuthGateInMemoryOutboxBridge implements HostelRustApi {
+  final Map<String, Map<String, Map<String, dynamic>>> outbox = {};
+  final List<String> ackedOps = [];
+  final List<String> wipedScopes = [];
+
+  @override
+  bool get isNativeAvailable => true;
+
+  @override
+  bool get isComputeAvailable => true;
+
+  @override
+  bool get isOfflineStoreAvailable => true;
+
+  @override
+  Future<bool> ensureComputeAvailable() async => true;
+
+  @override
+  Future<String> ping() async => 'hostel_core:test:0.1.0';
+
+  @override
+  Future<dynamic> noSuchMethod(Invocation invocation) =>
+      super.noSuchMethod(invocation);
+
+  @override
+  Future<void> initOfflineStore({
+    required String dbPath,
+    required String hexKey,
+    required String accountScope,
+  }) async {}
+
+  @override
+  Future<void> enqueueOfflineMutation({
+    required String scope,
+    required String opId,
+    required String opType,
+    required String payloadJson,
+    required int createdAtMs,
+  }) async {
+    final scopeBox = outbox.putIfAbsent(scope, () => {});
+    scopeBox.putIfAbsent(
+      opId,
+      () => {
+        'op_id': opId,
+        'op_type': opType,
+        'payload_json': payloadJson,
+        'created_at_ms': createdAtMs,
+        'attempts': 0,
+      },
+    );
+  }
+
+  @override
+  Future<void> replaceOfflineMutation({
+    required String scope,
+    required String opId,
+    required String opType,
+    required String payloadJson,
+    required int createdAtMs,
+  }) async {
+    final scopeBox = outbox.putIfAbsent(scope, () => {});
+    scopeBox[opId] = {
+      'op_id': opId,
+      'op_type': opType,
+      'payload_json': payloadJson,
+      'created_at_ms': createdAtMs,
+      'attempts': 0,
+    };
+  }
+
+  @override
+  Future<String> peekOfflineMutations({
+    required String scope,
+    int limit = 50,
+  }) async {
+    final scopeBox = outbox[scope] ?? const {};
+    final items = scopeBox.values.toList()
+      ..sort(
+        (a, b) =>
+            (a['created_at_ms'] as int).compareTo(b['created_at_ms'] as int),
+      );
+    return jsonEncode(items.take(limit).toList());
+  }
+
+  @override
+  Future<void> ackOfflineMutation({
+    required String scope,
+    required String opId,
+  }) async {
+    ackedOps.add('$scope:$opId');
+    outbox[scope]?.remove(opId);
+  }
+
+  @override
+  Future<void> wipeOfflineScope({required String scope}) async {
+    wipedScopes.add(scope);
+    outbox.remove(scope);
+  }
 }
 
 class _TrackedClient extends http.BaseClient {

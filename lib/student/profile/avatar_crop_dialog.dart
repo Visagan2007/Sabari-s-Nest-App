@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -7,9 +8,62 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/theme/motion.dart';
 
+/// Straight (unpremultiplied) RGBA8888 pixels returned by [showAvatarCropDialog]
+/// to avoid an intermediate Flutter PNG encode before Rust optimization.
+typedef CroppedAvatarRgba = ({Uint8List rgbaBytes, int width, int height});
+
+/// Encodes a straight-alpha RGBA8888 crop to PNG in Dart solely as a fallback
+/// when the native Rust optimizer is unavailable or rejects the buffer.
+Future<Uint8List> encodeCroppedAvatarRgbaToPng(CroppedAvatarRgba crop) async {
+  final expectedLen = crop.width * crop.height * 4;
+  if (crop.width <= 0 ||
+      crop.height <= 0 ||
+      crop.rgbaBytes.length != expectedLen) {
+    throw ArgumentError('Invalid RGBA avatar buffer dimensions or length.');
+  }
+  // `ui.PixelFormat.rgba8888` expects premultiplied RGB; convert from straight
+  // alpha without mutating the caller's buffer.
+  final premultiplied = Uint8List(crop.rgbaBytes.length);
+  for (var i = 0; i < crop.rgbaBytes.length; i += 4) {
+    final a = crop.rgbaBytes[i + 3];
+    if (a == 255) {
+      premultiplied[i] = crop.rgbaBytes[i];
+      premultiplied[i + 1] = crop.rgbaBytes[i + 1];
+      premultiplied[i + 2] = crop.rgbaBytes[i + 2];
+      premultiplied[i + 3] = 255;
+    } else if (a > 0) {
+      premultiplied[i] = (crop.rgbaBytes[i] * a + 127) ~/ 255;
+      premultiplied[i + 1] = (crop.rgbaBytes[i + 1] * a + 127) ~/ 255;
+      premultiplied[i + 2] = (crop.rgbaBytes[i + 2] * a + 127) ~/ 255;
+      premultiplied[i + 3] = a;
+    }
+  }
+  final completer = Completer<ui.Image>();
+  ui.decodeImageFromPixels(
+    premultiplied,
+    crop.width,
+    crop.height,
+    ui.PixelFormat.rgba8888,
+    completer.complete,
+  );
+  final image = await completer.future;
+  try {
+    final pngData = await image.toByteData(format: ui.ImageByteFormat.png);
+    if (pngData == null) {
+      throw StateError('Failed to encode cropped avatar to PNG.');
+    }
+    return pngData.buffer.asUint8List(
+      pngData.offsetInBytes,
+      pngData.lengthInBytes,
+    );
+  } finally {
+    image.dispose();
+  }
+}
+
 /// Opens a responsive 1:1 avatar cropper and disposes its [CropController]
 /// strictly after [MotionDialogRoute.completed] resolves.
-Future<Uint8List?> showAvatarCropDialog(
+Future<CroppedAvatarRgba?> showAvatarCropDialog(
   BuildContext context,
   Uint8List bytes,
 ) async {
@@ -25,7 +79,7 @@ Future<Uint8List?> showAvatarCropDialog(
       ? callerMedia.data
       : null;
 
-  final route = MotionDialogRoute<Uint8List>(
+  final route = MotionDialogRoute<CroppedAvatarRgba>(
     context: context,
     barrierDismissible: false,
     themes: InheritedTheme.capture(from: context, to: navigator.context),
@@ -50,7 +104,7 @@ Future<Uint8List?> showAvatarCropDialog(
     },
   );
 
-  final popped = navigator.push<Uint8List>(route);
+  final popped = navigator.push<CroppedAvatarRgba>(route);
   try {
     return await popped;
   } finally {
@@ -79,9 +133,20 @@ class _AvatarCropDialogState extends State<_AvatarCropDialog> {
     try {
       final bitmap = await widget.controller.croppedBitmap();
       try {
-        final data = await bitmap.toByteData(format: ui.ImageByteFormat.png);
+        final data = await bitmap.toByteData(
+          format: ui.ImageByteFormat.rawStraightRgba,
+        );
         if (!mounted || data == null) return;
-        Navigator.pop(context, data.buffer.asUint8List());
+        final rgbaBytes = data.buffer.asUint8List(
+          data.offsetInBytes,
+          data.lengthInBytes,
+        );
+        final CroppedAvatarRgba crop = (
+          rgbaBytes: rgbaBytes,
+          width: bitmap.width,
+          height: bitmap.height,
+        );
+        Navigator.pop(context, crop);
         popped = true;
       } finally {
         bitmap.dispose();
