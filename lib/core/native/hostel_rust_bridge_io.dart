@@ -1,6 +1,12 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:ffi' as ffi;
 import 'dart:io';
 import 'dart:typed_data';
+
+import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart'
+    show ExternalLibrary;
 
 import 'api.dart' as frb_api;
 import 'api/bulk_pdf.dart' as bulk_pdf_api;
@@ -14,12 +20,143 @@ import 'frb_generated.dart';
 import 'hostel_rust_bridge.dart';
 import 'hostel_rust_bridge_validation.dart';
 
+const String _hostelCoreAssetId =
+    'package:hostel_admin/core/native/frb_generated.io.dart';
+
 /// Creates the IO/native [HostelRustApi] backed by `hostel_core`.
 HostelRustApi createPlatformHostelRustApi() => _IoHostelRustApi();
 
 /// Whether the process is running inside `flutter test`.
 bool get isPlatformFlutterTest =>
     Platform.environment.containsKey('FLUTTER_TEST');
+
+/// Resolves an absolute `hostel_core` library path from a Flutter
+/// `NativeAssetsManifest.json` or `native_assets.json` document.
+@visibleForTesting
+String? resolveHostelCoreAssetPathFromManifest(
+  String manifestJson, {
+  required String operatingSystem,
+  String? abiTarget,
+}) {
+  final Object? decoded;
+  try {
+    decoded = jsonDecode(manifestJson);
+  } on FormatException {
+    return null;
+  }
+  if (decoded is! Map<String, Object?>) return null;
+  final nativeAssets = decoded['native-assets'];
+  if (nativeAssets is! Map<String, Object?>) return null;
+
+  if (abiTarget != null) {
+    final exact = _extractAbsoluteAssetPath(nativeAssets[abiTarget]);
+    if (exact != null) return exact;
+  }
+
+  final osPrefix = '${operatingSystem}_';
+  for (final entry in nativeAssets.entries) {
+    if (!entry.key.startsWith(osPrefix)) continue;
+    final matched = _extractAbsoluteAssetPath(entry.value);
+    if (matched != null) return matched;
+  }
+  return null;
+}
+
+String? _extractAbsoluteAssetPath(Object? targetAssets) {
+  if (targetAssets is! Map<String, Object?>) return null;
+  final descriptor = targetAssets[_hostelCoreAssetId];
+  if (descriptor is! List<Object?> || descriptor.length < 2) return null;
+  if (descriptor[0] != 'absolute') return null;
+  final path = descriptor[1];
+  if (path is! String) return null;
+  final trimmed = path.trim();
+  return trimmed.isEmpty ? null : trimmed;
+}
+
+String? _currentAbiTarget() => switch (ffi.Abi.current()) {
+  ffi.Abi.linuxX64 => 'linux_x64',
+  ffi.Abi.linuxArm64 => 'linux_arm64',
+  ffi.Abi.macosArm64 => 'macos_arm64',
+  ffi.Abi.macosX64 => 'macos_x64',
+  ffi.Abi.windowsX64 => 'windows_x64',
+  ffi.Abi.windowsArm64 => 'windows_arm64',
+  _ => null,
+};
+
+String? _hostLibraryFileName() {
+  if (Platform.isLinux) return 'libhostel_core.so';
+  if (Platform.isMacOS) return 'libhostel_core.dylib';
+  if (Platform.isWindows) return 'hostel_core.dll';
+  return null;
+}
+
+/// Resolves a host `hostel_core` shared-library path built by Flutter's Native
+/// Assets hook or Cargo workspace when dynamic-linker env vars (`LD_LIBRARY_PATH`
+/// / `DYLD_LIBRARY_PATH`) do not include `build/native_assets/<os>/`.
+@visibleForTesting
+String? resolveHostelCoreLibraryPathForHost({
+  Map<String, String>? environment,
+  Directory? currentDirectory,
+}) {
+  final env = environment ?? Platform.environment;
+  final explicitDir =
+      env['FRB_DART_LOAD_EXTERNAL_LIBRARY_NATIVE_LIB_DIR']?.trim() ?? '';
+  if (explicitDir.isNotEmpty) {
+    return null;
+  }
+
+  final isDesktopHost =
+      Platform.isLinux || Platform.isMacOS || Platform.isWindows;
+  final isFlutterTest =
+      env.containsKey('FLUTTER_TEST') ||
+      (env['UNIT_TEST_ASSETS']?.trim().isNotEmpty ?? false);
+  if (!isDesktopHost && !isFlutterTest) {
+    return null;
+  }
+
+  final cwd = currentDirectory ?? Directory.current;
+  final osName = Platform.operatingSystem;
+  final abiTarget = _currentAbiTarget();
+  final unitTestAssets = env['UNIT_TEST_ASSETS']?.trim() ?? '';
+  final manifestUris = <Uri>[
+    if (unitTestAssets.isNotEmpty)
+      Directory(unitTestAssets).uri.resolve('NativeAssetsManifest.json'),
+    cwd.uri.resolve('build/unit_test_assets/NativeAssetsManifest.json'),
+    cwd.uri.resolve('build/native_assets/$osName/native_assets.json'),
+  ];
+
+  for (final manifestUri in manifestUris) {
+    final manifestFile = File.fromUri(manifestUri);
+    try {
+      if (!manifestFile.existsSync()) continue;
+      final resolved = resolveHostelCoreAssetPathFromManifest(
+        manifestFile.readAsStringSync(),
+        operatingSystem: osName,
+        abiTarget: abiTarget,
+      );
+      if (resolved != null && File(resolved).existsSync()) {
+        return resolved;
+      }
+    } on FileSystemException {
+      continue;
+    }
+  }
+
+  final libraryFileName = _hostLibraryFileName();
+  if (libraryFileName == null) return null;
+  final candidateUris = <Uri>[
+    cwd.uri.resolve('build/native_assets/$osName/$libraryFileName'),
+    cwd.uri.resolve('rust/target/release/$libraryFileName'),
+    cwd.uri.resolve('rust/hostel_core/target/release/$libraryFileName'),
+  ];
+  for (final uri in candidateUris) {
+    final file = File.fromUri(uri);
+    if (file.existsSync()) {
+      return file.path;
+    }
+  }
+  return null;
+}
 
 /// Deletes the offline SQLite cache file and any WAL/SHM sidecars if present.
 Future<void> deletePlatformOfflineStoreFiles(String dbPath) async {
@@ -55,9 +192,44 @@ final class _IoHostelRustApi implements HostelRustApi {
     if (HostelRustCore.instance.initialized) {
       return Future<void>.value();
     }
-    return _initFuture ??= HostelRustCore.init().whenComplete(() {
+    return _initFuture ??= _initCore().whenComplete(() {
       _initFuture = null;
     });
+  }
+
+  Future<void> _initCore() async {
+    final env = Platform.environment;
+    if (isPlatformFlutterTest ||
+        (env['UNIT_TEST_ASSETS']?.trim().isNotEmpty ?? false)) {
+      final path = resolveHostelCoreLibraryPathForHost(environment: env);
+      if (path != null) {
+        await HostelRustCore.init(
+          externalLibrary: ExternalLibrary.open(
+            path,
+            debugInfo: ' (resolved from native assets/host path)',
+          ),
+        );
+        return;
+      }
+      await HostelRustCore.init();
+      return;
+    }
+
+    try {
+      await HostelRustCore.init();
+    } catch (_) {
+      if (HostelRustCore.instance.initialized) rethrow;
+      final fallbackPath = resolveHostelCoreLibraryPathForHost(
+        environment: env,
+      );
+      if (fallbackPath == null) rethrow;
+      await HostelRustCore.init(
+        externalLibrary: ExternalLibrary.open(
+          fallbackPath,
+          debugInfo: ' (fallback resolved from host path)',
+        ),
+      );
+    }
   }
 
   @override

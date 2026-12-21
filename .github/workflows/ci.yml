@@ -11,13 +11,13 @@ jobs:
     name: Format, Analyze & Test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
       - name: Cache rustup toolchain and targets
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/.rustup
           key: ${{ runner.os }}-rustup-1.100.0-${{ hashFiles('rust/hostel_core/rust-toolchain.toml') }}
@@ -54,9 +54,9 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Cache rustup toolchain and components
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/.rustup
           key: ${{ runner.os }}-rustup-1.100.0-worker-${{ hashFiles('rust/hostel_core/rust-toolchain.toml') }}
@@ -91,13 +91,13 @@ jobs:
     name: iOS Rust Core & Build Check
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
       - name: Cache rustup toolchain and targets
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/.rustup
           key: ${{ runner.os }}-rustup-1.100.0-clippy-${{ hashFiles('rust/hostel_core/rust-toolchain.toml') }}
@@ -123,13 +123,13 @@ jobs:
     name: Web Rust WASM & Flutter Web Build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
       - name: Cache rustup toolchain and targets
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/.rustup
           key: ${{ runner.os }}-rustup-1.100.0-wasm32-${{ hashFiles('rust/hostel_core/rust-toolchain.toml') }}
@@ -141,7 +141,7 @@ jobs:
         with:
           workspaces: rust -> target
       - name: Cache WASM CLI tools
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             ~/.cargo/bin/wasm-pack
@@ -185,7 +185,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Install PostgreSQL client
         run: sudo apt-get update && sudo apt-get install -y postgresql-client
       - name: Verify fresh schema restore, sequential upgrade path & audit regressions

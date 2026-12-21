@@ -127,7 +127,7 @@ try {
         Invoke-VerificationStep 'generated build caches' 'flutter' @('clean')
     }
     Invoke-VerificationStep 'dependencies' 'flutter' @('pub', 'get')
-    Invoke-VerificationStep 'formatting' 'dart' @('format', '--output=none', '--set-exit-if-changed', 'lib', 'test')
+    Invoke-VerificationStep 'formatting' 'dart' @('format', '--output=none', '--set-exit-if-changed', 'lib', 'test', 'hook/build.dart')
     Invoke-VerificationStep 'analysis' 'flutter' @('analyze', '--no-pub')
 
     # This file is generated metadata. Dart produces the same encoded URI that

@@ -5,6 +5,8 @@ import 'dart:typed_data';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hostel_admin/core/native/hostel_rust_bridge.dart';
+import 'package:hostel_admin/core/native/hostel_rust_bridge_io.dart'
+    as io_bridge;
 import 'package:hostel_admin/core/native/hostel_rust_bridge_validation.dart';
 
 class _FakeHostelRustApi implements HostelRustApi {
@@ -759,6 +761,147 @@ void main() {
       csv,
       'room_no,bed_no,resident_id,resident_name,month_year,status,amount_due,amount_paid,due_date,payment_method,upi_reference\r\n'
       '101,1,res-1,"\'  =IMPORTXML(""https://evil"",""//a"")",December 2026,pending,8500.00,0.00,2026-12-08,upi,"AB,C"\r\n',
+    );
+  });
+
+  test('resolveHostelCoreAssetPathFromManifest parses Linux, macOS, and Windows entries safely', () {
+    const linuxManifest = '''
+{
+  "format-version": [1, 0, 0],
+  "native-assets": {
+    "linux_x64": {
+      "package:hostel_admin/core/native/frb_generated.io.dart": [
+        "absolute",
+        "/runner/build/native_assets/linux/libhostel_core.so"
+      ]
+    }
+  }
+}
+''';
+    expect(
+      io_bridge.resolveHostelCoreAssetPathFromManifest(
+        linuxManifest,
+        operatingSystem: 'linux',
+        abiTarget: 'linux_x64',
+      ),
+      '/runner/build/native_assets/linux/libhostel_core.so',
+    );
+    expect(
+      io_bridge.resolveHostelCoreAssetPathFromManifest(
+        linuxManifest,
+        operatingSystem: 'linux',
+        abiTarget: 'linux_arm64',
+      ),
+      '/runner/build/native_assets/linux/libhostel_core.so',
+    );
+    expect(
+      io_bridge.resolveHostelCoreAssetPathFromManifest(
+        linuxManifest,
+        operatingSystem: 'windows',
+        abiTarget: 'windows_x64',
+      ),
+      isNull,
+    );
+
+    const macOsPackagedManifest = '''
+{
+  "native-assets": {
+    "macos_arm64": {
+      "package:hostel_admin/core/native/frb_generated.io.dart": [
+        "absolute",
+        "@rpath/hostel_core.framework/hostel_core"
+      ]
+    }
+  }
+}
+''';
+    expect(
+      io_bridge.resolveHostelCoreAssetPathFromManifest(
+        macOsPackagedManifest,
+        operatingSystem: 'macos',
+        abiTarget: 'macos_arm64',
+      ),
+      '@rpath/hostel_core.framework/hostel_core',
+    );
+    expect(
+      io_bridge.resolveHostelCoreAssetPathFromManifest(
+        '{not json',
+        operatingSystem: 'linux',
+      ),
+      isNull,
+    );
+  });
+
+  test('resolveHostelCoreLibraryPathForHost honors FRB override, resolves UNIT_TEST_ASSETS manifest, and falls back to native_assets dir', () async {
+    final tempDir = await Directory.systemTemp.createTemp("frb_host's_");
+    addTearDown(() async {
+      if (await tempDir.exists()) {
+        await tempDir.delete(recursive: true);
+      }
+    });
+
+    final os = Platform.operatingSystem;
+    final libName = Platform.isWindows
+        ? 'hostel_core.dll'
+        : Platform.isMacOS
+        ? 'libhostel_core.dylib'
+        : 'libhostel_core.so';
+    final nativeAssetsDir = Directory.fromUri(
+      tempDir.uri.resolve('build/native_assets/$os/'),
+    )..createSync(recursive: true);
+    final libFile = File.fromUri(nativeAssetsDir.uri.resolve(libName))
+      ..writeAsBytesSync(const [0]);
+    final unitTestAssetsDir = Directory.fromUri(
+      tempDir.uri.resolve('build/unit_test_assets/'),
+    )..createSync(recursive: true);
+
+    final targetKey = '${os}_x64';
+    File.fromUri(unitTestAssetsDir.uri.resolve('NativeAssetsManifest.json'))
+        .writeAsStringSync(
+          jsonEncode({
+            'format-version': [1, 0, 0],
+            'native-assets': {
+              targetKey: {
+                'package:hostel_admin/core/native/frb_generated.io.dart': [
+                  'absolute',
+                  libFile.path,
+                ],
+              },
+            },
+          }),
+        );
+
+    expect(
+      io_bridge.resolveHostelCoreLibraryPathForHost(
+        environment: {
+          'FRB_DART_LOAD_EXTERNAL_LIBRARY_NATIVE_LIB_DIR': '/custom/dir',
+          'UNIT_TEST_ASSETS': unitTestAssetsDir.path,
+        },
+        currentDirectory: tempDir,
+      ),
+      isNull,
+    );
+
+    expect(
+      io_bridge.resolveHostelCoreLibraryPathForHost(
+        environment: {
+          'FLUTTER_TEST': 'true',
+          'UNIT_TEST_ASSETS': unitTestAssetsDir.path,
+        },
+        currentDirectory: tempDir,
+      ),
+      libFile.path,
+    );
+
+    // Deleting the manifest should still fall back to build/native_assets/<os>/<lib>.
+    File.fromUri(unitTestAssetsDir.uri.resolve('NativeAssetsManifest.json'))
+        .deleteSync();
+    expect(
+      io_bridge.resolveHostelCoreLibraryPathForHost(
+        environment: const {'FLUTTER_TEST': 'true'},
+        currentDirectory: tempDir,
+      ),
+      libFile.path,
     );
   });
 }
