@@ -12,6 +12,7 @@ class RentLedgerRepository {
   final AdminActionsBus _adminActionsBus;
   static const _timeout = Duration(seconds: 15);
   static const _maxRows = 1000;
+  static final DateFormat _isoDateFormat = DateFormat('yyyy-MM-dd');
 
   static const _extendedRentColumns =
       'id, resident_id, amount_due, amount_paid, due_date, status, room_rent, mess_charges, payment_method, upi_reference, created_at';
@@ -204,7 +205,7 @@ class RentLedgerRepository {
             'month_year': monthYear,
             'amount_due': amountDue,
             'amount_paid': 0,
-            'due_date': DateFormat('yyyy-MM-dd').format(dueDate),
+            'due_date': _isoDateFormat.format(dueDate),
             'status': 'pending',
             if (includeBreakdown && roomRent != null) 'room_rent': roomRent,
             if (includeBreakdown && messCharges != null)
@@ -236,7 +237,7 @@ class RentLedgerRepository {
     required num amountDue,
     required DateTime dueDate,
   }) async {
-    final formattedDueDate = DateFormat('yyyy-MM-dd').format(dueDate);
+    final formattedDueDate = _isoDateFormat.format(dueDate);
     final payload = residentIds
         .map(
           (id) => {

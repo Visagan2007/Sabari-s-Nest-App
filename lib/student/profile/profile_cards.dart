@@ -123,6 +123,7 @@ class ProfileSectionCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
     return FrostedGlassCard(
+      useBlur: false,
       padding: const EdgeInsets.all(16),
       borderRadius: 16,
       child: Column(

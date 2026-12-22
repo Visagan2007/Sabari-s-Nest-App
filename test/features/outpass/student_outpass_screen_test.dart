@@ -5,6 +5,7 @@ import 'dart:ui' show Tristate;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hostel_admin/core/services/time_service.dart';
+import 'package:hostel_admin/core/state/tab_activity_scope.dart';
 import 'package:hostel_admin/core/theme/app_theme.dart';
 import 'package:hostel_admin/features/outpass/outpass_active_pass_view.dart';
 import 'package:hostel_admin/features/outpass/student_outpass_screen.dart';
@@ -925,7 +926,7 @@ void main() {
   });
 
   testWidgets(
-    'activeQuery selects qr_code_data, qr_signature, signed_kid and renders signed SN2 pass',
+    'activeQuery selects qr_code_data without unused signature columns and renders signed SN2 pass',
     (tester) async {
       TimeService.configureForTesting(
         clock: () => DateTime.utc(2026, 10, 12, 4, 30),
@@ -960,8 +961,6 @@ void main() {
                 'return_time': '2026-10-12T15:30:00Z',
                 'created_at': '2026-10-12T04:00:00Z',
                 'qr_code_data': signedToken,
-                'qr_signature': 'mocksig',
-                'signed_kid': 'k-1',
               },
             ]);
           }
@@ -987,8 +986,8 @@ void main() {
 
         expect(activeSelectParam, isNotNull);
         expect(activeSelectParam, contains('qr_code_data'));
-        expect(activeSelectParam, contains('qr_signature'));
-        expect(activeSelectParam, contains('signed_kid'));
+        expect(activeSelectParam, isNot(contains('qr_signature')));
+        expect(activeSelectParam, isNot(contains('signed_kid')));
 
         final view = tester.widget<OutpassActivePassView>(
           find.byType(OutpassActivePassView),
@@ -999,6 +998,325 @@ void main() {
         );
         expect((qrPaint.painter as EncodedBarcodePainter).data, signedToken);
         expect(find.text('Tap QR to enlarge for gate scanner'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await disposeSupabase(tester, transport);
+      }
+    },
+  );
+
+  testWidgets(
+    'falls back cleanly on 42703 and PGRST204 when qr_code_data column is missing',
+    (tester) async {
+      TimeService.configureForTesting(
+        clock: () => DateTime.utc(2026, 10, 12, 4, 30),
+      );
+      final activeSelects = <String>[];
+
+      final transport = await initSupabase(tester, (request) async {
+        if (request.url.path.endsWith('/profiles')) {
+          return jsonResponse(request, {
+            'name': 'Resident Student',
+            'role': 'student',
+            'room_no': '101',
+            'bed_no': '1',
+            'avatar_url': null,
+          });
+        }
+        if (request.url.path.endsWith('/outpasses')) {
+          final orParam = request.url.queryParameters['or'] ?? '';
+          if (orParam.contains('pending')) {
+            final selectParam = request.url.queryParameters['select'] ?? '';
+            activeSelects.add(selectParam);
+            if (selectParam.contains('qr_code_data')) {
+              return jsonResponse(request, {
+                'code': activeSelects.length == 1 ? '42703' : 'PGRST204',
+                'message': 'column outpasses.qr_code_data does not exist',
+              }, status: 400);
+            }
+            return jsonResponse(request, [
+              {
+                'id': 'legacy-pass-1',
+                'student_id': residentId,
+                'status': 'approved',
+                'destination': 'Main Gate',
+                'purpose': 'Errands',
+                'leave_type': 'Day Out',
+                'departure_time': '2026-10-12T06:00:00Z',
+                'return_time': '2026-10-12T15:30:00Z',
+                'created_at': '2026-10-12T04:00:00Z',
+              },
+            ]);
+          }
+          return jsonResponse(request, <Object>[]);
+        }
+        return jsonResponse(request, <Object>[]);
+      });
+
+      try {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            home: const StudentOutpassScreen(),
+          ),
+        );
+        await waitUntil(
+          tester,
+          () => find.text('DIGITAL GATE PASS').evaluate().isNotEmpty,
+        );
+
+        expect(activeSelects, hasLength(2));
+        expect(activeSelects.first, contains('qr_code_data'));
+        expect(activeSelects.last, isNot(contains('qr_code_data')));
+        expect(find.text('Could not load outpasses.'), findsNothing);
+        expect(find.text('Main Gate'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await disposeSupabase(tester, transport);
+      }
+    },
+  );
+
+  testWidgets(
+    'pauses active pass ticker when tab is inactive or app is backgrounded and refreshes when active again',
+    (tester) async {
+      var fakeUtc = DateTime.utc(2026, 10, 12, 4, 30);
+      TimeService.configureForTesting(clock: () => fakeUtc);
+      addTearDown(() {
+        TestWidgetsFlutterBinding.instance.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+      });
+
+      final transport = await initSupabase(tester, (request) async {
+        if (request.url.path.endsWith('/profiles')) {
+          return jsonResponse(request, {
+            'name': 'Resident Student',
+            'role': 'student',
+            'room_no': '101',
+            'bed_no': '1',
+            'avatar_url': null,
+          });
+        }
+        if (request.url.path.endsWith('/outpasses')) {
+          final orParam = request.url.queryParameters['or'] ?? '';
+          if (orParam.contains('pending')) {
+            return jsonResponse(request, [
+              {
+                'id': 'active-pass-1',
+                'student_id': residentId,
+                'status': 'approved',
+                'destination': 'Campus',
+                'purpose': 'Lab',
+                'leave_type': 'Day Out',
+                'departure_time': '2026-10-12T04:00:00Z',
+                'return_time': '2026-10-12T04:31:00Z',
+                'created_at': '2026-10-12T03:00:00Z',
+              },
+            ]);
+          }
+          return jsonResponse(request, <Object>[]);
+        }
+        return jsonResponse(request, <Object>[]);
+      });
+
+      try {
+        var tabActive = true;
+        late StateSetter setTabActive;
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            home: StatefulBuilder(
+              builder: (context, setState) {
+                setTabActive = setState;
+                return TabActivityScope(
+                  active: tabActive,
+                  child: const StudentOutpassScreen(),
+                );
+              },
+            ),
+          ),
+        );
+        await waitUntil(
+          tester,
+          () => find.text('ACTIVE • OUTSIDE').evaluate().isNotEmpty,
+        );
+
+        // Hide tab in LazyIndexedStack: ticker cancels and does not rebuild while hidden.
+        setTabActive(() => tabActive = false);
+        await tester.pump();
+        fakeUtc = DateTime.utc(2026, 10, 12, 4, 31, 0);
+        await tester.pump(const Duration(minutes: 2));
+        expect(find.text('OVERDUE'), findsNothing);
+
+        // Reactivate tab: rebuild reflects elapsed overdue state and restarts ticker.
+        setTabActive(() => tabActive = true);
+        await tester.pump();
+        expect(find.text('OVERDUE'), findsOneWidget);
+
+        // Background app: ticker stops firing until resumed.
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        await tester.pump();
+        fakeUtc = DateTime.utc(2026, 10, 12, 4, 35, 0);
+        await tester.pump(const Duration(minutes: 2));
+        expect(find.text('Curfew Exceeded by 4m'), findsNothing);
+
+        // Resume app: state refreshes immediately without waiting another minute.
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pump();
+        expect(find.text('Curfew Exceeded by 4m'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await disposeSupabase(tester, transport);
+      }
+    },
+  );
+
+  testWidgets(
+    'archives expired approved/pending active passes in reverse order and sorts past history descending by created_at',
+    (tester) async {
+      TimeService.configureForTesting(
+        clock: () => DateTime.utc(2026, 10, 12, 12, 0),
+      );
+
+      final transport = await initSupabase(tester, (request) async {
+        if (request.url.path.endsWith('/profiles')) {
+          return jsonResponse(request, {
+            'name': 'Warden Admin',
+            'role': 'admin',
+            'room_no': null,
+            'bed_no': null,
+            'avatar_url': null,
+          });
+        }
+        if (request.url.path.endsWith('/outpasses')) {
+          final orParam = request.url.queryParameters['or'] ?? '';
+          if (orParam.contains('pending')) {
+            return jsonResponse(request, [
+              {
+                'id': 'exp-1',
+                'student_id': residentId,
+                'status': 'approved',
+                'destination': 'Expired Approved Older',
+                'purpose': 'Errand',
+                'leave_type': 'Day Out',
+                'departure_time': '2026-10-12T05:00:00Z',
+                'return_time': '2026-10-12T09:00:00Z',
+                'created_at': '2026-10-12T06:00:00Z',
+                'profiles': {'name': 'Riya', 'room_no': '101'},
+              },
+              {
+                'id': 'exp-2',
+                'student_id': residentId,
+                'status': 'pending',
+                'destination': 'Expired Pending EqualTs',
+                'purpose': 'Visit',
+                'leave_type': 'Day Out',
+                'departure_time': '2026-10-12T06:00:00Z',
+                'return_time': '2026-10-12T10:00:00Z',
+                'created_at': '2026-10-12T06:00:00Z',
+                'profiles': {'name': 'Meera', 'room_no': '102'},
+              },
+              {
+                'id': 'still-active',
+                'student_id': residentId,
+                'status': 'approved',
+                'destination': 'Active Future Pass',
+                'purpose': 'Lab',
+                'leave_type': 'Day Out',
+                'departure_time': '2026-10-12T11:00:00Z',
+                'return_time': '2026-10-12T18:00:00Z',
+                'created_at': '2026-10-12T10:00:00Z',
+                'profiles': {'name': 'Ananya', 'room_no': '103'},
+              },
+            ]);
+          }
+          return jsonResponse(request, [
+            {
+              'id': 'past-oldest',
+              'student_id': residentId,
+              'status': 'completed',
+              'destination': 'Past Invalid Date',
+              'purpose': 'Home',
+              'leave_type': 'Home Visit',
+              'departure_time': '2026-10-01T08:00:00Z',
+              'return_time': '2026-10-02T18:00:00Z',
+              'created_at': 'invalid-date',
+              'profiles': {'name': 'Kiran', 'room_no': '104'},
+            },
+            {
+              'id': 'past-newest',
+              'student_id': residentId,
+              'status': 'rejected',
+              'destination': 'Past Newest',
+              'purpose': 'Trip',
+              'leave_type': 'Day Out',
+              'departure_time': '2026-10-12T07:00:00Z',
+              'return_time': '2026-10-12T08:00:00Z',
+              'created_at': '2026-10-12T08:00:00Z',
+              'profiles': {'name': 'Neha', 'room_no': '105'},
+            },
+          ]);
+        }
+        return jsonResponse(request, <Object>[]);
+      });
+
+      try {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            home: const StudentOutpassScreen(),
+          ),
+        );
+        await waitUntil(
+          tester,
+          () => find.text('Ananya').evaluate().isNotEmpty,
+        );
+        expect(find.text('1 record'), findsOneWidget);
+
+        await tester.tap(find.text('Past History'));
+        await tester.pumpAndSettle();
+        expect(find.text('4 records'), findsOneWidget);
+
+        // Verify descending order with deterministic seq tie-breaking on equal created_at:
+        // Neha (08:00) -> Meera (06:00, seq 0) -> Riya (06:00, seq 1) -> Kiran (2000 fallback).
+        final yNewest = tester.getTopLeft(find.text('Neha')).dy;
+        final yExp2 = tester.getTopLeft(find.text('Meera')).dy;
+        expect(yNewest, lessThan(yExp2));
+
+        await tester.scrollUntilVisible(
+          find.text('Riya'),
+          120,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+        final yExp2After = tester.getTopLeft(find.text('Meera')).dy;
+        final yExp1 = tester.getTopLeft(find.text('Riya')).dy;
+        expect(yExp2After, lessThan(yExp1));
+
+        await tester.scrollUntilVisible(
+          find.text('Kiran'),
+          120,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Kiran'), findsOneWidget);
+        if (find.text('Riya').evaluate().isNotEmpty) {
+          expect(
+            tester.getTopLeft(find.text('Riya')).dy,
+            lessThan(tester.getTopLeft(find.text('Kiran')).dy),
+          );
+        }
         expect(tester.takeException(), isNull);
       } finally {
         await disposeSupabase(tester, transport);

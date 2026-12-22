@@ -185,19 +185,6 @@ final class QrVerificationOutcome {
 /// Implementations live strictly under `lib/core/native/` so `lib/core/`
 /// retains zero upward imports and Web builds compile without `dart:ffi`.
 abstract interface class HostelRustApi {
-  /// Whether the native Rust library is available on the current platform.
-  ///
-  /// Remains `true` on native IO and `false` on Web for backwards compatibility.
-  bool get isNativeAvailable;
-
-  /// Whether pure-Rust compute modules (`imaging`, `qr_crypto`, `scanner`,
-  /// `bulk_pdf`, `receipt_pdf`) are currently ready on this platform.
-  ///
-  /// Always `true` on native IO. On Web this becomes `true` once
-  /// [ensureComputeAvailable] initializes the WASM module, or `false` if WASM
-  /// failed to load or is unsupported.
-  bool get isComputeAvailable;
-
   /// Whether the encrypted native SQLCipher offline store is available.
   ///
   /// Always `true` on native IO and strictly `false` on Web.
@@ -206,22 +193,10 @@ abstract interface class HostelRustApi {
   /// Lazily initializes the Rust compute runtime if needed and reports whether
   /// pure-Rust compute calls can proceed.
   ///
-  /// Returns [isComputeAvailable] immediately on native IO and test fakes; on
-  /// Web it invokes `HostelRustCore.init()` at most once and caches the result
-  /// with a safe `false` fallback on failure.
+  /// Returns `true` immediately on native IO; on Web it invokes
+  /// `HostelRustCore.init()` at most once and caches the result with a safe
+  /// `false` fallback on failure.
   Future<bool> ensureComputeAvailable();
-
-  /// Returns `"hostel_core:ok:<semver>"` on native hosts.
-  Future<String> ping();
-
-  /// Downscales and optimizes an avatar image into a valid PNG.
-  ///
-  /// Output dimensions stay within `maxDimension x maxDimension` on native
-  /// hosts; Web returns [bytes] untouched.
-  Future<Uint8List> optimizeAvatarPng(
-    Uint8List bytes, {
-    int maxDimension = 512,
-  });
 
   /// Downscales and optimizes a raw RGBA8888 avatar crop into full and
   /// thumbnail PNG assets without an intermediate Dart PNG encode.
@@ -291,15 +266,6 @@ abstract interface class HostelRustApi {
     required String accountScope,
   });
 
-  /// Atomically upserts cached snapshot records and FTS5 index entries for [scope].
-  ///
-  /// Web returns `0`.
-  Future<int> upsertOfflineRecords({
-    required String scope,
-    required String collection,
-    required String rowsJson,
-  });
-
   /// Atomically upserts typed cached snapshot records and FTS5 index entries for [scope].
   ///
   /// Web returns `0`.
@@ -307,16 +273,6 @@ abstract interface class HostelRustApi {
     required String scope,
     required String collection,
     required List<OfflineRecordInput> rows,
-  });
-
-  /// Runs a sanitized FTS5 prefix search scoped strictly to [scope] and [collection].
-  ///
-  /// Web returns `"[]"`.
-  Future<String> searchOfflineRecords({
-    required String scope,
-    required String collection,
-    required String query,
-    int limit = 20,
   });
 
   /// Runs a typed sanitized FTS5 prefix search scoped strictly to [scope] and [collection].

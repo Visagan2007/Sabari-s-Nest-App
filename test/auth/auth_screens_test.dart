@@ -4,13 +4,13 @@ import 'dart:convert';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hostel_admin/auth/auth_fluid_background.dart';
-import 'package:hostel_admin/auth/input_validation.dart';
 import 'package:hostel_admin/auth/login_screen.dart';
 import 'package:hostel_admin/auth/pending_approval_screen.dart';
 import 'package:hostel_admin/auth/signup_screen.dart';
 import 'package:hostel_admin/core/services/account_role.dart';
 import 'package:hostel_admin/core/state/admin_actions_bus.dart';
 import 'package:hostel_admin/core/theme/app_theme.dart';
+import 'package:hostel_admin/shared/utils/input_validation.dart';
 import 'package:hostel_admin/shared/widgets/bouncing_button.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -843,6 +843,83 @@ void main() {
         expect(find.byType(SignupScreen), findsNothing);
         expect(find.byType(LoginScreen), findsOneWidget);
         expect(tester.takeException(), isNull);
+      } finally {
+        await _closeSupabase(tester, transport);
+      }
+    },
+  );
+
+  testWidgets(
+    'LoginScreen and PendingApprovalScreen pause pulse tickers when backgrounded and resume on foreground',
+    (tester) async {
+      addTearDown(() {
+        TestWidgetsFlutterBinding.instance.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+      });
+      final transport = await _initSupabase(tester);
+      try {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(Brightness.dark),
+            home: const LoginScreen(animateInTests: true),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(tester.binding.hasScheduledFrame, isTrue);
+
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        await tester.pump();
+        expect(tester.binding.hasScheduledFrame, isFalse);
+
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pump();
+        expect(tester.binding.hasScheduledFrame, isTrue);
+
+        final fakeClient = _FakeSupabaseClient();
+        final bus = AdminActionsBus.forTesting(client: fakeClient);
+        addTearDown(bus.dispose);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: PendingApprovalScreen(
+              profile: _pendingProfile(userId: 'res-lifecycle'),
+              client: fakeClient,
+              adminActionsBus: bus,
+              onRefresh: () async {},
+              onSignOut: () async {},
+            ),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(tester.binding.hasScheduledFrame, isTrue);
+
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        await tester.pump();
+        expect(tester.binding.hasScheduledFrame, isFalse);
+
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pump();
+        expect(tester.binding.hasScheduledFrame, isTrue);
       } finally {
         await _closeSupabase(tester, transport);
       }

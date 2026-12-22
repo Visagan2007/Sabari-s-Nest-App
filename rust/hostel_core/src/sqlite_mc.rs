@@ -85,6 +85,44 @@ fn errmsg_string(db: *mut sqlite3) -> String {
     }
 }
 
+struct ZeroizingSqlBuffer(Vec<u8>);
+
+impl ZeroizingSqlBuffer {
+    fn from_sql(sql: &str) -> Result<Self, String> {
+        let bytes = sql.as_bytes();
+        if bytes.contains(&0) {
+            return Err("invalid_sql".to_string());
+        }
+        let cap = bytes
+            .len()
+            .checked_add(1)
+            .ok_or_else(|| "invalid_sql".to_string())?;
+        let mut buf = Vec::with_capacity(cap);
+        buf.extend_from_slice(bytes);
+        buf.push(0);
+        Ok(Self(buf))
+    }
+
+    fn as_ptr(&self) -> *const c_char {
+        self.0.as_ptr().cast::<c_char>()
+    }
+
+    fn wipe(&mut self) {
+        for b in &mut self.0 {
+            // SAFETY: `b` points to an initialized element of `self.0` that must
+            // be wiped before deallocation so sensitive SQL cannot linger on the heap.
+            unsafe { std::ptr::write_volatile(b, 0) };
+        }
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl Drop for ZeroizingSqlBuffer {
+    fn drop(&mut self) {
+        self.wipe();
+    }
+}
+
 pub(crate) struct Database {
     raw: *mut sqlite3,
 }
@@ -130,18 +168,14 @@ impl Database {
         Ok(Self { raw })
     }
 
-    pub(crate) fn exec(&self, sql: &str) -> Result<(), String> {
-        let c_sql = CString::new(sql).map_err(|_| "invalid_sql".to_string())?;
+    /// Executes a NUL-terminated SQL C string via `sqlite3_exec`.
+    ///
+    /// # Safety
+    /// `c_sql` must point to a valid NUL-terminated C string for the duration
+    /// of this call.
+    unsafe fn exec_cstr_ptr(&self, c_sql: *const c_char) -> Result<(), String> {
         let mut err_ptr: *mut c_char = ptr::null_mut();
-        let rc = unsafe {
-            sqlite3_exec(
-                self.raw,
-                c_sql.as_ptr(),
-                None,
-                ptr::null_mut(),
-                &mut err_ptr,
-            )
-        };
+        let rc = unsafe { sqlite3_exec(self.raw, c_sql, None, ptr::null_mut(), &mut err_ptr) };
         if rc != SQLITE_OK {
             let msg = if !err_ptr.is_null() {
                 let s = unsafe { CStr::from_ptr(err_ptr).to_string_lossy().into_owned() };
@@ -155,6 +189,21 @@ impl Database {
             return Err(format!("sqlite_exec_failed:{rc}:{msg}"));
         }
         Ok(())
+    }
+
+    pub(crate) fn exec(&self, sql: &str) -> Result<(), String> {
+        let c_sql = CString::new(sql).map_err(|_| "invalid_sql".to_string())?;
+        // SAFETY: `c_sql` is an owned, NUL-terminated `CString` alive for the FFI call.
+        unsafe { self.exec_cstr_ptr(c_sql.as_ptr()) }
+    }
+
+    pub(crate) fn exec_zeroized(&self, sql: &str) -> Result<(), String> {
+        let buf = ZeroizingSqlBuffer::from_sql(sql)?;
+        // SAFETY: `buf` holds `sql` bytes without interior NULs plus a trailing NUL byte,
+        // and remains alive across the FFI call before `Drop` wipes its heap buffer.
+        let res = unsafe { self.exec_cstr_ptr(buf.as_ptr()) };
+        drop(buf);
+        res
     }
 
     pub(crate) fn last_insert_rowid(&self) -> i64 {
@@ -286,5 +335,41 @@ impl Statement<'_> {
 
     pub(crate) fn column_i64(&self, col: c_int) -> i64 {
         unsafe { sqlite3_column_int64(self.raw, col) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Database, ZeroizingSqlBuffer};
+
+    #[test]
+    fn exec_zeroized_executes_valid_sql() {
+        let db = Database::open(":memory:").expect("open in-memory db");
+        db.exec_zeroized("CREATE TABLE t (v INTEGER NOT NULL); INSERT INTO t (v) VALUES (42);")
+            .expect("exec_zeroized should execute valid SQL");
+        let mut stmt = db.prepare("SELECT v FROM t;").expect("prepare select");
+        assert!(stmt.step().expect("step row"));
+        assert_eq!(stmt.column_i64(0), 42);
+    }
+
+    #[test]
+    fn exec_zeroized_rejects_interior_nul() {
+        let db = Database::open(":memory:").expect("open in-memory db");
+        let err = db
+            .exec_zeroized("SELECT 1;\0SELECT 2;")
+            .expect_err("interior NUL must be rejected");
+        assert_eq!(err, "invalid_sql");
+    }
+
+    #[test]
+    fn zeroizing_sql_buffer_wipes_heap_bytes() {
+        let mut buf =
+            ZeroizingSqlBuffer::from_sql("PRAGMA key = \"x'abcd'\";").expect("valid sql buffer");
+        assert_eq!(buf.0.last().copied(), Some(0));
+        assert!(buf.0.iter().any(|&b| b != 0));
+        buf.wipe();
+        assert!(buf.0.iter().all(|&b| b == 0));
+
+        assert!(ZeroizingSqlBuffer::from_sql("SELECT\0 1;").is_err());
     }
 }

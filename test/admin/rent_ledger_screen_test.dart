@@ -1105,6 +1105,135 @@ void main() {
       }
     },
   );
+
+  testWidgets(
+    'flattens multi-floor room cards into virtualized SliverList.builder with O(1) key lookup and memoized filters',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      await tester.binding.setSurfaceSize(const Size(430, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final residents = <Map<String, dynamic>>[
+        for (var i = 1; i <= 12; i++)
+          {
+            'id': 'f$i',
+            'name': 'FirstFloor Resident $i',
+            'room_no': 'F$i',
+            'bed_no': '1',
+          },
+        for (var i = 1; i <= 12; i++)
+          {
+            'id': 's$i',
+            'name': 'SecondFloor Resident $i',
+            'room_no': 'S$i',
+            'bed_no': '1',
+          },
+      ];
+      final invoices = <Map<String, dynamic>>[
+        {
+          'id': 'inv-f1',
+          'resident_id': 'f1',
+          'amount_due': 8500,
+          'amount_paid': 8500,
+          'status': 'paid',
+        },
+        {
+          'id': 'inv-s12',
+          'resident_id': 's12',
+          'amount_due': 9000,
+          'amount_paid': 0,
+          'status': 'pending',
+        },
+      ];
+
+      final transport = MockClient((request) async {
+        if (request.url.path.endsWith('/profiles')) {
+          return jsonResponse(request, residents);
+        }
+        if (request.url.path.endsWith('/rent_ledger')) {
+          return jsonResponse(request, invoices);
+        }
+        return jsonResponse(request, <Object>[]);
+      });
+
+      await tester.runAsync(() async {
+        await Supabase.initialize(
+          url: 'https://example.supabase.co',
+          publishableKey: 'sb_publishable_test',
+          httpClient: transport,
+          postgrestOptions: const PostgrestClientOptions(retryEnabled: false),
+          authOptions: const FlutterAuthClientOptions(
+            autoRefreshToken: false,
+            persistSession: false,
+            detectSessionInUri: false,
+          ),
+          realtimeClientOptions: RealtimeClientOptions(
+            transport: (_, _) => throw StateError('Realtime disabled in test'),
+            disconnectOnEmptyChannelsAfter: Duration.zero,
+          ),
+        );
+      });
+
+      final bus = AdminActionsBus.forTesting(
+        subscribeTimeout: const Duration(milliseconds: 50),
+      );
+
+      try {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            home: RentLedgerScreen(adminActionsBus: bus),
+          ),
+        );
+        await waitForText(tester, 'FirstFloor Resident 1');
+        await tester.pumpAndSettle();
+
+        // Offscreen 2nd-floor bottom room card should NOT be built at scroll offset 0.
+        expect(find.text('SecondFloor Resident 12'), findsNothing);
+        expect(find.text('1ST FLOOR'), findsOneWidget);
+
+        // Flattened SliverList uses ValueKeys + O(1) findChildIndexCallback.
+        final list = tester
+            .widgetList<SliverList>(find.byType(SliverList))
+            .last;
+        final delegate = list.delegate as SliverChildBuilderDelegate;
+        expect(
+          delegate.findChildIndexCallback!(const ValueKey('floor-1st Floor')),
+          0,
+        );
+        expect(
+          delegate.findChildIndexCallback!(const ValueKey('room-1st Floor-F1')),
+          1,
+        );
+        expect(
+          delegate.findChildIndexCallback!(
+            const ValueKey('room-2nd Floor-S12'),
+          ),
+          greaterThan(10),
+        );
+        expect(
+          delegate.findChildIndexCallback!(const ValueKey('non-existent')),
+          isNull,
+        );
+
+        // Filter to Due (pending) reveals S12 while summary counts stay intact.
+        await tester.tap(find.text('Due (1)'));
+        await tester.pumpAndSettle();
+        expect(find.text('SecondFloor Resident 12'), findsOneWidget);
+        expect(find.text('FirstFloor Resident 1'), findsNothing);
+        expect(find.text('Paid (1)'), findsOneWidget);
+        expect(find.text('No Invoice (22)'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(() async {
+          await bus.dispose();
+          await Supabase.instance.dispose();
+          transport.close();
+        });
+      }
+    },
+  );
 }
 
 class _RentMemoryStorage extends FlutterSecureStorage {
@@ -1155,25 +1284,10 @@ class _RentFakeRustApi implements HostelRustApi {
   final List<List<LedgerCsvRowInput>> exportedCsvBatches = [];
 
   @override
-  bool get isNativeAvailable => true;
-
-  @override
-  bool get isComputeAvailable => true;
-
-  @override
   bool get isOfflineStoreAvailable => true;
 
   @override
   Future<bool> ensureComputeAvailable() async => true;
-
-  @override
-  Future<String> ping() async => 'hostel_core:fake:0.1.0';
-
-  @override
-  Future<Uint8List> optimizeAvatarPng(
-    Uint8List bytes, {
-    int maxDimension = 512,
-  }) async => bytes;
 
   @override
   Future<AvatarAssetPair> optimizeAvatarRgba({
@@ -1229,24 +1343,6 @@ class _RentFakeRustApi implements HostelRustApi {
   }) async {}
 
   @override
-  Future<int> upsertOfflineRecords({
-    required String scope,
-    required String collection,
-    required String rowsJson,
-  }) async {
-    final rows = (jsonDecode(rowsJson) as List<dynamic>)
-        .cast<Map<String, dynamic>>();
-    final list = records
-        .putIfAbsent(scope, () => {})
-        .putIfAbsent(collection, () => []);
-    for (final row in rows) {
-      list.removeWhere((item) => item['id'] == row['id']);
-      list.add(row);
-    }
-    return rows.length;
-  }
-
-  @override
   Future<int> upsertOfflineRecordsTyped({
     required String scope,
     required String collection,
@@ -1265,29 +1361,6 @@ class _RentFakeRustApi implements HostelRustApi {
       });
     }
     return rows.length;
-  }
-
-  @override
-  Future<String> searchOfflineRecords({
-    required String scope,
-    required String collection,
-    required String query,
-    int limit = 20,
-  }) async {
-    final hits = await searchOfflineRecordsTyped(
-      scope: scope,
-      collection: collection,
-      query: query,
-      limit: limit,
-    );
-    return jsonEncode([
-      for (final hit in hits)
-        {
-          'id': hit.id,
-          'payload_json': hit.payloadJson,
-          'updated_at_ms': hit.updatedAtMs,
-        },
-    ]);
   }
 
   @override

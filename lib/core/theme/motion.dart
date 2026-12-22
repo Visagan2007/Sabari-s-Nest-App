@@ -1,4 +1,5 @@
-import 'package:animations/animations.dart';
+import 'dart:typed_data';
+
 import 'package:cupertino_ui/cupertino_ui.dart'
     show CupertinoPageTransitionsBuilder;
 import 'package:material_ui/material_ui.dart';
@@ -411,12 +412,141 @@ class MotionPageTransitionsBuilder extends PageTransitionsBuilder {
       );
     }
     if (reduced) return child;
-    return SharedAxisTransition(
+    return _MotionHorizontalAxisTransition(
       animation: animation,
       secondaryAnimation: secondaryAnimation,
-      transitionType: SharedAxisTransitionType.horizontal,
       fillColor: Theme.of(context).scaffoldBackgroundColor,
       child: child,
+    );
+  }
+}
+
+class _MotionHorizontalAxisTransition extends StatelessWidget {
+  const _MotionHorizontalAxisTransition({
+    required this.animation,
+    required this.secondaryAnimation,
+    required this.fillColor,
+    required this.child,
+  });
+
+  final Animation<double> animation;
+  final Animation<double> secondaryAnimation;
+  final Color fillColor;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return DualTransitionBuilder(
+      animation: animation,
+      forwardBuilder: (context, anim, child) =>
+          _HorizontalAxisEnterTransition(animation: anim, child: child!),
+      reverseBuilder: (context, anim, child) => _HorizontalAxisExitTransition(
+        animation: anim,
+        reverse: true,
+        fillColor: fillColor,
+        child: child!,
+      ),
+      child: DualTransitionBuilder(
+        animation: ReverseAnimation(secondaryAnimation),
+        forwardBuilder: (context, anim, child) =>
+            _HorizontalAxisEnterTransition(
+              animation: anim,
+              reverse: true,
+              child: child!,
+            ),
+        reverseBuilder: (context, anim, child) => _HorizontalAxisExitTransition(
+          animation: anim,
+          fillColor: fillColor,
+          child: child!,
+        ),
+        child: child,
+      ),
+    );
+  }
+}
+
+class _HorizontalAxisEnterTransition extends StatelessWidget {
+  const _HorizontalAxisEnterTransition({
+    required this.animation,
+    this.reverse = false,
+    required this.child,
+  });
+
+  final Animation<double> animation;
+  final bool reverse;
+  final Widget child;
+
+  static final Animatable<double> _fadeIn = CurveTween(
+    curve: Easing.legacyDecelerate,
+  ).chain(CurveTween(curve: const Interval(0.3, 1.0)));
+
+  static final Animatable<Offset> _slideInForward = Tween<Offset>(
+    begin: const Offset(0.08, 0),
+    end: Offset.zero,
+  ).chain(CurveTween(curve: Easing.legacy));
+
+  static final Animatable<Offset> _slideInReverse = Tween<Offset>(
+    begin: const Offset(-0.08, 0),
+    end: Offset.zero,
+  ).chain(CurveTween(curve: Easing.legacy));
+
+  @override
+  Widget build(BuildContext context) {
+    final slideIn = reverse ? _slideInReverse : _slideInForward;
+
+    return FadeTransition(
+      opacity: _fadeIn.animate(animation),
+      child: SlideTransition(
+        position: slideIn.animate(animation),
+        child: child,
+      ),
+    );
+  }
+}
+
+class _HorizontalAxisExitTransition extends StatelessWidget {
+  const _HorizontalAxisExitTransition({
+    required this.animation,
+    this.reverse = false,
+    required this.fillColor,
+    required this.child,
+  });
+
+  final Animation<double> animation;
+  final bool reverse;
+  final Color fillColor;
+  final Widget child;
+
+  static final Animatable<double> _fadeOut = Tween<double>(begin: 1.0, end: 0.0)
+      .chain(
+        CurveTween(
+          curve: const Interval(0.0, 0.3, curve: Easing.legacyAccelerate),
+        ),
+      );
+
+  static final Animatable<Offset> _slideOutForward = Tween<Offset>(
+    begin: Offset.zero,
+    end: const Offset(-0.08, 0),
+  ).chain(CurveTween(curve: Easing.legacy));
+
+  static final Animatable<Offset> _slideOutReverse = Tween<Offset>(
+    begin: Offset.zero,
+    end: const Offset(0.08, 0),
+  ).chain(CurveTween(curve: Easing.legacy));
+
+  @override
+  Widget build(BuildContext context) {
+    final slideOut = reverse ? _slideOutReverse : _slideOutForward;
+
+    return FadeTransition(
+      opacity: _fadeOut.animate(animation),
+      child: ColoredBox(
+        color: fillColor,
+        child: SlideTransition(
+          position: slideOut.animate(animation),
+          child: child,
+        ),
+      ),
     );
   }
 }
@@ -998,18 +1128,20 @@ class _MotionSliverListState<T> extends State<MotionSliverList<T>> {
     assert(_debugAssertUniqueKeys());
   }
 
-  void _remove(
+  void _removeItemAt(
     int index,
+    T item,
+    Object oldKey,
     MotionSliverList<T> previous, {
+    required Duration duration,
     bool relocating = false,
   }) {
-    final item = _visible.removeAt(index);
     // A moved row keeps its keyed live element. Only its old layout space exits;
     // rebuilding the row here would mount a second editor/stateful card.
     final removed = relocating
-        ? SizedBox(height: _heights[previous.itemKey(item)] ?? 0)
+        ? SizedBox(height: _heights[oldKey] ?? 0)
         : previous.itemBuilder(context, item, index);
-    if (!relocating) _heights.remove(previous.itemKey(item));
+    if (!relocating) _heights.remove(oldKey);
     _listKey.currentState?.removeItem(
       index,
       (context, animation) => IgnorePointer(
@@ -1022,7 +1154,7 @@ class _MotionSliverListState<T> extends State<MotionSliverList<T>> {
           ),
         ),
       ),
-      duration: AppMotion.durationOf(context, AppMotion.standard),
+      duration: duration,
     );
   }
 
@@ -1038,35 +1170,81 @@ class _MotionSliverListState<T> extends State<MotionSliverList<T>> {
       _heights.removeWhere((key, _) => !wanted.contains(key));
       return;
     }
+    final duration = AppMotion.durationOf(context, AppMotion.standard);
+    final retained = <T>[];
     for (var index = _visible.length - 1; index >= 0; index--) {
-      if (!wanted.contains(oldWidget.itemKey(_visible[index]))) {
-        _remove(index, oldWidget);
+      final item = _visible[index];
+      final oldKey = oldWidget.itemKey(item);
+      if (!wanted.contains(oldKey)) {
+        _removeItemAt(index, item, oldKey, oldWidget, duration: duration);
+      } else {
+        retained.add(item);
       }
     }
-    final retainedKeys = _visible.map(widget.itemKey).toSet();
+    for (
+      var left = 0, right = retained.length - 1;
+      left < right;
+      left++, right--
+    ) {
+      final tmp = retained[left];
+      retained[left] = retained[right];
+      retained[right] = tmp;
+    }
+
+    final m = retained.length;
+    final retainedPos = <Object, int>{};
+    for (var slot = 0; slot < m; slot++) {
+      retainedPos.putIfAbsent(widget.itemKey(retained[slot]), () => slot);
+    }
+
+    // Fenwick tree over [1..m] tracks active retained offsets in O(log M)
+    // so relocations preserve exact SliverAnimatedList order without O(N^2) scans.
+    final bit = Int32List(m + 1);
+    for (var i = 1; i <= m; i++) {
+      bit[i] += 1;
+      final parent = i + (i & -i);
+      if (parent <= m) bit[parent] += bit[i];
+    }
+    final consumed = Uint8List(m);
+    var firstActive = 0;
+    final listState = _listKey.currentState!;
+
     for (var index = 0; index < widget.items.length; index++) {
       final item = widget.items[index];
       final identity = widget.itemKey(item);
-      if (index < _visible.length &&
-          widget.itemKey(_visible[index]) == identity) {
-        _visible[index] = item;
-        continue;
+      final slot = retainedPos[identity];
+      if (slot != null && consumed[slot] == 0) {
+        if (slot != firstActive) {
+          var activeBefore = 0;
+          for (var i = slot; i > 0; i -= i & -i) {
+            activeBefore += bit[i];
+          }
+          final existing = index + activeBefore;
+          final movedItem = retained[slot];
+          _removeItemAt(
+            existing,
+            movedItem,
+            oldWidget.itemKey(movedItem),
+            oldWidget,
+            duration: duration,
+            relocating: true,
+          );
+          listState.insertItem(index, duration: duration);
+        }
+        consumed[slot] = 1;
+        for (var i = slot + 1; i <= m; i += i & -i) {
+          bit[i] -= 1;
+        }
+        while (firstActive < m && consumed[firstActive] != 0) {
+          firstActive++;
+        }
+      } else {
+        listState.insertItem(index, duration: duration);
       }
-      // New rows (including newly fetched pages) cannot need relocation. Avoid
-      // scanning the retained history for every inserted identity.
-      final existing = retainedKeys.contains(identity)
-          ? _visible.indexWhere(
-              (entry) => widget.itemKey(entry) == identity,
-              index,
-            )
-          : -1;
-      if (existing >= 0) _remove(existing, oldWidget, relocating: true);
-      _visible.insert(index, item);
-      _listKey.currentState!.insertItem(
-        index,
-        duration: AppMotion.durationOf(context, AppMotion.standard),
-      );
     }
+    _visible
+      ..clear()
+      ..addAll(widget.items);
     _heights.removeWhere((key, _) => !wanted.contains(key));
   }
 
@@ -1187,23 +1365,35 @@ class _ShimmerPainter extends CustomPainter {
   final Animation<double> phase;
   final Brightness brightness;
 
+  static final Paint _paint = Paint();
+  static const List<Color> _darkColors = [
+    Colors.transparent,
+    Color(0x14FFFFFF),
+    Colors.transparent,
+  ];
+  static const List<Color> _lightColors = [
+    Colors.transparent,
+    Color(0x14000000),
+    Colors.transparent,
+  ];
+  static const List<double> _stops = [0.0, 0.5, 1.0];
+
   @override
   void paint(Canvas canvas, Size size) {
     if (phase.value == 0 || size.isEmpty) return;
     final offset = AppMotion.move.transform(phase.value) * 3 - 1.5;
     final bounds = Offset.zero & size;
-    final highlight = brightness == Brightness.dark
-        ? const Color(0x14FFFFFF)
-        : const Color(0x14000000);
-    canvas.drawRect(
-      bounds,
-      Paint()
-        ..shader = LinearGradient(
-          begin: Alignment(offset - 0.5, -1),
-          end: Alignment(offset + 0.5, 1),
-          colors: [Colors.transparent, highlight, Colors.transparent],
-        ).createShader(bounds),
-    );
+    _paint.shader = LinearGradient(
+      begin: Alignment(offset - 0.5, -1),
+      end: Alignment(offset + 0.5, 1),
+      colors: brightness == Brightness.dark ? _darkColors : _lightColors,
+      stops: _stops,
+    ).createShader(bounds);
+    try {
+      canvas.drawRect(bounds, _paint);
+    } finally {
+      _paint.shader = null;
+    }
   }
 
   @override

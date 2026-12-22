@@ -15,7 +15,6 @@ class TicketComment {
     required this.isInternal,
     required this.createdAt,
     this.authorName,
-    this.authorRole,
   });
 
   final String id;
@@ -25,7 +24,6 @@ class TicketComment {
   final bool isInternal;
   final DateTime createdAt;
   final String? authorName;
-  final String? authorRole;
 
   String authorLabel({required String? currentUserId, required bool isStaff}) {
     if (currentUserId != null && userId == currentUserId) {
@@ -44,11 +42,9 @@ class TicketComment {
     bool isStaff = false,
   }) {
     String? authorName;
-    String? authorRole;
     if (isStaff && row['profiles'] is Map) {
       final profile = Map<String, dynamic>.from(row['profiles'] as Map);
       authorName = profile['name']?.toString();
-      authorRole = profile['role']?.toString();
     }
     return TicketComment(
       id: (row['id'] ?? '').toString(),
@@ -60,7 +56,6 @@ class TicketComment {
           DateTime.tryParse(row['created_at']?.toString() ?? '')?.toUtc() ??
           DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
       authorName: authorName,
-      authorRole: authorRole,
     );
   }
 }
@@ -84,7 +79,7 @@ class TicketCommentsRepository {
   final bool isStaff;
 
   String get _selectColumns => isStaff
-      ? 'id, ticket_id, user_id, message, is_internal, created_at, profiles:user_id(name, role)'
+      ? 'id, ticket_id, user_id, message, is_internal, created_at, profiles:user_id(name)'
       : 'id, ticket_id, user_id, message, is_internal, created_at';
 
   Future<TicketCommentsPage> fetch(String ticketId) async {

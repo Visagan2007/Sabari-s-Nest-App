@@ -352,3 +352,21 @@ async fn rejects_invalid_bgra_stride_crop_and_truncated_buffer() {
         Ok(None)
     );
 }
+
+#[tokio::test]
+async fn repeated_miss_and_decode_passes_reuse_cached_hints_cleanly() {
+    let blank = vec![255u8; 64 * 64];
+    for _ in 0..4 {
+        assert_eq!(decode_luma_frame(blank.clone(), 64, 64, 64).await, Ok(None));
+    }
+
+    let payload = "SN2.reuse.hints.ok";
+    let (luma, width, height, stride) =
+        render_with_stride(BarcodeFormat::QR_CODE, payload, 260, 260, 8);
+    let decoded = decode_luma_frame(luma, width, height, stride)
+        .await
+        .expect("QR decode after misses should not error")
+        .expect("QR code should decode");
+    assert_eq!(decoded.format, "qr");
+    assert_eq!(decoded.raw_text, payload);
+}

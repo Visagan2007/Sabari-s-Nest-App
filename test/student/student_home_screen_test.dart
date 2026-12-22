@@ -352,6 +352,7 @@ void main() {
       addTearDown(TimeService.resetForTesting);
 
       final queriedMealDates = <String>[];
+      final queriedMealLimits = <String?>[];
       final transport = await initializeSupabase(
         tester,
         handler: (request) async {
@@ -359,6 +360,7 @@ void main() {
             queriedMealDates.add(
               request.url.queryParameters['opt_in_date'] ?? '',
             );
+            queriedMealLimits.add(request.url.queryParameters['limit']);
             return jsonResponse(request, [
               {'meal_type': 'breakfast'},
             ]);
@@ -388,6 +390,7 @@ void main() {
         await waitForFinder(tester, find.text('Going'));
         expect(tester.takeException(), isNull);
         expect(queriedMealDates, ['eq.2026-10-15']);
+        expect(queriedMealLimits, ['10']);
 
         // Verify chips use Wrap (not constrained into a single cramped Row).
         expect(

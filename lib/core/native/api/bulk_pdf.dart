@@ -7,9 +7,6 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `draw_continuation_header`, `draw_page_footer`, `draw_row_cells_slice`, `draw_section_header`, `draw_table_header`, `normalize_section`, `parse_report`, `render_report`, `row_height_for_lines`, `shape_row`, `standard`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `BulkReportPayload`, `BundleReport`, `LedgerRowInput`, `LedgerSectionInput`, `LedgerSummaryInput`, `NormalizedReport`, `NormalizedSection`, `Palette`, `RowSliceParams`, `SingleMonthReport`
-
 /// Builds a multi-page A4 rent ledger PDF (single month or multi-month annual
 /// audit bundle) using embedded OpenType/TrueType font bytes.
 Future<Uint8List> buildBulkRentLedgerPdf({

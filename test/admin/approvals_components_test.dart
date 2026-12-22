@@ -23,17 +23,11 @@ http.Response _jsonResponse(
 
 void main() {
   group('AdminApprovalsRepository', () {
-    test('fetchResidents falls back on 42703 missing is_approved column and rethrows other errors', () async {
+    test('fetchResidents selects expected columns and rethrows PostgrestException errors', () async {
       final selects = <String>[];
-      var mode = '42703';
+      var mode = 'ok';
       final transport = MockClient((request) async {
         selects.add(request.url.queryParameters['select'] ?? '');
-        if (mode == '42703' && selects.length == 1) {
-          return _jsonResponse(request, {
-            'code': '42703',
-            'message': 'column profiles.is_approved does not exist',
-          }, status: 400);
-        }
         if (mode == '42501') {
           return _jsonResponse(request, {
             'code': '42501',
@@ -41,7 +35,12 @@ void main() {
           }, status: 403);
         }
         return _jsonResponse(request, [
-          {'id': 'u-1', 'name': 'Asha', 'role': 'student'},
+          {
+            'id': 'u-1',
+            'name': 'Asha',
+            'role': 'student',
+            'is_approved': false,
+          },
         ]);
       });
       final client = SupabaseClient(
@@ -62,9 +61,8 @@ void main() {
       final repo = AdminApprovalsRepository(client, adminActionsBus: bus);
       final rows = await repo.fetchResidents();
       expect(rows, hasLength(1));
-      expect(selects, hasLength(2));
+      expect(selects, hasLength(1));
       expect(selects[0], contains('is_approved'));
-      expect(selects[1], isNot(contains('is_approved')));
 
       mode = '42501';
       await expectLater(

@@ -34,7 +34,7 @@ class PendingApprovalScreen extends StatefulWidget {
 }
 
 class _PendingApprovalScreenState extends State<PendingApprovalScreen>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   late final AnimationController _pulseController;
   late final CurvedAnimation _pulseScaleCurve;
   late final CurvedAnimation _pulseOpacityCurve;
@@ -44,12 +44,14 @@ class _PendingApprovalScreenState extends State<PendingApprovalScreen>
   StreamSubscription<AdminAction>? _deletedSub;
   bool _isChecking = false;
   bool _isSigningOut = false;
+  bool _canAnimate = false;
 
   bool get _isBusy => _isChecking || _isSigningOut;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _pulseController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 2200),
@@ -80,13 +82,23 @@ class _PendingApprovalScreenState extends State<PendingApprovalScreen>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final canAnimate =
+    _canAnimate =
         !AppMotion.reducedOf(context) &&
         !MediaQuery.accessibleNavigationOf(context) &&
         TickerMode.valuesOf(context).enabled;
-    if (!canAnimate) {
+    _updatePulseAnimation();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _updatePulseAnimation(state);
+  }
+
+  void _updatePulseAnimation([AppLifecycleState? lifecycle]) {
+    final state = lifecycle ?? WidgetsBinding.instance.lifecycleState;
+    if (!_canAnimate || (state != null && state != AppLifecycleState.resumed)) {
       _pulseController.stop();
-      _pulseController.value = 1.0;
+      if (!_canAnimate) _pulseController.value = 1.0;
     } else if (!_pulseController.isAnimating) {
       _pulseController.repeat(reverse: true);
     }
@@ -185,6 +197,7 @@ class _PendingApprovalScreenState extends State<PendingApprovalScreen>
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     unawaited(_deletedSub?.cancel() ?? Future<void>.value());
     _deletedSub = null;
     _removeProfileChannel();
@@ -247,43 +260,46 @@ class _PendingApprovalScreenState extends State<PendingApprovalScreen>
                     // Animated Status Icon
                     MotionEntrance(
                       index: 0,
-                      child: AnimatedBuilder(
-                        animation: _pulseController,
-                        builder: (context, child) {
-                          return Transform.scale(
-                            scale: _pulseScale.value,
-                            child: Container(
-                              width: 100,
-                              height: 100,
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                color: palette.statusWarning.withValues(
-                                  alpha: 0.14,
-                                ),
-                                border: Border.all(
+                      child: RepaintBoundary(
+                        child: AnimatedBuilder(
+                          animation: _pulseController,
+                          child: Icon(
+                            Icons.hourglass_top_rounded,
+                            color: palette.statusWarning,
+                            size: 48,
+                          ),
+                          builder: (context, child) {
+                            return Transform.scale(
+                              scale: _pulseScale.value,
+                              child: Container(
+                                width: 100,
+                                height: 100,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
                                   color: palette.statusWarning.withValues(
-                                    alpha: _pulseOpacity.value,
+                                    alpha: 0.14,
                                   ),
-                                  width: 2.5,
-                                ),
-                                boxShadow: [
-                                  BoxShadow(
+                                  border: Border.all(
                                     color: palette.statusWarning.withValues(
-                                      alpha: 0.2 * _pulseOpacity.value,
+                                      alpha: _pulseOpacity.value,
                                     ),
-                                    blurRadius: 30,
-                                    spreadRadius: 6,
+                                    width: 2.5,
                                   ),
-                                ],
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: palette.statusWarning.withValues(
+                                        alpha: 0.2 * _pulseOpacity.value,
+                                      ),
+                                      blurRadius: 30,
+                                      spreadRadius: 6,
+                                    ),
+                                  ],
+                                ),
+                                child: child,
                               ),
-                              child: Icon(
-                                Icons.hourglass_top_rounded,
-                                color: palette.statusWarning,
-                                size: 48,
-                              ),
-                            ),
-                          );
-                        },
+                            );
+                          },
+                        ),
                       ),
                     ),
                     const SizedBox(height: 24),

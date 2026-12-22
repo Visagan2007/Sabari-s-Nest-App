@@ -106,19 +106,10 @@ class _MessInMemoryOutboxBridge implements HostelRustApi {
   final List<String> ackedOps = [];
 
   @override
-  bool get isNativeAvailable => true;
-
-  @override
-  bool get isComputeAvailable => true;
-
-  @override
   bool get isOfflineStoreAvailable => true;
 
   @override
   Future<bool> ensureComputeAvailable() async => true;
-
-  @override
-  Future<String> ping() async => 'hostel_core:test:0.1.0';
 
   @override
   Future<dynamic> noSuchMethod(Invocation invocation) =>
@@ -367,9 +358,11 @@ void main() {
       TimeService.configureForTesting(clock: () => fakeUtc);
 
       final queriedDates = <String>[];
+      final queriedLimits = <String?>[];
       final transport = MockClient((request) async {
         final date = request.url.queryParameters['opt_in_date'] ?? '';
         queriedDates.add(date);
+        queriedLimits.add(request.url.queryParameters['limit']);
         if (date == 'eq.2026-10-13') {
           return _jsonResponse(request, [
             {'meal_type': 'breakfast'},
@@ -391,6 +384,7 @@ void main() {
           () => find.byType(Switch).evaluate().length == 3,
         );
         expect(find.text('Monday, Oct 12'), findsOneWidget);
+        expect(queriedLimits, ['10']);
         expect(
           tester.widget<Switch>(find.byType(Switch).last).onChanged,
           isNotNull,

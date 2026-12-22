@@ -10,34 +10,18 @@ import 'package:hostel_admin/core/native/hostel_rust_bridge_io.dart'
 import 'package:hostel_admin/core/native/hostel_rust_bridge_validation.dart';
 
 class _FakeHostelRustApi implements HostelRustApi {
-  _FakeHostelRustApi(
-    this._response, {
-    this.isComputeAvailable = false,
+  _FakeHostelRustApi({
+    this.computeAvailable = false,
     this.isOfflineStoreAvailable = false,
   });
 
-  final String _response;
-
-  @override
-  bool get isNativeAvailable => false;
-
-  @override
-  final bool isComputeAvailable;
+  final bool computeAvailable;
 
   @override
   final bool isOfflineStoreAvailable;
 
   @override
-  Future<bool> ensureComputeAvailable() async => isComputeAvailable;
-
-  @override
-  Future<String> ping() async => _response;
-
-  @override
-  Future<Uint8List> optimizeAvatarPng(
-    Uint8List bytes, {
-    int maxDimension = 512,
-  }) async => bytes;
+  Future<bool> ensureComputeAvailable() async => computeAvailable;
 
   @override
   Future<AvatarAssetPair> optimizeAvatarRgba({
@@ -93,26 +77,11 @@ class _FakeHostelRustApi implements HostelRustApi {
   }) async {}
 
   @override
-  Future<int> upsertOfflineRecords({
-    required String scope,
-    required String collection,
-    required String rowsJson,
-  }) async => 0;
-
-  @override
   Future<int> upsertOfflineRecordsTyped({
     required String scope,
     required String collection,
     required List<OfflineRecordInput> rows,
   }) async => 0;
-
-  @override
-  Future<String> searchOfflineRecords({
-    required String scope,
-    required String collection,
-    required String query,
-    int limit = 20,
-  }) async => '[]';
 
   @override
   Future<List<OfflineRecordHit>> searchOfflineRecordsTyped({
@@ -195,14 +164,17 @@ void main() {
   });
 
   test(
-    'instance.ping returns versioned hostel_core health status on native host',
+    'native bridge initializes FFI and reports compute/offline availability',
     () async {
-      final result = await HostelRustBridge.instance.ping();
-      expect(HostelRustBridge.instance.isNativeAvailable, isTrue);
-      expect(HostelRustBridge.instance.isComputeAvailable, isTrue);
       expect(HostelRustBridge.instance.isOfflineStoreAvailable, isTrue);
       expect(await HostelRustBridge.instance.ensureComputeAvailable(), isTrue);
-      expect(result, startsWith('hostel_core:ok:'));
+      final outcome = await HostelRustBridge.instance.verifySignedQr(
+        token: 'legacy-token',
+        keys: const [],
+        nowUnixS: 1760000000,
+      );
+      expect(outcome.valid, isFalse);
+      expect(outcome.reason, 'legacy_unsigned');
     },
   );
 
@@ -210,34 +182,27 @@ void main() {
     'overrideForTesting swaps in fake HostelRustApi and restores cleanly',
     () async {
       final fake = _FakeHostelRustApi(
-        'hostel_core:fake:0.0.1',
-        isComputeAvailable: true,
+        computeAvailable: true,
         isOfflineStoreAvailable: false,
       );
       HostelRustBridge.overrideForTesting(fake);
 
       expect(identical(HostelRustBridge.instance, fake), isTrue);
-      expect(HostelRustBridge.instance.isNativeAvailable, isFalse);
-      expect(HostelRustBridge.instance.isComputeAvailable, isTrue);
       expect(HostelRustBridge.instance.isOfflineStoreAvailable, isFalse);
       expect(await HostelRustBridge.instance.ensureComputeAvailable(), isTrue);
-      expect(await HostelRustBridge.instance.ping(), 'hostel_core:fake:0.0.1');
 
       HostelRustBridge.overrideForTesting(null);
       expect(identical(HostelRustBridge.instance, fake), isFalse);
     },
   );
 
-  test(
-    'optimizeAvatarPng rejects payloads over maxAvatarInputBytes before FFI',
-    () async {
-      final oversized = Uint8List(maxAvatarInputBytes + 1);
-      await expectLater(
-        () => HostelRustBridge.instance.optimizeAvatarPng(oversized),
-        throwsA(isA<ArgumentError>()),
-      );
-    },
-  );
+  test('optimizeAvatarPngPair rejects payloads over maxAvatarInputBytes before FFI', () async {
+    final oversized = Uint8List(maxAvatarInputBytes + 1);
+    await expectLater(
+      () => HostelRustBridge.instance.optimizeAvatarPngPair(oversized),
+      throwsA(isA<ArgumentError>()),
+    );
+  });
 
   test('optimizeAvatarRgba validates bounds before FFI and emits valid full/thumb PNGs', () async {
     await expectLater(

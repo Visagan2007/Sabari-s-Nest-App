@@ -483,10 +483,8 @@ void main() {
     final previousTheme = isBlackAndWhiteTheme.value;
     isBlackAndWhiteTheme.value = true;
     try {
-      expect(ThemeColors.surface, const Color(0xFF131514));
-      expect(ThemeColors.cardColor, const Color(0xFF19221E));
-      expect(ThemeColors.surface0, AppPalette.dark.surface0);
-      expect(ThemeColors.surfaceContainer, AppPalette.dark.surfaceContainer);
+      expect(AppPalette.dark.surface, const Color(0xFF131514));
+      expect(AppPalette.dark.cardColor, const Color(0xFF19221E));
       await tester.pumpWidget(
         const MaterialApp(
           home: Scaffold(body: FrostedGlassCard(child: Text('Resident card'))),

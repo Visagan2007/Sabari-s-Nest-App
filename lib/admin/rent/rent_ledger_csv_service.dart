@@ -11,15 +11,6 @@ typedef CsvFileSaver = Future<String?> Function({
   required String csvContent,
 });
 
-/// Result of exporting and saving a monthly rent ledger CSV.
-typedef RentLedgerCsvExportResult = ({
-  String csv,
-  String filename,
-  String? savedPath,
-  Object? saveError,
-  int rowCount,
-});
-
 /// Formats monthly admin rent ledgers into formula-safe, RFC 4180 CSV via Rust
 /// (native IO or WebAssembly), falling back to pure Dart only when Rust compute
 /// is unavailable or unsupported.
@@ -28,13 +19,15 @@ class RentLedgerCsvService {
 
   static const String ledgerCsvHeader =
       'room_no,bed_no,resident_id,resident_name,month_year,status,amount_due,amount_paid,due_date,payment_method,upi_reference';
+  static final RegExp _nonAlphaNumPattern = RegExp(r'[^a-z0-9]+');
+  static final RegExp _edgeUnderscoresPattern = RegExp(r'^_+|_+$');
 
   static String sanitizedFilename(String monthLabel) {
     final sanitized = monthLabel
         .trim()
         .toLowerCase()
-        .replaceAll(RegExp(r'[^a-z0-9]+'), '_')
-        .replaceAll(RegExp(r'^_+|_+$'), '');
+        .replaceAll(_nonAlphaNumPattern, '_')
+        .replaceAll(_edgeUnderscoresPattern, '');
     final suffix = sanitized.isEmpty ? 'ledger' : sanitized;
     return 'sabaris_nest_rent_ledger_$suffix.csv';
   }
@@ -158,21 +151,6 @@ class RentLedgerCsvService {
     return formatLedgerCsvFallback(rows);
   }
 
-  /// Builds the formula-safe CSV document for the active month's ledger.
-  static Future<String> buildCsv({
-    required String monthLabel,
-    required List<Map<String, dynamic>> residents,
-    required Map<String, Map<String, dynamic>> invoicesByResidentId,
-    @visibleForTesting HostelRustApi? api,
-  }) {
-    final rows = buildRows(
-      monthLabel: monthLabel,
-      residents: residents,
-      invoicesByResidentId: invoicesByResidentId,
-    );
-    return _encodeRows(rows, api: api);
-  }
-
   /// Builds the formula-safe CSV document, sanitized filename, and row count
   /// without touching disk or clipboard.
   static Future<({String csv, String filename, int rowCount})> prepareCsv({
@@ -213,35 +191,5 @@ class RentLedgerCsvService {
     } catch (error) {
       return (savedPath: null, saveError: error);
     }
-  }
-
-  /// Builds the CSV document and attempts to save it to the host's documents
-  /// directory on IO platforms (returning `savedPath: null` on Web or missing
-  /// plugin, and capturing IO errors in `saveError`).
-  static Future<RentLedgerCsvExportResult> exportAndSave({
-    required String monthLabel,
-    required List<Map<String, dynamic>> residents,
-    required Map<String, Map<String, dynamic>> invoicesByResidentId,
-    @visibleForTesting HostelRustApi? api,
-    CsvFileSaver? fileSaver,
-  }) async {
-    final prepared = await prepareCsv(
-      monthLabel: monthLabel,
-      residents: residents,
-      invoicesByResidentId: invoicesByResidentId,
-      api: api,
-    );
-    final saveOutcome = await trySaveCsv(
-      filename: prepared.filename,
-      csvContent: prepared.csv,
-      fileSaver: fileSaver,
-    );
-    return (
-      csv: prepared.csv,
-      filename: prepared.filename,
-      savedPath: saveOutcome.savedPath,
-      saveError: saveOutcome.saveError,
-      rowCount: prepared.rowCount,
-    );
   }
 }

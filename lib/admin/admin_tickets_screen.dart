@@ -14,6 +14,7 @@ import '../core/state/load_state.dart';
 import '../core/state/refresh_coordinator.dart';
 import '../core/theme/app_theme.dart';
 import '../core/theme/motion.dart';
+import '../shared/utils/phone_utils.dart';
 import '../shared/widgets/app_state_widgets.dart';
 import '../shared/widgets/loading_skeletons.dart';
 import '../shared/widgets/swipe_action_reveal.dart';
@@ -565,9 +566,8 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
 
   Future<void> _callStudent(String? phone) async {
     if (!mounted) return;
-    final cleanPhone = phone?.replaceAll(RegExp(r'[^\d+]'), '') ?? '';
-    final digits = cleanPhone.replaceAll(RegExp(r'\D'), '');
-    if (digits.isEmpty) {
+    final cleanPhone = sanitizeDialPhone(phone);
+    if (cleanPhone == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('No phone number available for this resident.'),
@@ -918,6 +918,18 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
                                             math.max(minCardHeight, 300.0),
                                           )
                                           .toDouble();
+                                  final ticketIndexById = <Object?, int>{};
+                                  for (
+                                    var i = 0;
+                                    i < filteredTickets.length;
+                                    i++
+                                  ) {
+                                    final id = filteredTickets[i]['id']
+                                        ?.toString();
+                                    if (id != null) {
+                                      ticketIndexById.putIfAbsent(id, () => i);
+                                    }
+                                  }
                                   return SliverGrid(
                                     gridDelegate:
                                         SliverGridDelegateWithFixedCrossAxisCount(
@@ -939,16 +951,10 @@ class _AdminTicketsScreenState extends State<AdminTicketsScreen> {
                                         );
                                       },
                                       childCount: filteredTickets.length,
-                                      findChildIndexCallback: (key) {
-                                        if (key is! ValueKey) return null;
-                                        final index = filteredTickets
-                                            .indexWhere(
-                                              (ticket) =>
-                                                  ticket['id']?.toString() ==
-                                                  key.value,
-                                            );
-                                        return index < 0 ? null : index;
-                                      },
+                                      findChildIndexCallback: (key) =>
+                                          key is ValueKey
+                                          ? ticketIndexById[key.value]
+                                          : null,
                                     ),
                                   );
                                 }

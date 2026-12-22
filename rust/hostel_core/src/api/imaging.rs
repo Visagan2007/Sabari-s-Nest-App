@@ -3,7 +3,7 @@ use std::io::Cursor;
 
 use color_quant::NeuQuant;
 use image::imageops::FilterType;
-use image::{DynamicImage, ImageReader, Limits, RgbaImage};
+use image::{DynamicImage, ImageDecoder, ImageReader, Limits, RgbaImage};
 #[cfg(not(target_arch = "wasm32"))]
 use oxipng::{BitDepth, ColorType, Options, RawImage, StripChunks, RGBA8};
 
@@ -141,13 +141,14 @@ fn decode_avatar_image(raw_bytes: &[u8]) -> Result<DynamicImage, String> {
         ));
     }
 
-    let mut header_reader = ImageReader::new(Cursor::new(raw_bytes))
+    let mut reader = ImageReader::new(Cursor::new(raw_bytes))
         .with_guessed_format()
         .map_err(|err| format!("Failed to detect avatar image format: {err}"))?;
-    header_reader.limits(decode_limits());
-    let (src_width, src_height) = header_reader
-        .into_dimensions()
+    reader.limits(decode_limits());
+    let decoder = reader
+        .into_decoder()
         .map_err(|err| format!("Invalid or unsupported avatar image: {err}"))?;
+    let (src_width, src_height) = decoder.dimensions();
 
     if src_width == 0 || src_height == 0 {
         return Err("Avatar image dimensions must be greater than 0x0.".to_string());
@@ -158,12 +159,7 @@ fn decode_avatar_image(raw_bytes: &[u8]) -> Result<DynamicImage, String> {
         ));
     }
 
-    let mut reader = ImageReader::new(Cursor::new(raw_bytes))
-        .with_guessed_format()
-        .map_err(|err| format!("Failed to detect avatar image format: {err}"))?;
-    reader.limits(decode_limits());
-    reader
-        .decode()
+    DynamicImage::from_decoder(decoder)
         .map_err(|err| format!("Failed to decode avatar image: {err}"))
 }
 
@@ -206,14 +202,7 @@ fn encode_indexed_png_pure_rust(
     Ok(output)
 }
 
-fn encode_resized_indexed_png(img: &DynamicImage, target_dim: u32) -> Result<Vec<u8>, String> {
-    let rgba_image = if img.width() > target_dim || img.height() > target_dim {
-        img.resize(target_dim, target_dim, FilterType::Lanczos3)
-            .to_rgba8()
-    } else {
-        img.to_rgba8()
-    };
-
+fn encode_rgba_indexed_png(rgba_image: RgbaImage) -> Result<Vec<u8>, String> {
     let (out_width, out_height) = rgba_image.dimensions();
     if out_width == 0 || out_height == 0 {
         return Err("Resized avatar image dimensions must be greater than 0x0.".to_string());
@@ -244,23 +233,32 @@ fn encode_resized_indexed_png(img: &DynamicImage, target_dim: u32) -> Result<Vec
     }
 }
 
-fn optimize_avatar_png_sync(raw_bytes: Vec<u8>, max_dimension: u32) -> Result<Vec<u8>, String> {
-    validate_max_dimension(max_dimension)?;
-    let decoded = decode_avatar_image(&raw_bytes)?;
-    encode_resized_indexed_png(&decoded, max_dimension)
-}
-
-/// Downscales an image preserving aspect ratio (with Lanczos3), quantizes it to
-/// a <=256-color indexed palette, and optimizes the resulting PNG (`oxipng` on
-/// native, pure-Rust `png` on WebAssembly).
-///
-/// Output is always a valid PNG so `storage.objects` `*_avatar.png` and
-/// `*_avatar_thumb.png` RLS policies continue to apply cleanly.
-pub async fn optimize_avatar_png(
-    raw_bytes: Vec<u8>,
+fn encode_avatar_pair_from_image(
+    image: DynamicImage,
     max_dimension: u32,
-) -> Result<Vec<u8>, String> {
-    crate::api::run_cpu_task(move || optimize_avatar_png_sync(raw_bytes, max_dimension)).await?
+    thumb_dimension: u32,
+) -> Result<AvatarAssetPair, String> {
+    let full_image = if image.width() > max_dimension || image.height() > max_dimension {
+        image.resize(max_dimension, max_dimension, FilterType::Lanczos3)
+    } else {
+        image
+    };
+    let thumb_image =
+        if full_image.width() > thumb_dimension || full_image.height() > thumb_dimension {
+            Some(full_image.resize(thumb_dimension, thumb_dimension, FilterType::Lanczos3))
+        } else {
+            None
+        };
+
+    let full_png = encode_rgba_indexed_png(full_image.into_rgba8())?;
+    let thumb_png = match thumb_image {
+        Some(img) => encode_rgba_indexed_png(img.into_rgba8())?,
+        None => full_png.clone(),
+    };
+    Ok(AvatarAssetPair {
+        full_png,
+        thumb_png,
+    })
 }
 
 fn optimize_avatar_png_pair_sync(
@@ -270,12 +268,7 @@ fn optimize_avatar_png_pair_sync(
 ) -> Result<AvatarAssetPair, String> {
     validate_pair_dimensions(max_dimension, thumb_dimension)?;
     let decoded = decode_avatar_image(&raw_bytes)?;
-    let full_png = encode_resized_indexed_png(&decoded, max_dimension)?;
-    let thumb_png = encode_resized_indexed_png(&decoded, thumb_dimension)?;
-    Ok(AvatarAssetPair {
-        full_png,
-        thumb_png,
-    })
+    encode_avatar_pair_from_image(decoded, max_dimension, thumb_dimension)
 }
 
 /// Decodes an encoded avatar image once and emits both full and list-thumbnail
@@ -323,13 +316,11 @@ fn optimize_avatar_rgba_sync(
 
     let rgba = RgbaImage::from_raw(width, height, rgba_bytes)
         .ok_or_else(|| "Failed to construct RGBA image from raw buffer.".to_string())?;
-    let image = DynamicImage::ImageRgba8(rgba);
-    let full_png = encode_resized_indexed_png(&image, max_dimension)?;
-    let thumb_png = encode_resized_indexed_png(&image, thumb_dimension)?;
-    Ok(AvatarAssetPair {
-        full_png,
-        thumb_png,
-    })
+    encode_avatar_pair_from_image(
+        DynamicImage::ImageRgba8(rgba),
+        max_dimension,
+        thumb_dimension,
+    )
 }
 
 /// Optimizes a raw RGBA8888 avatar crop directly into full and list-thumbnail

@@ -89,16 +89,12 @@ class _FakeOfflineSyncService extends OfflineSyncService {
 
 class _FakeUnavailableRustApi implements HostelRustApi {
   _FakeUnavailableRustApi({
-    this.isComputeAvailable = false,
+    bool isComputeAvailable = false,
     this.isOfflineStoreAvailable = false,
     this.onVerify,
-  });
+  }) : _computeAvailable = isComputeAvailable;
 
-  @override
-  bool get isNativeAvailable => false;
-
-  @override
-  final bool isComputeAvailable;
+  final bool _computeAvailable;
 
   @override
   final bool isOfflineStoreAvailable;
@@ -107,16 +103,7 @@ class _FakeUnavailableRustApi implements HostelRustApi {
   int verifyCalls = 0;
 
   @override
-  Future<bool> ensureComputeAvailable() async => isComputeAvailable;
-
-  @override
-  Future<String> ping() async => 'hostel_core:web-unavailable';
-
-  @override
-  Future<Uint8List> optimizeAvatarPng(
-    Uint8List bytes, {
-    int maxDimension = 512,
-  }) async => bytes;
+  Future<bool> ensureComputeAvailable() async => _computeAvailable;
 
   @override
   Future<AvatarAssetPair> optimizeAvatarRgba({
@@ -181,26 +168,11 @@ class _FakeUnavailableRustApi implements HostelRustApi {
   }) async {}
 
   @override
-  Future<int> upsertOfflineRecords({
-    required String scope,
-    required String collection,
-    required String rowsJson,
-  }) async => 0;
-
-  @override
   Future<int> upsertOfflineRecordsTyped({
     required String scope,
     required String collection,
     required List<OfflineRecordInput> rows,
   }) async => 0;
-
-  @override
-  Future<String> searchOfflineRecords({
-    required String scope,
-    required String collection,
-    required String query,
-    int limit = 20,
-  }) async => '[]';
 
   @override
   Future<List<OfflineRecordHit>> searchOfflineRecordsTyped({
@@ -480,6 +452,7 @@ void main() {
         expect(request.url.path, endsWith('/signing_keys'));
         expect(request.url.queryParameters['algorithm'], 'eq.ed25519');
         expect(request.url.queryParameters['is_active'], 'eq.true');
+        expect(request.url.queryParameters['limit'], '100');
         return http.Response(
           jsonEncode([
             {

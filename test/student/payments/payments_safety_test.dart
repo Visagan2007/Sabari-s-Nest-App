@@ -390,6 +390,9 @@ void main() {
               ? 'id'
               : 'resident_id';
           expect(request.url.queryParameters[key], 'eq.$userId');
+          if (request.url.path.endsWith('/rent_ledger')) {
+            expect(request.url.queryParameters['limit'], '100');
+          }
         }
         final count = requests.length;
         await expectLater(

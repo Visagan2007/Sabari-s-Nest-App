@@ -1,11 +1,11 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart'
     if (dart.library.js_interop) 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_web.dart'
     show PlatformInt64Util;
 
-import 'api.dart' as frb_api;
 import 'api/bulk_pdf.dart' as bulk_pdf_api;
 import 'api/csv_export.dart' as csv_export_api;
 import 'api/imaging.dart' as imaging_api;
@@ -24,6 +24,7 @@ HostelRustApi createPlatformHostelRustApi() => _WebHostelRustApi();
 bool get isPlatformFlutterTest => false;
 
 /// Creates an isolated Web [HostelRustApi] instance for unit testing.
+@visibleForTesting
 HostelRustApi createWebHostelRustApiForTesting({
   Future<void> Function()? initCore,
   Duration initTimeout = const Duration(seconds: 10),
@@ -44,12 +45,6 @@ final class _WebHostelRustApi implements HostelRustApi {
   bool _wasmReady = false;
   bool _initAttempted = false;
   Future<bool>? _initFuture;
-
-  @override
-  bool get isNativeAvailable => false;
-
-  @override
-  bool get isComputeAvailable => _wasmReady;
 
   @override
   bool get isOfflineStoreAvailable => false;
@@ -95,27 +90,6 @@ final class _WebHostelRustApi implements HostelRustApi {
       }
     }
     return _wasmReady;
-  }
-
-  @override
-  Future<String> ping() async {
-    if (!await ensureComputeAvailable()) {
-      return 'hostel_core:web-unavailable';
-    }
-    return frb_api.coreHealthPing();
-  }
-
-  @override
-  Future<Uint8List> optimizeAvatarPng(
-    Uint8List bytes, {
-    int maxDimension = 512,
-  }) async {
-    validateAvatarPngBytes(bytes);
-    if (!await ensureComputeAvailable()) return bytes;
-    return imaging_api.optimizeAvatarPng(
-      rawBytes: bytes,
-      maxDimension: maxDimension,
-    );
   }
 
   @override
@@ -281,26 +255,11 @@ final class _WebHostelRustApi implements HostelRustApi {
   }) async {}
 
   @override
-  Future<int> upsertOfflineRecords({
-    required String scope,
-    required String collection,
-    required String rowsJson,
-  }) async => 0;
-
-  @override
   Future<int> upsertOfflineRecordsTyped({
     required String scope,
     required String collection,
     required List<OfflineRecordInput> rows,
   }) async => 0;
-
-  @override
-  Future<String> searchOfflineRecords({
-    required String scope,
-    required String collection,
-    required String query,
-    int limit = 20,
-  }) async => '[]';
 
   @override
   Future<List<OfflineRecordHit>> searchOfflineRecordsTyped({

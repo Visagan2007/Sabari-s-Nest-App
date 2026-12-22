@@ -11,6 +11,7 @@ import '../core/state/load_state.dart';
 import '../core/state/refresh_coordinator.dart';
 import '../core/theme/app_theme.dart';
 import '../core/theme/motion.dart';
+import '../shared/utils/phone_utils.dart';
 import '../shared/widgets/app_state_widgets.dart';
 import 'approvals/admin_approvals_repository.dart';
 import 'approvals/applicant_card.dart';
@@ -40,6 +41,9 @@ class _AdminApprovalsScreenState extends State<AdminApprovalsScreen>
   final _loadState = LoadStateController();
   late final _refresh = RefreshCoordinator(_loadResidents);
   List<Map<String, dynamic>> _allResidents = [];
+  List<Map<String, dynamic>> _cachedPending = const [];
+  List<Map<String, dynamic>> _cachedApproved = const [];
+  bool _residentListsDirty = true;
   RealtimeChannel? _realtimeChannel;
 
   final Set<String> _processingUsers = {};
@@ -61,7 +65,10 @@ class _AdminApprovalsScreenState extends State<AdminApprovalsScreen>
     if (!mounted) return;
     final next = _searchController.text.trim().toLowerCase();
     if (next == _searchQuery) return;
-    setState(() => _searchQuery = next);
+    setState(() {
+      _searchQuery = next;
+      _invalidateResidentLists();
+    });
   }
 
   void _setupRealtime() {
@@ -136,6 +143,7 @@ class _AdminApprovalsScreenState extends State<AdminApprovalsScreen>
       if (!mounted || revision != _fetchRevision) return;
       setState(() {
         _allResidents = residents;
+        _invalidateResidentLists();
         if (ambiguityAtStart == _ambiguityRevision) {
           _uncertainUsers.removeAll(uncertainAtStart);
         }
@@ -157,13 +165,36 @@ class _AdminApprovalsScreenState extends State<AdminApprovalsScreen>
         inst.contains(_searchQuery);
   }
 
-  List<Map<String, dynamic>> get _pendingList => _allResidents
-      .where((r) => r['is_approved'] == false && _matchesSearch(r))
-      .toList();
+  void _invalidateResidentLists() {
+    _residentListsDirty = true;
+  }
 
-  List<Map<String, dynamic>> get _approvedList => _allResidents
-      .where((r) => r['is_approved'] != false && _matchesSearch(r))
-      .toList();
+  void _ensureResidentLists() {
+    if (!_residentListsDirty) return;
+    final pending = <Map<String, dynamic>>[];
+    final approved = <Map<String, dynamic>>[];
+    for (final r in _allResidents) {
+      if (!_matchesSearch(r)) continue;
+      if (r['is_approved'] == false) {
+        pending.add(r);
+      } else {
+        approved.add(r);
+      }
+    }
+    _cachedPending = List.unmodifiable(pending);
+    _cachedApproved = List.unmodifiable(approved);
+    _residentListsDirty = false;
+  }
+
+  List<Map<String, dynamic>> get _pendingList {
+    _ensureResidentLists();
+    return _cachedPending;
+  }
+
+  List<Map<String, dynamic>> get _approvedList {
+    _ensureResidentLists();
+    return _cachedApproved;
+  }
 
   Future<void> _approveUser(Map<String, dynamic> user) async {
     final userId = user['id']?.toString().trim();
@@ -190,6 +221,7 @@ class _AdminApprovalsScreenState extends State<AdminApprovalsScreen>
             resident['is_approved'] = true;
           }
         }
+        _invalidateResidentLists();
       });
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -216,7 +248,6 @@ class _AdminApprovalsScreenState extends State<AdminApprovalsScreen>
           ),
         ),
       );
-      await _fetchResidents();
     } catch (e) {
       reportAppError(e, source: 'Admin approve user');
       if (mounted) {
@@ -301,6 +332,7 @@ class _AdminApprovalsScreenState extends State<AdminApprovalsScreen>
         _allResidents = _allResidents
             .where((r) => r['id']?.toString().trim() != userId)
             .toList();
+        _invalidateResidentLists();
       });
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -311,7 +343,6 @@ class _AdminApprovalsScreenState extends State<AdminApprovalsScreen>
           ),
         ),
       );
-      await _fetchResidents();
     } catch (e) {
       reportAppError(e, source: 'Admin decline user');
       if (mounted) {
@@ -337,9 +368,8 @@ class _AdminApprovalsScreenState extends State<AdminApprovalsScreen>
   }
 
   Future<void> _makePhoneCall(String? phoneNumber) async {
-    final clean = phoneNumber?.replaceAll(RegExp(r'[^\d+]'), '') ?? '';
-    final digits = clean.replaceAll(RegExp(r'\D'), '');
-    if (digits.isEmpty) {
+    final clean = sanitizeDialPhone(phoneNumber);
+    if (clean == null) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('No valid phone number available.')),

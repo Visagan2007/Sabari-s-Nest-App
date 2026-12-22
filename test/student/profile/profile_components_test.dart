@@ -33,41 +33,23 @@ Future<Uint8List> _createTestPngBytes(WidgetTester tester) async {
 }
 
 class _FakeAvatarRustApi implements HostelRustApi {
-  _FakeAvatarRustApi({this.onOptimize});
+  _FakeAvatarRustApi({this.onOptimizePair});
 
-  final Future<Uint8List> Function(Uint8List bytes, int maxDimension)?
-  onOptimize;
+  final Future<AvatarAssetPair> Function(
+    Uint8List bytes,
+    int maxDimension,
+    int thumbDimension,
+  )?
+  onOptimizePair;
   int calls = 0;
   int? lastMaxDimension;
-
-  @override
-  bool get isNativeAvailable => false;
-
-  @override
-  bool get isComputeAvailable => false;
+  int? lastThumbDimension;
 
   @override
   bool get isOfflineStoreAvailable => false;
 
   @override
   Future<bool> ensureComputeAvailable() async => false;
-
-  @override
-  Future<String> ping() async => 'hostel_core:fake:0.1.0';
-
-  @override
-  Future<Uint8List> optimizeAvatarPng(
-    Uint8List bytes, {
-    int maxDimension = 512,
-  }) async {
-    calls++;
-    lastMaxDimension = maxDimension;
-    final handler = onOptimize;
-    if (handler != null) {
-      return handler(bytes, maxDimension);
-    }
-    return bytes;
-  }
 
   @override
   Future<AvatarAssetPair> optimizeAvatarRgba({
@@ -83,7 +65,16 @@ class _FakeAvatarRustApi implements HostelRustApi {
     Uint8List bytes, {
     int maxDimension = 512,
     int thumbDimension = 128,
-  }) async => AvatarAssetPair(fullPng: bytes, thumbPng: bytes);
+  }) async {
+    calls++;
+    lastMaxDimension = maxDimension;
+    lastThumbDimension = thumbDimension;
+    final handler = onOptimizePair;
+    if (handler != null) {
+      return handler(bytes, maxDimension, thumbDimension);
+    }
+    return AvatarAssetPair(fullPng: bytes, thumbPng: bytes);
+  }
 
   @override
   Future<QrVerificationOutcome> verifySignedQr({
@@ -123,26 +114,11 @@ class _FakeAvatarRustApi implements HostelRustApi {
   }) async {}
 
   @override
-  Future<int> upsertOfflineRecords({
-    required String scope,
-    required String collection,
-    required String rowsJson,
-  }) async => 0;
-
-  @override
   Future<int> upsertOfflineRecordsTyped({
     required String scope,
     required String collection,
     required List<OfflineRecordInput> rows,
   }) async => 0;
-
-  @override
-  Future<String> searchOfflineRecords({
-    required String scope,
-    required String collection,
-    required String query,
-    int limit = 20,
-  }) async => '[]';
 
   @override
   Future<List<OfflineRecordHit>> searchOfflineRecordsTyped({
@@ -626,7 +602,7 @@ void main() {
     );
   });
 
-  group('HostelRustBridge.optimizeAvatarPng', () {
+  group('HostelRustBridge.optimizeAvatarPngPair', () {
     tearDown(() => HostelRustBridge.overrideForTesting(null));
 
     testWidgets(
@@ -634,26 +610,22 @@ void main() {
       (tester) async {
         final pngBytes = await _createTestPngBytes(tester);
         await tester.runAsync(() async {
-          final optimized = await HostelRustBridge.instance.optimizeAvatarPng(
+          final pair = await HostelRustBridge.instance.optimizeAvatarPngPair(
             pngBytes,
             maxDimension: 512,
+            thumbDimension: 128,
           );
-          expect(optimized.length, greaterThanOrEqualTo(8));
-          expect(optimized.sublist(0, 8), [
-            0x89,
-            0x50,
-            0x4E,
-            0x47,
-            0x0D,
-            0x0A,
-            0x1A,
-            0x0A,
-          ]);
+          const pngMagic = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+          expect(pair.fullPng.length, greaterThanOrEqualTo(8));
+          expect(pair.fullPng.sublist(0, 8), pngMagic);
+          expect(pair.thumbPng.length, greaterThanOrEqualTo(8));
+          expect(pair.thumbPng.sublist(0, 8), pngMagic);
 
           await expectLater(
-            () => HostelRustBridge.instance.optimizeAvatarPng(
+            () => HostelRustBridge.instance.optimizeAvatarPngPair(
               Uint8List.fromList([1, 2, 3]),
               maxDimension: 512,
+              thumbDimension: 128,
             ),
             throwsA(anything),
           );
@@ -661,20 +633,28 @@ void main() {
       },
     );
 
-    test('overrideForTesting routes optimizeAvatarPng calls to fake', () async {
-      final expected = Uint8List.fromList([0x89, 0x50, 0x4E, 0x47]);
-      final fake = _FakeAvatarRustApi(
-        onOptimize: (bytes, maxDim) async => expected,
-      );
-      HostelRustBridge.overrideForTesting(fake);
+    test(
+      'overrideForTesting routes optimizeAvatarPngPair calls to fake',
+      () async {
+        final expectedFull = Uint8List.fromList([0x89, 0x50, 0x4E, 0x47]);
+        final expectedThumb = Uint8List.fromList([0x89, 0x50, 0x4E, 0x48]);
+        final fake = _FakeAvatarRustApi(
+          onOptimizePair: (bytes, maxDim, thumbDim) async =>
+              AvatarAssetPair(fullPng: expectedFull, thumbPng: expectedThumb),
+        );
+        HostelRustBridge.overrideForTesting(fake);
 
-      final result = await HostelRustBridge.instance.optimizeAvatarPng(
-        Uint8List.fromList([9, 8, 7]),
-        maxDimension: 256,
-      );
-      expect(result, expected);
-      expect(fake.calls, 1);
-      expect(fake.lastMaxDimension, 256);
-    });
+        final result = await HostelRustBridge.instance.optimizeAvatarPngPair(
+          Uint8List.fromList([9, 8, 7]),
+          maxDimension: 256,
+          thumbDimension: 96,
+        );
+        expect(result.fullPng, expectedFull);
+        expect(result.thumbPng, expectedThumb);
+        expect(fake.calls, 1);
+        expect(fake.lastMaxDimension, 256);
+        expect(fake.lastThumbDimension, 96);
+      },
+    );
   });
 }

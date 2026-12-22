@@ -7,9 +7,9 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../core/state/load_state.dart';
 import '../core/theme/app_theme.dart';
 import '../core/theme/motion.dart';
+import '../shared/utils/input_validation.dart';
 import '../shared/widgets/app_state_widgets.dart';
 import 'auth_fluid_background.dart';
-import 'input_validation.dart';
 import 'password_recovery_sheet.dart';
 import 'signup_screen.dart';
 
@@ -26,7 +26,7 @@ class LoginScreen extends StatefulWidget {
 }
 
 class _LoginScreenState extends State<LoginScreen>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   bool _isResident = true;
   bool isLoading = false;
   final _submitState = LoadStateController();
@@ -37,10 +37,12 @@ class _LoginScreenState extends State<LoginScreen>
 
   final _supabase = Supabase.instance.client;
   late final AnimationController _pulseController;
+  bool _canAnimate = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _pulseController = AnimationController(
       vsync: this,
       duration: const Duration(seconds: 4),
@@ -53,14 +55,24 @@ class _LoginScreenState extends State<LoginScreen>
     final inTest = WidgetsBinding.instance.runtimeType.toString().contains(
       'Test',
     );
-    final canAnimate =
+    _canAnimate =
         !AppMotion.reducedOf(context) &&
         !MediaQuery.accessibleNavigationOf(context) &&
         (!inTest || widget.animateInTests) &&
         TickerMode.valuesOf(context).enabled;
-    if (!canAnimate) {
+    _updatePulseAnimation();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _updatePulseAnimation(state);
+  }
+
+  void _updatePulseAnimation([AppLifecycleState? lifecycle]) {
+    final state = lifecycle ?? WidgetsBinding.instance.lifecycleState;
+    if (!_canAnimate || (state != null && state != AppLifecycleState.resumed)) {
       _pulseController.stop();
-      _pulseController.value = 1.0;
+      if (!_canAnimate) _pulseController.value = 1.0;
     } else if (!_pulseController.isAnimating) {
       _pulseController.repeat(reverse: true);
     }
@@ -68,6 +80,7 @@ class _LoginScreenState extends State<LoginScreen>
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _pulseController.dispose();
     _submitState.dispose();
     _emailController.dispose();
@@ -151,72 +164,74 @@ class _LoginScreenState extends State<LoginScreen>
                       index: 0,
                       child: Column(
                         children: [
-                          AnimatedBuilder(
-                            animation: _pulseController,
-                            builder: (context, child) {
-                              final scale =
-                                  0.98 + 0.04 * _pulseController.value;
-                              return Transform.scale(
-                                scale: scale,
-                                child: Container(
-                                  padding: const EdgeInsets.all(4),
-                                  decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    boxShadow: [
-                                      BoxShadow(
-                                        color: palette.brand700.withValues(
-                                          alpha:
-                                              0.18 +
-                                              0.14 * _pulseController.value,
+                          RepaintBoundary(
+                            child: AnimatedBuilder(
+                              animation: _pulseController,
+                              builder: (context, child) {
+                                final scale =
+                                    0.98 + 0.04 * _pulseController.value;
+                                return Transform.scale(
+                                  scale: scale,
+                                  child: Container(
+                                    padding: const EdgeInsets.all(4),
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      boxShadow: [
+                                        BoxShadow(
+                                          color: palette.brand700.withValues(
+                                            alpha:
+                                                0.18 +
+                                                0.14 * _pulseController.value,
+                                          ),
+                                          blurRadius: 28,
+                                          spreadRadius:
+                                              4 * _pulseController.value,
                                         ),
-                                        blurRadius: 28,
-                                        spreadRadius:
-                                            4 * _pulseController.value,
-                                      ),
-                                    ],
-                                  ),
-                                  child: child,
-                                ),
-                              );
-                            },
-                            child: HeroMode(
-                              enabled: !AppMotion.reducedOf(context),
-                              child: Hero(
-                                tag: 'auth-brand-logo',
-                                child: ClipRRect(
-                                  borderRadius: BorderRadius.circular(22),
-                                  child: Image.asset(
-                                    'assets/images/logo.png',
-                                    frameBuilder: MotionImage.frameBuilder,
-                                    height: 58,
-                                    width: 58,
-                                    cacheWidth: math.max(
-                                      1,
-                                      (58 *
-                                              MediaQuery.devicePixelRatioOf(
-                                                context,
-                                              ))
-                                          .round(),
+                                      ],
                                     ),
-                                    fit: BoxFit.cover,
-                                    semanticLabel: "Sabari's Nest logo",
-                                    errorBuilder:
-                                        (context, error, stackTrace) =>
-                                            Semantics(
-                                              label: "Sabari's Nest logo",
-                                              image: true,
-                                              child: Container(
-                                                width: 58,
-                                                height: 58,
-                                                color: palette.brand100,
-                                                alignment: Alignment.center,
-                                                child: Icon(
-                                                  Icons.home_work_rounded,
-                                                  color: palette.brand700,
-                                                  size: 30,
+                                    child: child,
+                                  ),
+                                );
+                              },
+                              child: HeroMode(
+                                enabled: !AppMotion.reducedOf(context),
+                                child: Hero(
+                                  tag: 'auth-brand-logo',
+                                  child: ClipRRect(
+                                    borderRadius: BorderRadius.circular(22),
+                                    child: Image.asset(
+                                      'assets/images/logo.png',
+                                      frameBuilder: MotionImage.frameBuilder,
+                                      height: 58,
+                                      width: 58,
+                                      cacheWidth: math.max(
+                                        1,
+                                        (58 *
+                                                MediaQuery.devicePixelRatioOf(
+                                                  context,
+                                                ))
+                                            .round(),
+                                      ),
+                                      fit: BoxFit.cover,
+                                      semanticLabel: "Sabari's Nest logo",
+                                      errorBuilder:
+                                          (context, error, stackTrace) =>
+                                              Semantics(
+                                                label: "Sabari's Nest logo",
+                                                image: true,
+                                                child: Container(
+                                                  width: 58,
+                                                  height: 58,
+                                                  color: palette.brand100,
+                                                  alignment: Alignment.center,
+                                                  child: Icon(
+                                                    Icons.home_work_rounded,
+                                                    color: palette.brand700,
+                                                    size: 30,
+                                                  ),
                                                 ),
                                               ),
-                                            ),
+                                    ),
                                   ),
                                 ),
                               ),

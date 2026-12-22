@@ -53,7 +53,7 @@ class _AutopayCardState extends State<AutopayCard> {
     super.initState();
     _userId = _currentUserId();
     _authSub = _tryAuth()?.onAuthStateChange.listen((_) => _syncAuthUser());
-    unawaited(_load());
+    unawaited(_load(resetState: false));
   }
 
   void _syncAuthUser() {
@@ -64,23 +64,27 @@ class _AutopayCardState extends State<AutopayCard> {
       _userId = nextUser;
       _enabled = false;
       _loaded = false;
+      _loading = true;
+      _slow = false;
       _error = null;
     });
-    unawaited(_load());
+    unawaited(_load(resetState: false));
   }
 
-  Future<void> _load() async {
+  Future<void> _load({bool resetState = true}) async {
     final activeKey = _prefKey;
     _slowTimer?.cancel();
     _slowTimer = Timer(_slowAfter, () {
       if (!mounted || !_loading) return;
       setState(() => _slow = true);
     });
-    setState(() {
-      _loading = true;
-      _slow = false;
-      _error = null;
-    });
+    if (resetState) {
+      setState(() {
+        _loading = true;
+        _slow = false;
+        _error = null;
+      });
+    }
     try {
       final prefs = await SharedPreferences.getInstance();
       final value = prefs.getBool(activeKey) ?? false;

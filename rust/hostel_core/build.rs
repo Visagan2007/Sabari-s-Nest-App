@@ -12,6 +12,7 @@ fn main() {
     build
         .file(&source_file)
         .include(source_dir)
+        .opt_level_str("s")
         .warnings(false)
         .define("HAVE_STDINT_H", "1")
         .define("SQLITE_ENABLE_FTS5", "1")
@@ -23,6 +24,18 @@ fn main() {
         .define("SQLITE_OMIT_LOAD_EXTENSION", "1")
         .define("SQLITE_DEFAULT_MEMSTATUS", "0")
         .define("SQLITE_USE_URI", "0")
+        .define("SQLITE_OMIT_UTF16", "1")
+        .define("SQLITE_OMIT_PROGRESS_CALLBACK", "1")
+        .define("SQLITE_OMIT_DEPRECATED", "1")
+        .define("SQLITE_OMIT_SHARED_CACHE", "1")
+        .define("SQLITE_OMIT_AUTHORIZATION", "1")
+        .define("SQLITE_OMIT_TRACE", "1")
+        .define("SQLITE_OMIT_COMPLETE", "1")
+        .define("SQLITE_OMIT_DECLTYPE", "1")
+        .define("SQLITE_OMIT_TCL_VARIABLE", "1")
+        .define("SQLITE_OMIT_EXPLAIN", "1")
+        .define("SQLITE_OMIT_GET_TABLE", "1")
+        .define("SQLITE_OMIT_BLOB_LITERAL", "1")
         // Compile only SQLCipher v4 to minimize binary footprint while keeping
         // pure-C AES-256-CBC + HMAC-SHA512 + PBKDF2-SHA512 with zero OpenSSL/Perl/NASM.
         .define("HAVE_CIPHER_SQLCIPHER", "1")

@@ -8,23 +8,20 @@ import 'package:hostel_admin/core/native/hostel_rust_bridge.dart';
 
 class _RecordingPdfRustApi implements HostelRustApi {
   _RecordingPdfRustApi({
-    required this.isNativeAvailable,
+    required bool isNativeAvailable,
     bool? isComputeAvailable,
     bool? isOfflineStoreAvailable,
     this.shouldThrow = false,
-  }) : isComputeAvailable = isComputeAvailable ?? isNativeAvailable,
+  }) : computeAvailable = isComputeAvailable ?? isNativeAvailable,
        isOfflineStoreAvailable = isOfflineStoreAvailable ?? isNativeAvailable;
 
-  @override
-  final bool isNativeAvailable;
-  @override
-  final bool isComputeAvailable;
+  final bool computeAvailable;
   @override
   final bool isOfflineStoreAvailable;
   final bool shouldThrow;
 
   @override
-  Future<bool> ensureComputeAvailable() async => isComputeAvailable;
+  Future<bool> ensureComputeAvailable() async => computeAvailable;
 
   int buildBulkPdfCalls = 0;
   String? lastReportJson;
@@ -60,15 +57,6 @@ class _RecordingPdfRustApi implements HostelRustApi {
 
   @override
   Future<String> exportRentLedgerCsv(List<LedgerCsvRowInput> rows) async => '';
-
-  @override
-  Future<String> ping() async => 'hostel_core:fake:0.1.0';
-
-  @override
-  Future<Uint8List> optimizeAvatarPng(
-    Uint8List bytes, {
-    int maxDimension = 512,
-  }) async => bytes;
 
   @override
   Future<AvatarAssetPair> optimizeAvatarRgba({
@@ -124,26 +112,11 @@ class _RecordingPdfRustApi implements HostelRustApi {
   }) async {}
 
   @override
-  Future<int> upsertOfflineRecords({
-    required String scope,
-    required String collection,
-    required String rowsJson,
-  }) async => 0;
-
-  @override
   Future<int> upsertOfflineRecordsTyped({
     required String scope,
     required String collection,
     required List<OfflineRecordInput> rows,
   }) async => 0;
-
-  @override
-  Future<String> searchOfflineRecords({
-    required String scope,
-    required String collection,
-    required String query,
-    int limit = 20,
-  }) async => '[]';
 
   @override
   Future<List<OfflineRecordHit>> searchOfflineRecordsTyped({

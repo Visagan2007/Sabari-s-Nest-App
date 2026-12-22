@@ -251,6 +251,7 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
             .from('categories')
             .select('id, name')
             .order('name')
+            .limit(100)
             .retry(enabled: false),
       ], eagerError: true).timeout(StudentReadCache.requestTimeout);
 
@@ -358,6 +359,7 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
           .neq('status', 'Closed')
           .neq('status', 'Rejected')
           .order('created_at', ascending: false)
+          .limit(100)
           .retry(enabled: false)
           .timeout(StudentReadCache.requestTimeout);
 
@@ -441,6 +443,7 @@ class _StudentTicketsScreenState extends State<StudentTicketsScreen> {
           .eq('student_id', user.id)
           .inFilter('status', const ['Resolved', 'Closed', 'Rejected'])
           .order('created_at', ascending: false)
+          .limit(100)
           .retry(enabled: false)
           .timeout(StudentReadCache.requestTimeout);
 

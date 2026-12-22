@@ -1,6 +1,5 @@
 import 'dart:ui' as ui;
 
-import 'package:animations/animations.dart';
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
@@ -966,8 +965,13 @@ void main() {
       navigator.currentState!.push(animatedRoute);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 50));
-      final transition = tester.widget<SharedAxisTransition>(
-        find.byType(SharedAxisTransition).last,
+      final transition = tester.widget<DualTransitionBuilder>(
+        find
+            .ancestor(
+              of: find.text('Animated page'),
+              matching: find.byType(DualTransitionBuilder),
+            )
+            .last,
       );
       expect(identical(transition.animation, animatedRoute.animation), isTrue);
       await tester.pumpAndSettle();
@@ -1344,6 +1348,117 @@ void main() {
       await tester.pump();
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'MotionSliverList handles reversals, front removals, and interleaved relocations without losing row state',
+    (tester) async {
+      final rows = ValueNotifier<List<String>>(['a', 'b', 'c', 'd', 'e']);
+      final mounts = <String, int>{};
+      addTearDown(rows.dispose);
+
+      await tester.pumpWidget(
+        _harness(
+          ValueListenableBuilder<List<String>>(
+            valueListenable: rows,
+            builder: (context, items, _) => CustomScrollView(
+              slivers: [
+                MotionSliverList<String>(
+                  items: items,
+                  itemKey: (item) => item,
+                  itemBuilder: (context, item, _) => _CounterRow(
+                    key: ValueKey('counter-$item'),
+                    id: item,
+                    onMount: () => mounts.update(
+                      item,
+                      (count) => count + 1,
+                      ifAbsent: () => 1,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Increment b'));
+      await tester.tap(find.text('Increment e'));
+      await tester.pump();
+      expect(find.text('b count: 1'), findsOneWidget);
+      expect(find.text('e count: 1'), findsOneWidget);
+
+      // Front removal ('a'), middle removal ('c'), new insertion ('x'), and relocation ('e' before 'd').
+      rows.value = ['e', 'b', 'x', 'd'];
+      await tester.pumpAndSettle();
+      expect(find.text('a count: 0'), findsNothing);
+      expect(find.text('c count: 0'), findsNothing);
+      expect(find.text('e count: 1'), findsOneWidget);
+      expect(find.text('b count: 1'), findsOneWidget);
+      expect(find.text('x count: 0'), findsOneWidget);
+      expect(find.text('d count: 0'), findsOneWidget);
+      expect(mounts['e'], 1);
+      expect(mounts['b'], 1);
+      expect(mounts['d'], 1);
+      expect(mounts['x'], 1);
+
+      // Full reversal while preserving state.
+      rows.value = ['d', 'x', 'b', 'e'];
+      await tester.pumpAndSettle();
+      expect(find.text('e count: 1'), findsOneWidget);
+      expect(find.text('b count: 1'), findsOneWidget);
+      expect(mounts['e'], 1);
+      expect(mounts['b'], 1);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'MotionSliverList scales across large reversals and front removals under reduced motion',
+    (tester) async {
+      final initial = List<String>.generate(500, (i) => 'item-$i');
+      final rows = ValueNotifier<List<String>>(initial);
+      final reduced = ValueNotifier(true);
+      addTearDown(rows.dispose);
+      addTearDown(reduced.dispose);
+
+      await tester.pumpWidget(
+        _harness(
+          ValueListenableBuilder<List<String>>(
+            valueListenable: rows,
+            builder: (context, items, _) => CustomScrollView(
+              slivers: [
+                MotionSliverList<String>(
+                  items: items,
+                  itemKey: (item) => item,
+                  itemBuilder: (context, item, _) =>
+                      SizedBox(height: 40, child: Text(item)),
+                ),
+              ],
+            ),
+          ),
+          reducedMotion: reduced,
+        ),
+      );
+      await tester.pump();
+
+      // Remove first 150 items, prepend 100 new items, and reverse the remaining 350 items.
+      rows.value = [
+        for (var i = 0; i < 100; i++) 'new-$i',
+        for (var i = 499; i >= 150; i--) 'item-$i',
+      ];
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('new-0'), findsOneWidget);
+      expect(find.text('item-0'), findsNothing);
+      expect(tester.takeException(), isNull);
+
+      await tester.pumpWidget(const SizedBox.shrink());
       expect(tester.takeException(), isNull);
     },
   );

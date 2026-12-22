@@ -1,8 +1,6 @@
 use std::io::Cursor;
 
-use hostel_core::api::imaging::{
-    optimize_avatar_png, optimize_avatar_png_pair, optimize_avatar_rgba, AvatarAssetPair,
-};
+use hostel_core::api::imaging::{optimize_avatar_png_pair, optimize_avatar_rgba, AvatarAssetPair};
 use image::{ImageFormat, Rgba, RgbaImage};
 
 const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
@@ -79,10 +77,12 @@ async fn optimize_avatar_png_downscales_and_compresses_noisy_rgba_png() {
         raw_png.len()
     );
 
-    let optimized = optimize_avatar_png(raw_png, 512)
+    let pair = optimize_avatar_png_pair(raw_png, 512, 128)
         .await
         .expect("optimization should succeed");
+    let optimized = pair.full_png;
     assert!(optimized.starts_with(PNG_MAGIC));
+    assert!(pair.thumb_png.starts_with(PNG_MAGIC));
 
     let decoded = image::load_from_memory(&optimized).expect("optimized output must decode");
     assert!(decoded.width() <= 512);
@@ -90,6 +90,12 @@ async fn optimize_avatar_png_downscales_and_compresses_noisy_rgba_png() {
     assert!(
         optimized.len() < 250_000,
         "optimized PNG must be < 250 KB, got {} bytes",
+        optimized.len()
+    );
+    assert!(
+        pair.thumb_png.len() < optimized.len(),
+        "thumb ({} bytes) must be smaller than full ({} bytes)",
+        pair.thumb_png.len(),
         optimized.len()
     );
     assert!(
@@ -109,10 +115,10 @@ async fn optimize_avatar_png_preserves_aspect_ratio_and_alpha() {
     }
     let raw_png = encode_rgba_png(&img);
 
-    let optimized = optimize_avatar_png(raw_png, 512)
+    let pair = optimize_avatar_png_pair(raw_png, 512, 128)
         .await
         .expect("alpha PNG should optimize");
-    let decoded = image::load_from_memory(&optimized)
+    let decoded = image::load_from_memory(&pair.full_png)
         .expect("optimized alpha PNG must decode")
         .to_rgba8();
     assert_eq!(decoded.width(), 512);
@@ -126,11 +132,11 @@ async fn optimize_avatar_png_handles_small_solid_image() {
     let img = RgbaImage::from_pixel(16, 16, Rgba([0x3a, 0x65, 0x5b, 0xff]));
     let raw_png = encode_rgba_png(&img);
 
-    let optimized = optimize_avatar_png(raw_png, 512)
+    let pair = optimize_avatar_png_pair(raw_png, 512, 128)
         .await
         .expect("small solid PNG should optimize");
-    assert!(optimized.starts_with(PNG_MAGIC));
-    let decoded = image::load_from_memory(&optimized)
+    assert!(pair.full_png.starts_with(PNG_MAGIC));
+    let decoded = image::load_from_memory(&pair.full_png)
         .expect("small optimized PNG must decode")
         .to_rgba8();
     assert_eq!((decoded.width(), decoded.height()), (16, 16));
@@ -139,32 +145,52 @@ async fn optimize_avatar_png_handles_small_solid_image() {
 
 #[tokio::test]
 async fn optimize_avatar_png_rejects_corrupt_empty_zero_and_invalid_inputs() {
-    assert!(optimize_avatar_png(vec![1, 2, 3], 512).await.is_err());
-    assert!(optimize_avatar_png(Vec::new(), 512).await.is_err());
-
-    let valid_small = encode_rgba_png(&RgbaImage::from_pixel(8, 8, Rgba([10, 20, 30, 255])));
-    assert!(optimize_avatar_png(valid_small.clone(), 0).await.is_err());
-    assert!(optimize_avatar_png(valid_small.clone(), 63).await.is_err());
-    assert!(optimize_avatar_png(valid_small, 1025).await.is_err());
-
-    assert!(optimize_avatar_png(forged_png_with_dimensions(0, 0), 512)
+    assert!(optimize_avatar_png_pair(vec![1, 2, 3], 512, 128)
         .await
         .is_err());
-    let bomb_err = optimize_avatar_png(forged_png_with_dimensions(8_000, 8_000), 512)
+    assert!(optimize_avatar_png_pair(Vec::new(), 512, 128)
         .await
-        .expect_err("8000x8000 bomb must be rejected by dimension limit");
+        .is_err());
+
+    let valid_small = encode_rgba_png(&RgbaImage::from_pixel(8, 8, Rgba([10, 20, 30, 255])));
+    assert!(optimize_avatar_png_pair(valid_small.clone(), 0, 32)
+        .await
+        .is_err());
+    assert!(optimize_avatar_png_pair(valid_small.clone(), 63, 32)
+        .await
+        .is_err());
+    assert!(optimize_avatar_png_pair(valid_small.clone(), 1025, 128)
+        .await
+        .is_err());
+    assert!(optimize_avatar_png_pair(valid_small.clone(), 512, 31)
+        .await
+        .is_err());
+    assert!(optimize_avatar_png_pair(valid_small, 256, 257)
+        .await
+        .is_err());
+
+    assert!(
+        optimize_avatar_png_pair(forged_png_with_dimensions(0, 0), 512, 128)
+            .await
+            .is_err()
+    );
+    let bomb_err = optimize_avatar_png_pair(forged_png_with_dimensions(8_000, 8_000), 512, 128)
+        .await
+        .err()
+        .expect("8000x8000 bomb must be rejected by dimension limit");
     assert!(
         bomb_err.contains("limit"),
         "expected dimension/decode limit error, got: {bomb_err}"
     );
     assert!(
-        optimize_avatar_png(forged_png_with_dimensions(50_000, 50_000), 512)
+        optimize_avatar_png_pair(forged_png_with_dimensions(50_000, 50_000), 512, 128)
             .await
             .is_err()
     );
-    let size_err = optimize_avatar_png(vec![0u8; 16 * 1024 * 1024 + 1], 512)
+    let size_err = optimize_avatar_png_pair(vec![0u8; 16 * 1024 * 1024 + 1], 512, 128)
         .await
-        .expect_err("oversized raw input must be rejected before decoding");
+        .err()
+        .expect("oversized raw input must be rejected before decoding");
     assert!(
         size_err.contains("exceeds maximum"),
         "expected input size limit error, got: {size_err}"
@@ -182,7 +208,7 @@ async fn optimize_avatar_png_rejects_truncated_png_mid_idat() {
         .expect("format should still guess PNG");
     assert_eq!(reader.into_dimensions().expect("IHDR intact"), (128, 128));
 
-    assert!(optimize_avatar_png(truncated, 512).await.is_err());
+    assert!(optimize_avatar_png_pair(truncated, 512, 128).await.is_err());
 }
 
 #[tokio::test]
@@ -195,12 +221,14 @@ async fn optimize_avatar_png_accepts_4k_png_and_preserves_aspect_ratio() {
     }
     let raw_png = encode_rgba_png(&img);
 
-    let optimized = optimize_avatar_png(raw_png, 512)
+    let pair = optimize_avatar_png_pair(raw_png, 512, 128)
         .await
         .expect("4K PNG should optimize");
-    assert!(optimized.starts_with(PNG_MAGIC));
-    let decoded = image::load_from_memory(&optimized).expect("optimized 4K PNG must decode");
+    assert!(pair.full_png.starts_with(PNG_MAGIC));
+    let decoded = image::load_from_memory(&pair.full_png).expect("optimized 4K PNG must decode");
     assert_eq!((decoded.width(), decoded.height()), (512, 288));
+    let thumb = image::load_from_memory(&pair.thumb_png).expect("optimized 4K thumb must decode");
+    assert_eq!((thumb.width(), thumb.height()), (128, 72));
 }
 
 #[tokio::test]
@@ -215,21 +243,23 @@ async fn optimize_avatar_png_decodes_jpeg_and_webp_inputs() {
         .to_rgb8()
         .write_to(&mut Cursor::new(&mut jpeg_bytes), ImageFormat::Jpeg)
         .expect("encode synthetic JPEG");
-    let from_jpeg = optimize_avatar_png(jpeg_bytes, 512)
+    let from_jpeg = optimize_avatar_png_pair(jpeg_bytes, 512, 128)
         .await
         .expect("JPEG should optimize to PNG");
-    assert!(from_jpeg.starts_with(PNG_MAGIC));
-    let decoded_jpeg = image::load_from_memory(&from_jpeg).expect("JPEG output must decode");
+    assert!(from_jpeg.full_png.starts_with(PNG_MAGIC));
+    let decoded_jpeg =
+        image::load_from_memory(&from_jpeg.full_png).expect("JPEG output must decode");
     assert_eq!((decoded_jpeg.width(), decoded_jpeg.height()), (512, 384));
 
     let mut webp_bytes = Vec::new();
     img.write_to(&mut Cursor::new(&mut webp_bytes), ImageFormat::WebP)
         .expect("encode synthetic WebP");
-    let from_webp = optimize_avatar_png(webp_bytes, 512)
+    let from_webp = optimize_avatar_png_pair(webp_bytes, 512, 128)
         .await
         .expect("WebP should optimize to PNG");
-    assert!(from_webp.starts_with(PNG_MAGIC));
-    let decoded_webp = image::load_from_memory(&from_webp).expect("WebP output must decode");
+    assert!(from_webp.full_png.starts_with(PNG_MAGIC));
+    let decoded_webp =
+        image::load_from_memory(&from_webp.full_png).expect("WebP output must decode");
     assert_eq!((decoded_webp.width(), decoded_webp.height()), (512, 384));
 }
 

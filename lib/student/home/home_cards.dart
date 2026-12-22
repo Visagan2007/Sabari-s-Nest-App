@@ -121,6 +121,7 @@ class HomeRentSummaryCard extends StatelessWidget {
   Widget build(BuildContext context) {
     if (!rentLoad.hasLoaded) {
       return FrostedGlassCard(
+        useBlur: false,
         borderRadius: 20,
         padding: const EdgeInsets.all(18),
         child: Column(
@@ -152,6 +153,7 @@ class HomeRentSummaryCard extends StatelessWidget {
     return BouncingButton(
       onTap: onOpenPayments,
       child: FrostedGlassCard(
+        useBlur: false,
         borderRadius: 20,
         padding: const EdgeInsets.all(20),
         gradient: LinearGradient(
@@ -415,6 +417,7 @@ class HomeMessMealCard extends StatelessWidget {
       return BouncingButton(
         onTap: onOpenMessPlan,
         child: FrostedGlassCard(
+          useBlur: false,
           borderRadius: 20,
           padding: const EdgeInsets.all(18),
           child: Column(
@@ -430,6 +433,7 @@ class HomeMessMealCard extends StatelessWidget {
     }
 
     return FrostedGlassCard(
+      useBlur: false,
       borderRadius: 20,
       padding: const EdgeInsets.all(18),
       child: Column(

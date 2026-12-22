@@ -59,17 +59,15 @@ class _InMemorySecureStorage extends FlutterSecureStorage {
 
 class _FakeOfflineRustApi implements HostelRustApi {
   _FakeOfflineRustApi({
-    this.available = true,
+    bool available = true,
     bool? computeAvailable,
     bool? offlineStoreAvailable,
     this.onInit,
     this.onReplace,
-  }) : isComputeAvailable = computeAvailable ?? available,
+  }) : _computeAvailable = computeAvailable ?? available,
        isOfflineStoreAvailable = offlineStoreAvailable ?? available;
 
-  final bool available;
-  @override
-  final bool isComputeAvailable;
+  final bool _computeAvailable;
   @override
   final bool isOfflineStoreAvailable;
   final Future<void> Function(String dbPath, String hexKey, String scope)?
@@ -84,19 +82,7 @@ class _FakeOfflineRustApi implements HostelRustApi {
   final List<String> wipedScopes = [];
 
   @override
-  bool get isNativeAvailable => available;
-
-  @override
-  Future<bool> ensureComputeAvailable() async => isComputeAvailable;
-
-  @override
-  Future<String> ping() async => 'hostel_core:fake:0.1.0';
-
-  @override
-  Future<Uint8List> optimizeAvatarPng(
-    Uint8List bytes, {
-    int maxDimension = 512,
-  }) async => bytes;
+  Future<bool> ensureComputeAvailable() async => _computeAvailable;
 
   @override
   Future<AvatarAssetPair> optimizeAvatarRgba({
@@ -160,23 +146,6 @@ class _FakeOfflineRustApi implements HostelRustApi {
   }
 
   @override
-  Future<int> upsertOfflineRecords({
-    required String scope,
-    required String collection,
-    required String rowsJson,
-  }) async {
-    final decoded = (jsonDecode(rowsJson) as List<dynamic>)
-        .cast<Map<String, dynamic>>();
-    final scopeMap = records.putIfAbsent(scope, () => {});
-    final list = scopeMap.putIfAbsent(collection, () => []);
-    for (final row in decoded) {
-      list.removeWhere((item) => item['id'] == row['id']);
-      list.add(row);
-    }
-    return decoded.length;
-  }
-
-  @override
   Future<int> upsertOfflineRecordsTyped({
     required String scope,
     required String collection,
@@ -194,29 +163,6 @@ class _FakeOfflineRustApi implements HostelRustApi {
       });
     }
     return rows.length;
-  }
-
-  @override
-  Future<String> searchOfflineRecords({
-    required String scope,
-    required String collection,
-    required String query,
-    int limit = 20,
-  }) async {
-    final hits = await searchOfflineRecordsTyped(
-      scope: scope,
-      collection: collection,
-      query: query,
-      limit: limit,
-    );
-    return jsonEncode([
-      for (final hit in hits)
-        {
-          'id': hit.id,
-          'payload_json': hit.payloadJson,
-          'updated_at_ms': hit.updatedAtMs,
-        },
-    ]);
   }
 
   @override
@@ -670,7 +616,7 @@ void main() {
     expect(await alwaysBroken.ensureInitializedForScope('scope-a'), isFalse);
   });
 
-  test('wipeScopeIfInitialized during in-flight init blocks resurrection and wipes after init completes', () async {
+  test('wipeScope during in-flight init blocks resurrection and wipes after init completes', () async {
     final initStarted = Completer<void>();
     final allowInitFinish = Completer<void>();
     final api = _FakeOfflineRustApi(
@@ -700,7 +646,7 @@ void main() {
     );
     await initStarted.future;
 
-    final wipeFuture = service.wipeScopeIfInitialized('scope-a');
+    final wipeFuture = service.wipeScope('scope-a');
     allowInitFinish.complete();
 
     expect(await upsertFuture, 0);
@@ -899,7 +845,7 @@ void main() {
     expect(hitB?.tryDecodePayload()?['room_no'], '305');
   });
 
-  test('cold-start wipeScope and wipeScopeIfInitialized open unopened store, wipe scope, and leave activeScope null', () async {
+  test('cold-start wipeScope opens unopened store, wipes scope, and leaves activeScope null', () async {
     final api = _FakeOfflineRustApi();
     // Simulate pre-populated store from a prior session.
     api.records['scope-a'] = {
@@ -943,7 +889,7 @@ void main() {
     expect(coldService.isInitialized, isFalse);
     expect(coldService.activeScope, isNull);
 
-    await coldService.wipeScopeIfInitialized('scope-a');
+    await coldService.wipeScope('scope-a');
 
     expect(api.initCalls, 1);
     expect(api.wipedScopes, ['scope-a']);

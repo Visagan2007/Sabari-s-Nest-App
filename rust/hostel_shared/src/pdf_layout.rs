@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use krilla::color::rgb;
 use krilla::geom::{PathBuilder, Point, Rect};
@@ -14,6 +14,7 @@ use rustybuzz::{Direction, UnicodeBuffer};
 pub const MAX_FONT_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_HEADER_CHARS: usize = 240;
 pub const MAX_CHARS_PER_LINE: usize = 128;
+const MAX_FONT_CACHE_ENTRIES: usize = 8;
 
 pub const PAGE_WIDTH: f32 = 595.28; // A4 width (pt)
 pub const PAGE_HEIGHT: f32 = 841.89; // A4 height (pt)
@@ -33,6 +34,7 @@ pub struct FontBundle<'a> {
     pub bold_upem: f32,
 }
 
+#[derive(Clone)]
 enum FontStorage {
     Static(&'static [u8]),
     Owned(Arc<Vec<u8>>),
@@ -61,21 +63,76 @@ impl FontStorage {
     }
 }
 
-fn validate_and_parse_font<'a>(
-    storage: &'a FontStorage,
+struct CachedFontEntry {
+    len: usize,
+    hash: u64,
+    storage: FontStorage,
+    font: Font,
+}
+
+static FONT_CACHE: OnceLock<Mutex<Vec<CachedFontEntry>>> = OnceLock::new();
+
+fn font_cache() -> &'static Mutex<Vec<CachedFontEntry>> {
+    FONT_CACHE.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn font_fingerprint(bytes: &[u8]) -> (usize, u64) {
+    // Sample up to 256 positions across the buffer so lookup avoids scanning
+    // multi-megabyte fonts before confirming exact equality on a hash match.
+    let len = bytes.len();
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325 ^ (len as u64);
+    let step = (len / 256).max(1);
+    let mut i = 0usize;
+    while i < len {
+        hash ^= u64::from(bytes[i]);
+        hash = hash.wrapping_mul(0x100_0000_01b3);
+        i = i.saturating_add(step);
+    }
+    if let Some(&last) = bytes.last() {
+        hash ^= u64::from(last);
+        hash = hash.wrapping_mul(0x100_0000_01b3);
+    }
+    (len, hash)
+}
+
+fn validate_and_parse_font(
+    bytes: Cow<'static, [u8]>,
     label: &str,
-) -> Result<(Font, rustybuzz::Face<'a>), String> {
-    let bytes = storage.as_slice();
-    if bytes.is_empty() {
+) -> Result<(FontStorage, Font), String> {
+    let slice = bytes.as_ref();
+    if slice.is_empty() {
         return Err(format!("{label} font bytes cannot be empty."));
     }
-    if bytes.len() > MAX_FONT_BYTES {
+    if slice.len() > MAX_FONT_BYTES {
         return Err(format!(
             "{label} font exceeds maximum size of {MAX_FONT_BYTES} bytes."
         ));
     }
-    let face = rustybuzz::Face::from_slice(bytes, 0)
-        .ok_or_else(|| format!("{label} font bytes are not a valid OpenType/TrueType font."))?;
+
+    let (len, hash) = font_fingerprint(slice);
+    {
+        let mut cache = font_cache()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(pos) = cache.iter().position(|entry| {
+            entry.len == len && entry.hash == hash && entry.storage.as_slice() == slice
+        }) {
+            let last = cache.len() - 1;
+            if pos != last {
+                cache.swap(pos, last);
+            }
+            let entry = &cache[last];
+            return Ok((entry.storage.clone(), entry.font.clone()));
+        }
+    }
+
+    let storage = FontStorage::from_cow(bytes);
+    let cached_slice = storage.as_slice();
+    if rustybuzz::Face::from_slice(cached_slice, 0).is_none() {
+        return Err(format!(
+            "{label} font bytes are not a valid OpenType/TrueType font."
+        ));
+    }
     // `krilla`'s `FontInfo::new` unwraps certain font header fields on malformed inputs.
     let data = storage.to_krilla_data();
     let parsed = catch_unwind(AssertUnwindSafe(|| Font::new(data, 0)))
@@ -85,7 +142,25 @@ fn validate_and_parse_font<'a>(
     if !upem.is_finite() || upem <= 0.0 {
         return Err(format!("{label} font has an invalid units-per-em metric."));
     }
-    Ok((parsed, face))
+
+    let mut cache = font_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(entry) = cache.iter().find(|entry| {
+        entry.len == len && entry.hash == hash && entry.storage.as_slice() == cached_slice
+    }) {
+        return Ok((entry.storage.clone(), entry.font.clone()));
+    }
+    if cache.len() >= MAX_FONT_CACHE_ENTRIES {
+        cache.remove(0);
+    }
+    cache.push(CachedFontEntry {
+        len,
+        hash,
+        storage: storage.clone(),
+        font: parsed.clone(),
+    });
+    Ok((storage, parsed))
 }
 
 /// Validates and parses both OpenType/TrueType font buffers before rendering.
@@ -97,11 +172,13 @@ pub fn with_font_bundle<T, F>(
 where
     F: FnOnce(&FontBundle<'_>) -> Result<T, String>,
 {
-    let regular_storage = FontStorage::from_cow(regular_bytes.into());
-    let bold_storage = FontStorage::from_cow(bold_bytes.into());
+    let (regular_storage, regular) = validate_and_parse_font(regular_bytes.into(), "Regular")?;
+    let (bold_storage, bold) = validate_and_parse_font(bold_bytes.into(), "Bold")?;
 
-    let (regular, regular_face) = validate_and_parse_font(&regular_storage, "Regular")?;
-    let (bold, bold_face) = validate_and_parse_font(&bold_storage, "Bold")?;
+    let regular_face = rustybuzz::Face::from_slice(regular_storage.as_slice(), 0)
+        .ok_or_else(|| "Regular font bytes are not a valid OpenType/TrueType font.".to_string())?;
+    let bold_face = rustybuzz::Face::from_slice(bold_storage.as_slice(), 0)
+        .ok_or_else(|| "Bold font bytes are not a valid OpenType/TrueType font.".to_string())?;
 
     let fonts = FontBundle {
         regular_upem: regular.units_per_em(),
@@ -205,15 +282,23 @@ fn ceil_char_boundary(text: &str, mut idx: usize) -> usize {
     idx
 }
 
-pub fn shape_line(text: &str, face: &rustybuzz::Face<'_>, upem: f32, font_size: f32) -> ShapedLine {
+fn shape_line_with_buffer(
+    text: &str,
+    face: &rustybuzz::Face<'_>,
+    upem: f32,
+    font_size: f32,
+    mut buffer: UnicodeBuffer,
+) -> (ShapedLine, UnicodeBuffer) {
     if text.is_empty() {
-        return ShapedLine {
-            text: String::new(),
-            glyphs: Vec::new(),
-            width_pt: 0.0,
-        };
+        return (
+            ShapedLine {
+                text: String::new(),
+                glyphs: Vec::new(),
+                width_pt: 0.0,
+            },
+            buffer,
+        );
     }
-    let mut buffer = UnicodeBuffer::new();
     buffer.push_str(text);
     buffer.set_direction(Direction::LeftToRight);
     buffer.guess_segment_properties();
@@ -263,24 +348,37 @@ pub fn shape_line(text: &str, face: &rustybuzz::Face<'_>, upem: f32, font_size: 
         ));
     }
 
-    ShapedLine {
-        text: text.to_string(),
-        glyphs,
-        width_pt: norm_advance * font_size,
-    }
+    (
+        ShapedLine {
+            text: text.to_string(),
+            glyphs,
+            width_pt: norm_advance * font_size,
+        },
+        output.clear(),
+    )
+}
+
+pub fn shape_line(text: &str, face: &rustybuzz::Face<'_>, upem: f32, font_size: f32) -> ShapedLine {
+    shape_line_with_buffer(text, face, upem, font_size, UnicodeBuffer::new()).0
+}
+
+#[derive(Clone, Copy)]
+struct ShapeSpec<'a, 'f> {
+    face: &'a rustybuzz::Face<'f>,
+    upem: f32,
+    font_size: f32,
 }
 
 fn break_long_token(
     token: &str,
+    shaped: ShapedLine,
     max_width: f32,
-    face: &rustybuzz::Face<'_>,
-    upem: f32,
-    font_size: f32,
+    spec: ShapeSpec<'_, '_>,
     out: &mut Vec<ShapedLine>,
-) {
-    let shaped = shape_line(token, face, upem, font_size);
+    mut buffer: UnicodeBuffer,
+) -> UnicodeBuffer {
     if shaped.glyphs.is_empty() {
-        return;
+        return buffer;
     }
 
     // Shape the token once and walk glyph clusters linearly in O(n),
@@ -295,14 +393,14 @@ fn break_long_token(
     while i < shaped.glyphs.len() {
         let cluster_start = shaped.glyphs[i].text_range.start;
         let mut cluster_end = shaped.glyphs[i].text_range.end;
-        let mut cluster_width_pt = shaped.glyphs[i].x_advance * font_size;
+        let mut cluster_width_pt = shaped.glyphs[i].x_advance * spec.font_size;
         let mut j = i + 1;
         while j < shaped.glyphs.len()
             && (shaped.glyphs[j].text_range.start == cluster_start
                 || shaped.glyphs[j].text_range.start < cluster_end)
         {
             cluster_end = cluster_end.max(shaped.glyphs[j].text_range.end);
-            cluster_width_pt += shaped.glyphs[j].x_advance * font_size;
+            cluster_width_pt += shaped.glyphs[j].x_advance * spec.font_size;
             j += 1;
         }
         let safe_start = floor_char_boundary(token, cluster_start);
@@ -318,7 +416,15 @@ fn break_long_token(
             let slice_end = ceil_char_boundary(token, chunk_end);
             let slice_start = floor_char_boundary(token, chunk_start.min(slice_end));
             if let Some(text_slice) = token.get(slice_start..slice_end) {
-                out.push(shape_line(text_slice, face, upem, font_size));
+                let (line, next_buf) = shape_line_with_buffer(
+                    text_slice,
+                    spec.face,
+                    spec.upem,
+                    spec.font_size,
+                    buffer,
+                );
+                buffer = next_buf;
+                out.push(line);
             }
             chunk_start = safe_start;
             chunk_end = safe_end;
@@ -340,9 +446,14 @@ fn break_long_token(
         let slice_end = ceil_char_boundary(token, chunk_end);
         let slice_start = floor_char_boundary(token, chunk_start.min(slice_end));
         if let Some(text_slice) = token.get(slice_start..slice_end) {
-            out.push(shape_line(text_slice, face, upem, font_size));
+            let (line, next_buf) =
+                shape_line_with_buffer(text_slice, spec.face, spec.upem, spec.font_size, buffer);
+            buffer = next_buf;
+            out.push(line);
         }
     }
+
+    buffer
 }
 
 pub fn wrap_and_shape(
@@ -353,7 +464,13 @@ pub fn wrap_and_shape(
     font_size: f32,
 ) -> Vec<ShapedLine> {
     let safe_max = max_width.max(1.0);
-    let space_w = shape_line(" ", face, upem, font_size).width_pt;
+    let spec = ShapeSpec {
+        face,
+        upem,
+        font_size,
+    };
+    let mut buffer = UnicodeBuffer::new();
+    let mut space_w: Option<f32> = None;
     let mut lines = Vec::new();
 
     for paragraph in text.split('\n') {
@@ -365,30 +482,54 @@ pub fn wrap_and_shape(
         let mut current = String::new();
         let mut current_w = 0.0f32;
         let mut current_chars = 0usize;
+        let mut single_word_shaped: Option<ShapedLine> = None;
 
         for word in std::iter::once(first).chain(words) {
             let word_chars = word.chars().count();
-            let word_w = shape_line(word, face, upem, font_size).width_pt;
+            let (word_shaped, next_buf) =
+                shape_line_with_buffer(word, face, upem, font_size, buffer);
+            buffer = next_buf;
+            let word_w = word_shaped.width_pt;
+
             if current.is_empty() {
                 if word_w <= safe_max && word_chars <= MAX_CHARS_PER_LINE {
                     current.push_str(word);
                     current_w = word_w;
                     current_chars = word_chars;
+                    single_word_shaped = Some(word_shaped);
                 } else {
-                    break_long_token(word, safe_max, face, upem, font_size, &mut lines);
+                    buffer =
+                        break_long_token(word, word_shaped, safe_max, spec, &mut lines, buffer);
                 }
                 continue;
             }
 
-            let candidate_w = current_w + space_w + word_w;
+            let sp_w = match space_w {
+                Some(w) => w,
+                None => {
+                    let (sp, next_buf) = shape_line_with_buffer(" ", face, upem, font_size, buffer);
+                    buffer = next_buf;
+                    space_w = Some(sp.width_pt);
+                    sp.width_pt
+                }
+            };
+            let candidate_w = current_w + sp_w + word_w;
             let candidate_chars = current_chars + 1 + word_chars;
             if candidate_w <= safe_max && candidate_chars <= MAX_CHARS_PER_LINE {
                 current.push(' ');
                 current.push_str(word);
                 current_w = candidate_w;
                 current_chars = candidate_chars;
+                single_word_shaped = None;
             } else {
-                lines.push(shape_line(&current, face, upem, font_size));
+                if let Some(single) = single_word_shaped.take() {
+                    lines.push(single);
+                } else {
+                    let (line, next_buf) =
+                        shape_line_with_buffer(&current, face, upem, font_size, buffer);
+                    buffer = next_buf;
+                    lines.push(line);
+                }
                 current.clear();
                 current_w = 0.0;
                 current_chars = 0;
@@ -396,14 +537,23 @@ pub fn wrap_and_shape(
                     current.push_str(word);
                     current_w = word_w;
                     current_chars = word_chars;
+                    single_word_shaped = Some(word_shaped);
                 } else {
-                    break_long_token(word, safe_max, face, upem, font_size, &mut lines);
+                    buffer =
+                        break_long_token(word, word_shaped, safe_max, spec, &mut lines, buffer);
                 }
             }
         }
 
         if !current.is_empty() {
-            lines.push(shape_line(&current, face, upem, font_size));
+            if let Some(single) = single_word_shaped.take() {
+                lines.push(single);
+            } else {
+                let (line, next_buf) =
+                    shape_line_with_buffer(&current, face, upem, font_size, buffer);
+                buffer = next_buf;
+                lines.push(line);
+            }
         }
     }
 

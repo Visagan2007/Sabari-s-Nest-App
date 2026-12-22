@@ -24,7 +24,6 @@ class PaymentsPalette {
     required this.mint500,
     required this.pink100,
     required this.danger,
-    required this.warning,
     required this.info,
     required this.ink900,
     required this.ink700,
@@ -57,7 +56,6 @@ class PaymentsPalette {
       mint500: p.mint500,
       pink100: p.pink100,
       danger: p.statusDanger,
-      warning: p.statusWarning,
       info: p.statusInfo,
       ink900: p.ink900,
       ink700: p.ink700,
@@ -89,7 +87,6 @@ class PaymentsPalette {
   final Color mint500;
   final Color pink100;
   final Color danger;
-  final Color warning;
   final Color info;
   final Color ink900;
   final Color ink700;
@@ -119,7 +116,6 @@ class PaymentsPalette {
           mint500 == other.mint500 &&
           pink100 == other.pink100 &&
           danger == other.danger &&
-          warning == other.warning &&
           info == other.info &&
           ink900 == other.ink900 &&
           ink700 == other.ink700 &&
@@ -142,7 +138,6 @@ class PaymentsPalette {
     mint500,
     pink100,
     danger,
-    warning,
     info,
     ink900,
     ink700,

@@ -161,9 +161,6 @@ class _AdminProfileScreenState extends State<AdminProfileScreen> {
           }
           _profileWriteUncertain = false;
         });
-      }
-      await _fetchProfile();
-      if (mounted) {
         unawaited(HapticFeedback.lightImpact());
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Profile details updated.')),
@@ -257,13 +254,9 @@ class _AdminProfileScreenState extends State<AdminProfileScreen> {
         _avatarWriteUncertain = false;
         _profileWriteUncertain = false;
       });
-      await _fetchProfile();
-      if (mounted) {
-        unawaited(HapticFeedback.lightImpact());
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('Profile photo saved.')));
-      }
+      unawaited(HapticFeedback.lightImpact());
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('Profile photo saved.')));
     } catch (error) {
       if (mounted) {
         if (AppFailure.from(error).isConnectionFailure) {
@@ -316,8 +309,7 @@ class _AdminProfileScreenState extends State<AdminProfileScreen> {
         reportAppError(storageError, source: 'admin.avatar_storage_remove');
       }
 
-      await _fetchProfile();
-      if (mounted) {
+      if (mounted && _supabase.auth.currentUser?.id == user.id) {
         unawaited(HapticFeedback.lightImpact());
         ScaffoldMessenger.of(
           context,
@@ -627,6 +619,7 @@ class _AdminProfileScreenState extends State<AdminProfileScreen> {
                         MotionEntrance(
                           index: 0,
                           child: FrostedGlassCard(
+                            useBlur: false,
                             padding: const EdgeInsets.all(16),
                             borderRadius: 16,
                             child: Row(
@@ -702,6 +695,7 @@ class _AdminProfileScreenState extends State<AdminProfileScreen> {
                         MotionEntrance(
                           index: 1,
                           child: FrostedGlassCard(
+                            useBlur: false,
                             padding: const EdgeInsets.all(16),
                             borderRadius: 16,
                             child: Column(
@@ -764,6 +758,7 @@ class _AdminProfileScreenState extends State<AdminProfileScreen> {
                         MotionEntrance(
                           index: 2,
                           child: FrostedGlassCard(
+                            useBlur: false,
                             padding: const EdgeInsets.all(16),
                             borderRadius: 16,
                             child: Column(

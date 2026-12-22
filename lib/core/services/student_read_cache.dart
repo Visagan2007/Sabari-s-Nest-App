@@ -24,7 +24,7 @@ class StudentReadCache {
        _offlineSync = offlineSync ?? OfflineSyncService.instance,
        _onClearScope =
            onClearScope ??
-           (offlineSync ?? OfflineSyncService.instance).wipeScopeIfInitialized;
+           (offlineSync ?? OfflineSyncService.instance).wipeScope;
 
   static final instance = StudentReadCache();
   static const requestTimeout = Duration(seconds: 8);

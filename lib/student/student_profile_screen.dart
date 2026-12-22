@@ -20,6 +20,8 @@ import '../features/outpass/digital_id_token_service.dart';
 import '../shared/glass/frosted_glass_card.dart';
 import '../shared/utils/avatar_upload.dart';
 import '../shared/utils/bed_number.dart';
+import '../shared/utils/phone_utils.dart';
+import '../shared/utils/postgres_ilike.dart';
 import '../shared/widgets/app_state_widgets.dart';
 import '../shared/widgets/edit_profile_dialog.dart';
 import '../shared/widgets/theme_mode_slider.dart';
@@ -138,6 +140,17 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
     return roomNo.toUpperCase().startsWith('S') ? '2nd Floor' : '1st Floor';
   }
 
+  static const String _profileColumns =
+      'name, phone, institution, guardian_name, guardian_phone, avatar_url, room_no, bed_no, created_at, deposit_paid, security_deposit, role, is_approved';
+
+  Future<Map<String, dynamic>?> _fetchProfileRow(String userId) {
+    return _supabase
+        .from('profiles')
+        .select(_profileColumns)
+        .eq('id', userId)
+        .maybeSingle();
+  }
+
   Future<void> _fetchProfile() => _refresh.refresh();
 
   Future<void> _loadProfile() async {
@@ -153,13 +166,7 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
     }
     try {
       final results = await Future.wait<dynamic>([
-        _supabase
-            .from('profiles')
-            .select(
-              'name, phone, institution, guardian_name, guardian_phone, avatar_url, room_no, bed_no, created_at, deposit_paid, security_deposit, role, is_approved',
-            )
-            .eq('id', user.id)
-            .maybeSingle(),
+        _fetchProfileRow(user.id),
         _supabase
             .from('rent_ledger')
             .select('amount_due')
@@ -177,7 +184,7 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
           final roomRow = await _supabase
               .from('rooms')
               .select('floor_number')
-              .ilike('room_number', roomNo)
+              .ilike('room_number', escapePostgresIlike(roomNo))
               .maybeSingle()
               .retry(enabled: false)
               .timeout(const Duration(seconds: 5));
@@ -344,9 +351,6 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
           }
           _profileWriteUncertain = false;
         });
-      }
-      await _fetchProfile();
-      if (mounted) {
         unawaited(HapticFeedback.lightImpact());
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Profile details updated.')),
@@ -707,7 +711,9 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
         final user = _supabase.auth.currentUser;
         final name = _nonEmptyOrNull(_profile?['name']) ?? 'Resident';
         final rawPhone = _nonEmptyOrNull(_profile?['phone']);
-        final phoneDigits = rawPhone?.replaceAll(RegExp(r'\D'), '') ?? '';
+        final phoneDigits = rawPhone == null
+            ? ''
+            : extractPhoneDigits(rawPhone);
         final hasValidPhone = phoneDigits.length >= 10;
         final phone = rawPhone ?? 'Not provided';
         final institution =
@@ -859,6 +865,7 @@ class _StudentProfileScreenState extends State<StudentProfileScreen> {
                           MotionEntrance(
                             index: 0,
                             child: FrostedGlassCard(
+                              useBlur: false,
                               padding: const EdgeInsets.all(16),
                               borderRadius: 16,
                               child: Column(

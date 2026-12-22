@@ -342,6 +342,9 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
   bool _forceRefreshAfterRequest = false;
   NetworkAvailability? _network;
   bool _tokenWasExpired = false;
+  bool _renderedAuthExpired = false;
+  bool _renderedSessionRecovery = false;
+  bool _renderedPasswordRecovery = false;
   final _profileState = LoadStateController();
   late final AuthSessionState _authState;
   ValueNotifier<bool>? _ownedRecoveryRequired;
@@ -368,7 +371,7 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
     _authState.addListener(_onAuthStateChanged);
     _sessionRecovery.addListener(_onSessionRecoveryChanged);
     WidgetsBinding.instance.addObserver(this);
-    _syncSessionState();
+    _syncSessionState(initial: true);
   }
 
   @override
@@ -408,12 +411,12 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
     _syncSessionState();
   }
 
-  void _syncSessionState() {
+  void _syncSessionState({bool initial = false}) {
     final session = _authState.session;
-    final usableSession =
-        _authState.expired ||
-            _sessionRecovery.value ||
-            _authState.isPasswordRecovery
+    final authExpired = _authState.expired;
+    final sessionRecovery = _sessionRecovery.value;
+    final passwordRecovery = _authState.isPasswordRecovery;
+    final usableSession = authExpired || sessionRecovery || passwordRecovery
         ? null
         : session;
     final userId = usableSession?.user.id;
@@ -427,7 +430,23 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
                 _profileError != null));
     _tokenWasExpired = tokenExpired;
     if (userId == _profileUserId && scope == _profileScope) {
-      setState(() {});
+      final uiFlagsChanged =
+          authExpired != _renderedAuthExpired ||
+          sessionRecovery != _renderedSessionRecovery ||
+          passwordRecovery != _renderedPasswordRecovery;
+      if (uiFlagsChanged) {
+        void updateFlags() {
+          _renderedAuthExpired = authExpired;
+          _renderedSessionRecovery = sessionRecovery;
+          _renderedPasswordRecovery = passwordRecovery;
+        }
+
+        if (initial) {
+          updateFlags();
+        } else {
+          setState(updateFlags);
+        }
+      }
       if (tokenRecovered) {
         _refreshUnverified(force: true);
         if (_writeGuard.verified && scope != null) {
@@ -441,9 +460,12 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
     final revision = ++_profileRevision;
     _writeGuard.verified = false;
     _offlineSync.configureOutboxSender(null);
-    setState(() {
+    void applyNewSession() {
       _profileUserId = userId;
       _profileScope = scope;
+      _renderedAuthExpired = authExpired;
+      _renderedSessionRecovery = sessionRecovery;
+      _renderedPasswordRecovery = passwordRecovery;
       _profile = null;
       _profileError = null;
       _profileRequest = null;
@@ -453,7 +475,13 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
       _signingOut = false;
       _restoringProfile =
           scope != null && usableSession?.refreshToken?.isNotEmpty == true;
-    });
+    }
+
+    if (initial) {
+      applyNewSession();
+    } else {
+      setState(applyNewSession);
+    }
     if (previousScope != null) unawaited(_clearOfflineScope(previousScope));
     _resetNavigation(revision);
 
@@ -472,7 +500,7 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
   Future<void> _clearOfflineScope(String scope) async {
     await _cache.clearScope(scope);
     if (widget.offlineSyncService != null) {
-      await widget.offlineSyncService!.wipeScopeIfInitialized(scope);
+      await widget.offlineSyncService!.wipeScope(scope);
     }
   }
 

@@ -331,6 +331,9 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
 
+      String? categoriesLimit;
+      String? activeTicketsLimit;
+      String? historyTicketsLimit;
       final transport = await initializeSupabase(tester, (request) async {
         final path = request.url.path;
         final statusFilter = request.url.queryParameters['status'] ?? '';
@@ -338,10 +341,12 @@ void main() {
           return jsonResponse(request, {'room_no': '101'});
         }
         if (path.endsWith('/categories')) {
+          categoriesLimit = request.url.queryParameters['limit'];
           return jsonResponse(request, seededCategories);
         }
         if (path.endsWith('/tickets')) {
           if (statusFilter.contains('in.(')) {
+            historyTicketsLimit = request.url.queryParameters['limit'];
             return jsonResponse(request, [
               {
                 'id': 'hist-1',
@@ -367,6 +372,7 @@ void main() {
               },
             ]);
           }
+          activeTicketsLimit = request.url.queryParameters['limit'];
           return jsonResponse(request, [
             {
               'id': 'abcd1234',
@@ -482,6 +488,8 @@ void main() {
         await tester.ensureVisible(find.textContaining('Past'));
         await tester.tap(find.textContaining('Past'));
         await waitForFinder(tester, find.text('Old Resolved Leak'));
+        expect(activeTicketsLimit, '100');
+        expect(historyTicketsLimit, '100');
         await tester.scrollUntilVisible(
           find.text('Duplicate Request'),
           200,
@@ -496,6 +504,7 @@ void main() {
         // Switch to Raise Ticket and check RTL slider alignment + 48x48 info icon + scaled tooltip.
         await tester.tap(find.text('Raise Ticket'));
         await waitForFinder(tester, find.byTooltip('Quick preset info'));
+        expect(categoriesLimit, '100');
         expect(
           tester.widget<AnimatedAlign>(find.byType(AnimatedAlign)).alignment,
           AlignmentDirectional.centerEnd,

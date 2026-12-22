@@ -16,6 +16,8 @@ val releaseKeyAlias = keystoreProperties.getProperty("keyAlias")?.takeIf { it.is
 val releaseKeyPassword = keystoreProperties.getProperty("keyPassword")?.takeIf { it.isNotBlank() }
 val releaseStoreFilePath = keystoreProperties.getProperty("storeFile")?.takeIf { it.isNotBlank() }
 val releaseStorePassword = keystoreProperties.getProperty("storePassword")?.takeIf { it.isNotBlank() }
+val compressNativeLibs =
+    providers.gradleProperty("compressNativeLibs").orNull?.toBoolean() ?: true
 
 android {
     namespace = "com.example.hostel_admin"
@@ -58,6 +60,16 @@ android {
     buildTypes {
         release {
             signingConfig = signingConfigs.findByName("release")
+        }
+    }
+
+    androidResources {
+        localeFilters += listOf("en")
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = compressNativeLibs
         }
     }
 }

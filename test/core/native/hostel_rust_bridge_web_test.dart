@@ -47,25 +47,19 @@ void main() {
       },
     );
 
-    expect(api.isNativeAvailable, isFalse);
     expect(api.isOfflineStoreAvailable, isFalse);
-    expect(api.isComputeAvailable, isFalse);
 
     expect(await api.ensureComputeAvailable(), isFalse);
-    expect(api.isComputeAvailable, isFalse);
     expect(HostelRustCore.instance.initialized, isFalse);
     expect(initCalls, 1);
 
     expect(await api.ensureComputeAvailable(), isFalse);
-    expect(api.isComputeAvailable, isFalse);
     expect(initCalls, 1);
 
     // Even if something initializes FRB externally afterwards, a failed
     // web instance must not flip back to ready.
     HostelRustCore.initMock(api: _FakeCoreApi());
     expect(await api.ensureComputeAvailable(), isFalse);
-    expect(api.isComputeAvailable, isFalse);
-    expect(await api.ping(), 'hostel_core:web-unavailable');
     final qr = await api.verifySignedQr(
       token: 'SN2.payload.sig',
       keys: const [],
@@ -128,14 +122,12 @@ void main() {
     );
 
     expect(await api.ensureComputeAvailable(), isFalse);
-    expect(api.isComputeAvailable, isFalse);
 
     blocker.complete();
     await Future<void>.delayed(const Duration(milliseconds: 10));
 
     expect(HostelRustCore.instance.initialized, isFalse);
     expect(await api.ensureComputeAvailable(), isFalse);
-    expect(api.isComputeAvailable, isFalse);
     expect(initCalls, 1);
   });
 
@@ -145,7 +137,6 @@ void main() {
       initCore: () async => throw StateError('should not run'),
     );
     expect(await preInitApi.ensureComputeAvailable(), isTrue);
-    expect(preInitApi.isComputeAvailable, isTrue);
 
     HostelRustCore.dispose();
 
@@ -162,7 +153,6 @@ void main() {
     final f2 = liveApi.ensureComputeAvailable();
     gate.complete();
     expect(await Future.wait([f1, f2]), [true, true]);
-    expect(liveApi.isComputeAvailable, isTrue);
     expect(initCalls, 1);
   });
 
@@ -202,7 +192,6 @@ void main() {
     );
     final result = await readyApi.exportRentLedgerCsv(const [sampleRow]);
     expect(result, 'header\r\nrow1\r\n');
-    expect(readyApi.isComputeAvailable, isTrue);
     expect(coreApi.lastExportedCsvRows, hasLength(1));
     expect(coreApi.lastExportedCsvRows!.single.residentName, '=SUM(1,2)');
     expect(coreApi.lastExportedCsvRows!.single.upiReference, 'UTR123');

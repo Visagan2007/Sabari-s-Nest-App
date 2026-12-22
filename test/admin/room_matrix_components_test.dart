@@ -421,5 +421,281 @@ void main() {
         expect(tester.takeException(), isNull);
       },
     );
+
+    testWidgets(
+      'RoomMatrixSheets virtualize long lists without shrinkWrap and fit compact keyboard viewports',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(320, 560);
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final manyResidents = <Map<String, dynamic>>[
+          for (var i = 1; i <= 30; i++)
+            {
+              'id': 'u-$i',
+              'name': 'Unassigned Resident $i',
+              'phone': '90000000${i.toString().padLeft(2, '0')}',
+              'room_no': null,
+              'bed_no': null,
+            },
+        ];
+        final manyDbRooms = <Map<String, dynamic>>[
+          {'id': 'r1', 'floor_number': 1, 'room_number': 'F1'},
+          {'id': 'r2', 'floor_number': 2, 'room_number': 'S1'},
+        ];
+        final manyDbBeds = <Map<String, dynamic>>[
+          for (var i = 1; i <= 25; i++)
+            {'id': 'b-$i', 'room_id': 'r1', 'bed_identifier': '$i'},
+          {'id': 'b-s1', 'room_id': 'r2', 'bed_identifier': '1'},
+        ];
+        final snapshotListenable = ValueNotifier(
+          buildRoomMatrixSnapshot(
+            residents: [
+              ...manyResidents,
+              {
+                'id': 'occ-1',
+                'name': 'Occupied User',
+                'room_no': 'S1',
+                'bed_no': '1',
+              },
+            ],
+            dbRooms: manyDbRooms,
+            dbBeds: manyDbBeds,
+          ),
+        );
+        final disabledListenable = ValueNotifier(false);
+        addTearDown(snapshotListenable.dispose);
+        addTearDown(disabledListenable.dispose);
+
+        late BuildContext rootContext;
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(
+                textScaler: const TextScaler.linear(1.5),
+                viewInsets: const EdgeInsets.only(bottom: 160),
+              ),
+              child: child!,
+            ),
+            home: Scaffold(
+              body: Builder(
+                builder: (context) {
+                  rootContext = context;
+                  return const SizedBox.shrink();
+                },
+              ),
+            ),
+          ),
+        );
+
+        // 1) showAssignResidentForBedSheet
+        final assignResidentFuture = showAssignResidentForBedSheet(
+          rootContext,
+          roomNumber: 'F1',
+          bedNumber: '1',
+          snapshotListenable: snapshotListenable,
+          actionsDisabledListenable: disabledListenable,
+        );
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<ListView>(find.byType(ListView)).shrinkWrap,
+          isFalse,
+        );
+        expect(find.text('Unassigned Resident 1'), findsOneWidget);
+        expect(find.text('Unassigned Resident 30'), findsNothing);
+        await tester.tapAt(const Offset(10, 10));
+        await tester.pumpAndSettle();
+        expect(await assignResidentFuture, isNull);
+
+        // 2) showAssignBedForResidentSheet
+        final assignBedFuture = showAssignBedForResidentSheet(
+          rootContext,
+          resident: const {'id': 'u-1', 'name': 'Unassigned Resident 1'},
+          snapshotListenable: snapshotListenable,
+          actionsDisabledListenable: disabledListenable,
+        );
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<ListView>(find.byType(ListView)).shrinkWrap,
+          isFalse,
+        );
+        expect(find.text('Room F1 • Bed 1'), findsOneWidget);
+        expect(find.text('Room F1 • Bed 25'), findsNothing);
+        await tester.tapAt(const Offset(10, 10));
+        await tester.pumpAndSettle();
+        expect(await assignBedFuture, isNull);
+
+        // 3) showTransferBedSheet
+        final transferFuture = showTransferBedSheet(
+          rootContext,
+          occupant: const {'id': 'occ-1', 'name': 'Occupied User'},
+          currentRoom: 'S1',
+          currentBed: '1',
+          snapshotListenable: snapshotListenable,
+          actionsDisabledListenable: disabledListenable,
+        );
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<ListView>(find.byType(ListView)).shrinkWrap,
+          isFalse,
+        );
+        expect(find.text('Room F1 • Bed 1'), findsOneWidget);
+        expect(find.text('Room F1 • Bed 25'), findsNothing);
+        await tester.tapAt(const Offset(10, 10));
+        await tester.pumpAndSettle();
+        expect(await transferFuture, isNull);
+
+        // 4) showRoomDetailsSheet
+        final roomDetailsFuture = showRoomDetailsSheet(
+          rootContext,
+          roomNumber: 'F1',
+          snapshotListenable: snapshotListenable,
+          actionsDisabledListenable: disabledListenable,
+        );
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<ListView>(find.byType(ListView)).shrinkWrap,
+          isFalse,
+        );
+        expect(find.text('Bed 1'), findsOneWidget);
+        expect(find.text('Bed 25'), findsNothing);
+        await tester.tapAt(const Offset(10, 10));
+        await tester.pumpAndSettle();
+        expect(await roomDetailsFuture, isNull);
+
+        // 5) showUnassignedResidentsSheet
+        final unassignedFuture = showUnassignedResidentsSheet(
+          rootContext,
+          snapshotListenable: snapshotListenable,
+          actionsDisabledListenable: disabledListenable,
+        );
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<ListView>(find.byType(ListView)).shrinkWrap,
+          isFalse,
+        );
+        expect(find.text('Unassigned Resident 1'), findsOneWidget);
+        expect(find.text('Unassigned Resident 30'), findsNothing);
+        await tester.tapAt(const Offset(10, 10));
+        await tester.pumpAndSettle();
+        expect(await unassignedFuture, isNull);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    test('RoomMatrixSnapshot precomputes occupancy counts across build, JSON round-trip, empty, and const fallback', () {
+      final built = buildRoomMatrixSnapshot(
+        residents: const [
+          {'id': 'r1', 'name': 'Asha', 'room_no': 'F1', 'bed_no': '1'},
+          {'id': 'r2', 'name': 'Bala', 'room_no': 'F1', 'bed_no': '2'},
+        ],
+        dbRooms: const [],
+        dbBeds: const [],
+      );
+      expect(built.precomputedTotalRooms, 8);
+      expect(built.precomputedTotalCapacity, 44);
+      expect(built.precomputedOccupiedBeds, 2);
+      expect(built.totalRooms, 8);
+      expect(built.totalCapacity, 44);
+      expect(built.occupiedBeds, 2);
+      expect(built.vacantBeds, 42);
+
+      final decoded = RoomMatrixSnapshot.tryFromJson(built.toJson());
+      expect(decoded, isNotNull);
+      expect(decoded!.precomputedTotalRooms, 8);
+      expect(decoded.precomputedTotalCapacity, 44);
+      expect(decoded.precomputedOccupiedBeds, 2);
+      expect(decoded.totalRooms, 8);
+      expect(decoded.totalCapacity, 44);
+      expect(decoded.occupiedBeds, 2);
+      expect(decoded.vacantBeds, 42);
+
+      final empty = RoomMatrixSnapshot.empty();
+      expect(empty.precomputedTotalRooms, 0);
+      expect(empty.totalRooms, 0);
+      expect(empty.totalCapacity, 0);
+      expect(empty.occupiedBeds, 0);
+      expect(empty.vacantBeds, 0);
+
+      const adHoc = RoomMatrixSnapshot(
+        floors: [
+          FloorDefinition(
+            floorNumber: 1,
+            floorName: '1st Floor',
+            rooms: [
+              RoomDefinition(
+                floorNumber: 1,
+                roomNumber: 'F1',
+                roomType: '2-Share',
+                beds: [
+                  BedDefinition(rawIdentifier: '1', bedNumber: '1'),
+                  BedDefinition(rawIdentifier: '2', bedNumber: '2'),
+                ],
+              ),
+            ],
+          ),
+        ],
+        residents: [],
+        occupantsByBed: {
+          'F1_1': {'id': 'r1', 'name': 'Asha'},
+        },
+        unassignedResidents: [],
+      );
+      expect(adHoc.precomputedTotalRooms, isNull);
+      expect(adHoc.totalRooms, 1);
+      expect(adHoc.totalCapacity, 2);
+      expect(adHoc.occupiedBeds, 1);
+      expect(adHoc.vacantBeds, 1);
+    });
+
+    testWidgets(
+      'showRoomDetailsSheet does not overflow in micro-viewports (<96px)',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(360, 120));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final snapshotListenable = ValueNotifier<RoomMatrixSnapshot>(
+          buildRoomMatrixSnapshot(
+            residents: const [
+              {'id': 'r1', 'name': 'Asha', 'room_no': 'F1', 'bed_no': '1'},
+            ],
+            dbRooms: const [],
+            dbBeds: const [],
+          ),
+        );
+        final disabledListenable = ValueNotifier<bool>(false);
+        addTearDown(() {
+          snapshotListenable.dispose();
+          disabledListenable.dispose();
+        });
+
+        late BuildContext rootContext;
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            home: Builder(
+              builder: (context) {
+                rootContext = context;
+                return const Scaffold(body: SizedBox.shrink());
+              },
+            ),
+          ),
+        );
+
+        final future = showRoomDetailsSheet(
+          rootContext,
+          roomNumber: 'F1',
+          snapshotListenable: snapshotListenable,
+          actionsDisabledListenable: disabledListenable,
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        Navigator.of(rootContext).pop();
+        await tester.pumpAndSettle();
+        expect(await future, isNull);
+      },
+    );
   });
 }

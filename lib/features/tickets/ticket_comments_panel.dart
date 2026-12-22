@@ -277,6 +277,8 @@ class _TicketCommentsPanelState extends State<TicketCommentsPanel> {
                     style: TextStyle(color: colors.onSurfaceVariant),
                   ),
                 ),
+              // Bounded by pageSize (50) inside a SingleChildScrollView parent;
+              // keeping single-scroll layout avoids nested scroll-trap regressions.
               for (final comment in _comments)
                 _CommentBubble(
                   key: ValueKey(

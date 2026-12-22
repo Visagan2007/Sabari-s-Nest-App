@@ -2,16 +2,19 @@
 
 <#
 .SYNOPSIS
-Builds an Android release with separate Dart symbols and all supported ABIs.
+Builds an obfuscated Android release with separate Dart symbols and all supported ABIs.
 
 .DESCRIPTION
-Apk produces three APKs with the existing version code. AppBundle produces
-one bundle for device-specific store delivery. Dart symbols remain outside
-build so flutter clean does not remove them. Retain this exact symbol folder
-to recover readable release stack traces with flutter symbolize.
+Apk produces three split APKs with the existing version code and compressed native
+libraries. UniversalApk produces one universal APK containing all three ABIs with
+compressed native libraries. AppBundle produces one bundle for device-specific store
+delivery with uncompressed native libraries. Dart obfuscation is enabled and symbols
+remain outside build so flutter clean does not remove them. Retain this exact symbol
+folder to recover readable release stack traces with flutter symbolize.
 
 .PARAMETER Format
-Apk (default) or AppBundle. Both include ARM 32-bit, ARM 64-bit, and x86-64.
+Apk (default), UniversalApk, or AppBundle. All three include ARM 32-bit, ARM 64-bit,
+and x86-64.
 
 .PARAMETER DartDefineFromFile
 Optional configuration path forwarded to Flutter. The helper does not read
@@ -28,12 +31,15 @@ building unsigned release artifacts with a warning.
 .\tooling\build_android_release.ps1 -NoPub
 
 .EXAMPLE
+.\tooling\build_android_release.ps1 -Format UniversalApk -NoPub
+
+.EXAMPLE
 .\tooling\build_android_release.ps1 -Format AppBundle -DartDefineFromFile C:\config\release.json -NoPub
 #>
 
 [CmdletBinding()]
 param(
-    [ValidateSet('Apk', 'AppBundle')]
+    [ValidateSet('Apk', 'UniversalApk', 'AppBundle')]
     [string]$Format = 'Apk',
     [string]$DartDefineFromFile,
     [switch]$NoPub,
@@ -118,18 +124,33 @@ try {
 
     $buildArguments = @('build')
     if ($Format -eq 'Apk') {
-        $buildArguments += @('apk', '--split-per-abi', '-P', 'force-version-code-ignoring-abi=true')
+        $buildArguments += @(
+            'apk',
+            '--split-per-abi',
+            '-P', 'force-version-code-ignoring-abi=true',
+            '-P', 'compressNativeLibs=true'
+        )
         $outputPaths = @(
             'build\app\outputs\flutter-apk\app-armeabi-v7a-release.apk',
             'build\app\outputs\flutter-apk\app-arm64-v8a-release.apk',
             'build\app\outputs\flutter-apk\app-x86_64-release.apk'
         )
+    } elseif ($Format -eq 'UniversalApk') {
+        $buildArguments += @(
+            'apk',
+            '-P', 'compressNativeLibs=true'
+        )
+        $outputPaths = @('build\app\outputs\flutter-apk\app-release.apk')
     } else {
-        $buildArguments += 'appbundle'
+        $buildArguments += @(
+            'appbundle',
+            '-P', 'compressNativeLibs=false'
+        )
         $outputPaths = @('build\app\outputs\bundle\release\app-release.aab')
     }
     $buildArguments += @(
         '--release',
+        '--obfuscate',
         '--target-platform=android-arm,android-arm64,android-x64',
         ('--split-debug-info=' + $symbolDirectory)
     )

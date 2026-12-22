@@ -16,14 +16,14 @@ double _contrastRatio(Color foreground, Color background) {
 
 void main() {
   test(
-    'top-level theme state and ThemeColors do not require initialized binding',
+    'top-level theme state and AppPalette do not require initialized binding',
     () async {
       final result = await Isolate.run(() {
         final uninitialized = BindingBase.debugBindingType() == null;
         final mode = appThemeMode.value;
         final isDark = isBlackAndWhiteTheme.value;
-        final surface = ThemeColors.surface;
-        final danger = ThemeColors.statusDanger;
+        final surface = AppPalette.light.surface;
+        final danger = AppPalette.light.statusDanger;
         final lightTheme = buildAppTheme(Brightness.light);
         final darkTheme = buildAppTheme(Brightness.dark);
         return (
@@ -46,54 +46,52 @@ void main() {
 
   group('Dark mode contrast and surface hierarchy', () {
     test('dark surfaces are differentiated and WCAG AA contrasts pass', () {
-      final previous = isBlackAndWhiteTheme.value;
-      isBlackAndWhiteTheme.value = true;
-      addTearDown(() => isBlackAndWhiteTheme.value = previous);
+      const palette = AppPalette.dark;
 
       final surfaces = <String, Color>{
-        'surface': ThemeColors.surface,
-        'surface0': ThemeColors.surface0,
-        'cardColor': ThemeColors.cardColor,
-        'surface50': ThemeColors.surface50,
-        'surface100': ThemeColors.surface100,
-        'surfaceContainer': ThemeColors.surfaceContainer,
+        'surface': palette.surface,
+        'surface0': palette.surface0,
+        'cardColor': palette.cardColor,
+        'surface50': palette.surface50,
+        'surface100': palette.surface100,
+        'surfaceContainer': palette.surfaceContainer,
       };
       expect(
         surfaces.values.toSet(),
         hasLength(surfaces.length),
         reason: 'All dark surface elevation tokens must be distinct.',
       );
-      expect(ThemeColors.brand100, isNot(equals(ThemeColors.surface)));
-      expect(ThemeColors.mint100, isNot(equals(ThemeColors.surface)));
+      expect(palette.brand100, isNot(equals(palette.surface)));
+      expect(palette.mint100, isNot(equals(palette.surface)));
 
       expect(
-        _contrastRatio(ThemeColors.statusDanger, ThemeColors.pink100),
+        _contrastRatio(palette.statusDanger, palette.pink100),
         greaterThan(4.5),
       );
       expect(
-        _contrastRatio(ThemeColors.statusWarning, ThemeColors.warningBg),
+        _contrastRatio(palette.statusWarning, palette.warningBg),
         greaterThan(4.5),
       );
       expect(
-        _contrastRatio(ThemeColors.brand700, ThemeColors.brand100),
+        _contrastRatio(palette.brand700, palette.brand100),
         greaterThan(4.5),
       );
       expect(
-        _contrastRatio(ThemeColors.onBrand, ThemeColors.brand700),
+        _contrastRatio(palette.onBrand, palette.brand700),
         greaterThan(4.5),
       );
       expect(
-        _contrastRatio(ThemeColors.statusInfo, ThemeColors.cardColor),
+        _contrastRatio(palette.statusInfo, palette.cardColor),
         greaterThan(4.5),
       );
 
       for (final entry in surfaces.entries) {
         for (final ink in <String, Color>{
-          'ink300': ThemeColors.ink300,
-          'ink500': ThemeColors.ink500,
-          'ink700': ThemeColors.ink700,
-          'ink900': ThemeColors.ink900,
-          'statusDanger': ThemeColors.statusDanger,
+          'ink300': palette.ink300,
+          'ink500': palette.ink500,
+          'ink700': palette.ink700,
+          'ink900': palette.ink900,
+          'statusDanger': palette.statusDanger,
         }.entries) {
           expect(
             _contrastRatio(ink.value, entry.value),

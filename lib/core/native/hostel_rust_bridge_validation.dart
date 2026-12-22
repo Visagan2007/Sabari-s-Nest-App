@@ -5,7 +5,7 @@ import 'api/scanner.dart' as scanner_api;
 import 'hostel_rust_bridge.dart';
 
 /// Validates encoded avatar bytes against [maxAvatarInputBytes].
-void validateAvatarPngBytes(Uint8List bytes) {
+void _validateAvatarPngBytes(Uint8List bytes) {
   if (bytes.length > maxAvatarInputBytes) {
     throw ArgumentError.value(
       bytes.length,
@@ -78,7 +78,7 @@ void validateAvatarPngPairArgs(
   required int maxDimension,
   required int thumbDimension,
 }) {
-  validateAvatarPngBytes(bytes);
+  _validateAvatarPngBytes(bytes);
   _validateAvatarPairDimensions(maxDimension, thumbDimension);
 }
 

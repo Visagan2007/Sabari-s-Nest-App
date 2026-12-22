@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
@@ -280,4 +281,24 @@ class AppFailure {
     }
     return AppFailure(FailureKind.unknown, 'Something went wrong', fallback);
   }
+}
+
+/// Whether [error] indicates a missing table column (`42703` or `PGRST204`),
+/// including when `postgrest`'s `.maybeSingle()` wraps the raw JSON error body
+/// in `PostgrestException(code: '400', message: rawBody)`.
+bool isMissingColumnPostgrestError(Object error) {
+  if (error is! PostgrestException) return false;
+  if (error.code == '42703' || error.code == 'PGRST204') return true;
+  if (error.code == '400' && error.message.trimLeft().startsWith('{')) {
+    try {
+      final decoded = jsonDecode(error.message);
+      if (decoded is Map) {
+        final nestedCode = decoded['code']?.toString();
+        return nestedCode == '42703' || nestedCode == 'PGRST204';
+      }
+    } on FormatException {
+      return false;
+    }
+  }
+  return false;
 }

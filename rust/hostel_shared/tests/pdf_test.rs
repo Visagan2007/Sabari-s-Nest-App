@@ -1,6 +1,7 @@
 #![cfg(feature = "pdf")]
 
 use hostel_shared::pdf::build_bulk_rent_ledger_pdf;
+use hostel_shared::pdf_layout::{shape_line, with_font_bundle, wrap_and_shape};
 use serde_json::json;
 
 static NOTO_SANS_REGULAR: &[u8] = include_bytes!("../assets/fonts/NotoSans-Regular.ttf");
@@ -89,4 +90,61 @@ fn vendored_shared_fonts_match_root_assets_byte_for_byte() {
         include_bytes!("../assets/fonts/NotoSans-OFL.txt").as_slice(),
         include_bytes!("../../../assets/fonts/NotoSans-OFL.txt").as_slice()
     );
+}
+
+#[test]
+fn font_cache_and_wrap_and_shape_produce_identical_output_across_repeated_calls() {
+    let report = json!({
+        "title": "Sabari's Nest Hostel",
+        "month_label": "December 2026",
+        "summary": {
+            "collected_display": "₹8,500",
+            "paid_count": 1,
+            "pending_display": "₹0",
+            "pending_count": 0,
+            "expected_display": "₹8,500",
+            "recovery_pct": "100.0",
+            "residents_count": 1,
+            "unbilled_count": 0
+        },
+        "rows": [
+            {
+                "room_bed": "101 / 1",
+                "resident": "Ananya",
+                "status": "Paid",
+                "billed": "₹8,500",
+                "paid": "₹8,500",
+                "balance": "₹0",
+                "method_ref": "UPI"
+            }
+        ]
+    })
+    .to_string();
+
+    let first = build_bulk_rent_ledger_pdf(&report, NOTO_SANS_REGULAR, NOTO_SANS_BOLD)
+        .expect("first static-slice render");
+    let second =
+        build_bulk_rent_ledger_pdf(&report, NOTO_SANS_REGULAR.to_vec(), NOTO_SANS_BOLD.to_vec())
+            .expect("cached owned-vec render");
+    assert_eq!(first, second);
+
+    with_font_bundle(NOTO_SANS_REGULAR, NOTO_SANS_BOLD, |fonts| {
+        let single = wrap_and_shape("Paid", 120.0, &fonts.regular_face, fonts.regular_upem, 8.0);
+        assert_eq!(single.len(), 1);
+        let direct = shape_line("Paid", &fonts.regular_face, fonts.regular_upem, 8.0);
+        assert_eq!(single[0].text, direct.text);
+        assert!((single[0].width_pt - direct.width_pt).abs() < 1e-4);
+        assert_eq!(single[0].glyphs.len(), direct.glyphs.len());
+
+        let wrapped = wrap_and_shape(
+            "Room101 Paid AnanyaRaoVeryLongTokenThatMustWrapCleanlyAcrossLines",
+            56.0,
+            &fonts.regular_face,
+            fonts.regular_upem,
+            8.0,
+        );
+        assert!(wrapped.len() >= 3);
+        Ok(())
+    })
+    .expect("wrap_and_shape succeeds");
 }

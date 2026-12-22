@@ -15,6 +15,8 @@ import 'payment_config.dart';
 import 'payments_models.dart';
 import 'upi_launcher.dart';
 
+final Barcode _qrBarcode = Barcode.qrCode();
+
 typedef _FontAssetBytes = ({Uint8List regular, Uint8List bold});
 
 @immutable
@@ -207,7 +209,7 @@ Future<Uint8List> _renderReceiptPdfBytes(_ReceiptPdfPayload data) {
             crossAxisAlignment: pw.CrossAxisAlignment.center,
             children: [
               pw.BarcodeWidget(
-                barcode: Barcode.qrCode(),
+                barcode: _qrBarcode,
                 data: data.qrData!,
                 width: 96,
                 height: 96,

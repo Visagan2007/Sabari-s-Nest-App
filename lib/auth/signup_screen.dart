@@ -7,9 +7,9 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../core/state/load_state.dart';
 import '../core/theme/app_theme.dart';
 import '../core/theme/motion.dart';
+import '../shared/utils/input_validation.dart';
 import '../shared/widgets/app_state_widgets.dart';
 import 'auth_fluid_background.dart';
-import 'input_validation.dart';
 
 /// Shows field-specific feedback after leaving a field or attempting submit.
 /// The input remains mounted so editing, autofill and selection are preserved.

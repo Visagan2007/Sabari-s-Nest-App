@@ -97,6 +97,15 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
   int? _selectedFloorFilter;
   String _occupancyFilter = 'all';
 
+  List<_MatrixListItem>? _cachedVisibleItems;
+  Map<Key, int> _cachedItemIndexByKey = const {};
+  RoomMatrixSnapshot? _cachedItemsSnapshot;
+  String? _cachedItemsSearchQuery;
+  String? _cachedItemsFtsKey;
+  Set<String>? _cachedItemsFtsIds;
+  int? _cachedItemsFloorFilter;
+  String? _cachedItemsOccupancyFilter;
+
   @override
   void initState() {
     super.initState();
@@ -828,9 +837,19 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
   }
 
   List<_MatrixListItem> _buildVisibleItems() {
+    if (_cachedVisibleItems != null &&
+        identical(_cachedItemsSnapshot, _snapshot) &&
+        _cachedItemsSearchQuery == _searchQuery &&
+        _cachedItemsFtsKey == _ftsSearchKey &&
+        identical(_cachedItemsFtsIds, _ftsMatchedIds) &&
+        _cachedItemsFloorFilter == _selectedFloorFilter &&
+        _cachedItemsOccupancyFilter == _occupancyFilter) {
+      return _cachedVisibleItems!;
+    }
     final queryLower = _searchQuery.toLowerCase();
     final activeFtsIds = _ftsSearchKey == queryLower ? _ftsMatchedIds : null;
     final items = <_MatrixListItem>[];
+    final indexByKey = <Key, int>{};
 
     for (final floor in _snapshot.floors) {
       if (_selectedFloorFilter != null &&
@@ -882,13 +901,25 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
       }
 
       if (visibleRooms.isEmpty) continue;
+      indexByKey[ValueKey('floor-${floor.floorNumber}')] = items.length;
       items.add(_FloorHeaderItem(floor));
       for (var i = 0; i < visibleRooms.length; i++) {
+        indexByKey[ValueKey('room-${visibleRooms[i].roomNumber}')] =
+            items.length;
         items.add(_RoomCardItem(visibleRooms[i], i));
       }
     }
 
-    return items;
+    final result = List<_MatrixListItem>.unmodifiable(items);
+    _cachedItemsSnapshot = _snapshot;
+    _cachedItemsSearchQuery = _searchQuery;
+    _cachedItemsFtsKey = _ftsSearchKey;
+    _cachedItemsFtsIds = _ftsMatchedIds;
+    _cachedItemsFloorFilter = _selectedFloorFilter;
+    _cachedItemsOccupancyFilter = _occupancyFilter;
+    _cachedItemIndexByKey = Map.unmodifiable(indexByKey);
+    _cachedVisibleItems = result;
+    return result;
   }
 
   @override
@@ -1044,6 +1075,7 @@ class _RoomMatrixScreenState extends State<RoomMatrixScreen> {
                   padding: const EdgeInsets.fromLTRB(20, 8, 20, 120),
                   sliver: SliverList.builder(
                     itemCount: visibleItems.length,
+                    findChildIndexCallback: (key) => _cachedItemIndexByKey[key],
                     itemBuilder: (context, index) {
                       final item = visibleItems[index];
                       return switch (item) {

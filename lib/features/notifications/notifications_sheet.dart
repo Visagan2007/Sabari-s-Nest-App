@@ -4,6 +4,7 @@ import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../core/network/app_error_handler.dart';
 import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/app_state_widgets.dart';
 import 'notifications_repository.dart';
@@ -86,7 +87,18 @@ class _NotificationsBellButtonState extends State<NotificationsBellButton> {
     _subscribedUserId = null;
     if (ch != null) {
       try {
-        unawaited(_client.removeChannel(ch));
+        unawaited(
+          _client.removeChannel(ch).then<void>((_) {}).catchError((
+            Object error,
+            StackTrace stack,
+          ) {
+            reportAppError(
+              error,
+              source: 'Notifications realtime cleanup',
+              stackTrace: stack,
+            );
+          }),
+        );
       } catch (_) {}
     }
   }
@@ -314,10 +326,15 @@ class _NotificationsSheetState extends State<NotificationsSheet> {
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 12, 12, 8),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
+            child: SizedBox(
+              width: double.infinity,
+              child: Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 8,
+                runSpacing: 4,
+                children: [
+                  Text(
                     'Notifications',
                     style: TextStyle(
                       fontSize: 18,
@@ -325,125 +342,131 @@ class _NotificationsSheetState extends State<NotificationsSheet> {
                       color: palette.ink900,
                     ),
                   ),
-                ),
-                TextButton(
-                  style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
-                  onPressed: (hasUnread && !_updating) ? _markAllRead : null,
-                  child: const Text('Mark all read'),
-                ),
-              ],
+                  TextButton(
+                    style: TextButton.styleFrom(
+                      minimumSize: const Size(48, 48),
+                    ),
+                    onPressed: (hasUnread && !_updating) ? _markAllRead : null,
+                    child: const Text('Mark all read'),
+                  ),
+                ],
+              ),
             ),
           ),
           const Divider(height: 1),
-          Flexible(
-            child: _loading
-                ? const Center(
-                    child: Padding(
-                      padding: EdgeInsets.all(32),
-                      child: AppLoadingState(label: 'Loading notifications…'),
-                    ),
-                  )
-                : _error != null
-                ? Center(
-                    child: Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: AppFailureView(
-                        error: _error!,
-                        onRetry: _load,
-                        fallback: 'Could not load notifications.',
+          if (_loading)
+            const Flexible(
+              child: Center(
+                child: Padding(
+                  padding: EdgeInsets.all(32),
+                  child: AppLoadingState(label: 'Loading notifications…'),
+                ),
+              ),
+            )
+          else if (_error != null)
+            Flexible(
+              child: Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: AppFailureView(
+                    error: _error!,
+                    onRetry: _load,
+                    fallback: 'Could not load notifications.',
+                  ),
+                ),
+              ),
+            )
+          else if (_items.isEmpty)
+            const Flexible(
+              child: Center(
+                child: Padding(
+                  padding: EdgeInsets.all(32),
+                  child: AppEmptyState(
+                    title: 'No notifications yet',
+                    message: 'Updates on rent, outpasses, and support tickets appear here.',
+                  ),
+                ),
+              ),
+            )
+          else
+            Expanded(
+              child: ListView.separated(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                itemCount: _items.length,
+                separatorBuilder: (_, _) => const Divider(height: 1),
+                itemBuilder: (context, index) {
+                  final item = _items[index];
+                  return InkWell(
+                    onTap: () => _markItemRead(item),
+                    child: Container(
+                      color: item.isRead
+                          ? Colors.transparent
+                          : palette.mint100.withValues(alpha: 0.35),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 20,
+                        vertical: 14,
                       ),
-                    ),
-                  )
-                : _items.isEmpty
-                ? const Center(
-                    child: Padding(
-                      padding: EdgeInsets.all(32),
-                      child: AppEmptyState(
-                        title: 'No notifications yet',
-                        message: 'Updates on rent, outpasses, and support tickets appear here.',
-                      ),
-                    ),
-                  )
-                : ListView.separated(
-                    shrinkWrap: true,
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                    itemCount: _items.length,
-                    separatorBuilder: (_, _) => const Divider(height: 1),
-                    itemBuilder: (context, index) {
-                      final item = _items[index];
-                      return InkWell(
-                        onTap: () => _markItemRead(item),
-                        child: Container(
-                          color: item.isRead
-                              ? Colors.transparent
-                              : palette.mint100.withValues(alpha: 0.35),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 20,
-                            vertical: 14,
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.only(top: 6),
+                            child: Container(
+                              width: 8,
+                              height: 8,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: item.isRead
+                                    ? Colors.transparent
+                                    : palette.brand700,
+                              ),
+                            ),
                           ),
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Padding(
-                                padding: const EdgeInsets.only(top: 6),
-                                child: Container(
-                                  width: 8,
-                                  height: 8,
-                                  decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    color: item.isRead
-                                        ? Colors.transparent
-                                        : palette.brand700,
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  item.title.isEmpty
+                                      ? 'Notification'
+                                      : item.title,
+                                  style: TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: item.isRead
+                                        ? FontWeight.w600
+                                        : FontWeight.w800,
+                                    color: palette.ink900,
                                   ),
                                 ),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      item.title.isEmpty
-                                          ? 'Notification'
-                                          : item.title,
-                                      style: TextStyle(
-                                        fontSize: 14,
-                                        fontWeight: item.isRead
-                                            ? FontWeight.w600
-                                            : FontWeight.w800,
-                                        color: palette.ink900,
-                                      ),
+                                if (item.message.trim().isNotEmpty) ...[
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    item.message,
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      color: palette.ink700,
                                     ),
-                                    if (item.message.trim().isNotEmpty) ...[
-                                      const SizedBox(height: 4),
-                                      Text(
-                                        item.message,
-                                        style: TextStyle(
-                                          fontSize: 13,
-                                          color: palette.ink700,
-                                        ),
-                                      ),
-                                    ],
-                                    const SizedBox(height: 4),
-                                    Text(
-                                      _timeFormat.format(
-                                        item.createdAt.toLocal(),
-                                      ),
-                                      style: TextStyle(
-                                        fontSize: 11,
-                                        color: palette.ink500,
-                                      ),
-                                    ),
-                                  ],
+                                  ),
+                                ],
+                                const SizedBox(height: 4),
+                                Text(
+                                  _timeFormat.format(item.createdAt.toLocal()),
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: palette.ink500,
+                                  ),
                                 ),
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
-                        ),
-                      );
-                    },
-                  ),
-          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
         ],
       ),
     );

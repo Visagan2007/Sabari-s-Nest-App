@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -8,6 +9,59 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+
+class _SpyRealtimeChannel implements RealtimeChannel {
+  @override
+  RealtimeChannel onPostgresChanges({
+    required PostgresChangeEvent event,
+    String? schema,
+    String? table,
+    PostgresChangeFilter? filter,
+    List<PostgresChangeFilter>? filters,
+    List<String>? select,
+    required void Function(PostgresChangePayload payload) callback,
+  }) => this;
+
+  @override
+  RealtimeChannel subscribe([
+    void Function(RealtimeSubscribeStatus status, Object? error)? callback,
+    Duration? timeout,
+  ]) => this;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _FailingRemoveChannelClient implements SupabaseClient {
+  _FailingRemoveChannelClient(this._inner);
+
+  final SupabaseClient _inner;
+  int removeCalls = 0;
+
+  @override
+  GoTrueClient get auth => _inner.auth;
+
+  @override
+  SupabaseQueryBuilder from(String table) => _inner.from(table);
+
+  @override
+  RealtimeChannel channel(
+    String topic, {
+    RealtimeChannelConfig opts = const RealtimeChannelConfig(),
+  }) => _SpyRealtimeChannel();
+
+  @override
+  Future<String> removeChannel(RealtimeChannel channel) {
+    removeCalls++;
+    return Future<String>.error(StateError('removeChannel failed'));
+  }
+
+  @override
+  Future<void> dispose() => _inner.dispose();
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
 
 Map<String, Object?> _notificationRow(
   String id, {
@@ -219,6 +273,111 @@ void main() {
       } finally {
         await tester.pumpWidget(const SizedBox.shrink());
         enabled.dispose();
+        await tester.runAsync(() async {
+          await client.dispose();
+          transport.close();
+        });
+      }
+    },
+  );
+
+  testWidgets(
+    'NotificationsBellButton catches async removeChannel errors cleanly on dispose',
+    (tester) async {
+      final transport = MockClient(
+        (request) async => _response(request, <Object>[]),
+      );
+      late SupabaseClient inner;
+      await tester.runAsync(() async => inner = await _client(transport));
+      final spyClient = _FailingRemoveChannelClient(inner);
+      final zoneErrors = <Object>[];
+
+      try {
+        await runZonedGuarded(() async {
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                appBar: AppBar(
+                  actions: [
+                    NotificationsBellButton(enabled: true, client: spyClient),
+                  ],
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        }, (error, _) => zoneErrors.add(error));
+
+        expect(spyClient.removeCalls, 1);
+        expect(zoneErrors, isEmpty);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await tester.runAsync(() async {
+          await inner.dispose();
+          transport.close();
+        });
+      }
+    },
+  );
+
+  testWidgets(
+    'NotificationsSheet virtualizes long lists without shrinkWrap and fits small high-text-scale viewports',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 480);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final rows = List.generate(
+        40,
+        (i) => _notificationRow(
+          'n-$i',
+          title: 'Notification #$i',
+          message: 'Alert body for notification #$i',
+          isRead: i.isOdd,
+        ),
+      );
+      final transport = MockClient((request) async => _response(request, rows));
+      late SupabaseClient client;
+      await tester.runAsync(() async => client = await _client(transport));
+
+      try {
+        await tester.pumpWidget(
+          MaterialApp(
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context)
+                  .copyWith(textScaler: const TextScaler.linear(2.0)),
+              child: child!,
+            ),
+            home: Scaffold(
+              body: NotificationsSheet(
+                repository: NotificationsRepository(client),
+              ),
+            ),
+          ),
+        );
+        await _waitUntil(
+          tester,
+          () => find.text('Notification #0').evaluate().isNotEmpty,
+        );
+        await tester.pumpAndSettle();
+
+        final listView = tester.widget<ListView>(find.byType(ListView));
+        expect(listView.shrinkWrap, isFalse);
+        expect(find.text('Notification #39'), findsNothing);
+
+        await tester.scrollUntilVisible(
+          find.text('Notification #39'),
+          300,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Notification #39'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
         await tester.runAsync(() async {
           await client.dispose();
           transport.close();

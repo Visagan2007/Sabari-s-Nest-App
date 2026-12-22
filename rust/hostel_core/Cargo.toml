@@ -15,6 +15,7 @@ hostel_shared = { path = "../hostel_shared", features = ["pdf"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
 krilla = { version = "0.8.2", default-features = false }
 rustybuzz = "0.20.1"
+# `encoding_rs` is required by rxing 0.9.4 for QR byte-mode encode/decode (`no_character_set_support` calls `unimplemented!()`).
 rxing = { version = "0.9.4", default-features = false, features = ["decoders", "encoders", "encoding_rs", "qrcode", "oned"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -41,3 +42,14 @@ sqlite3mc-src = "208.0.0"
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(frb_expand)'] }
+
+[package.metadata.wasm-pack.profile.release]
+# Rust 1.100 emits bulk-memory and nontrapping-float-to-int ops by default; enable
+# matching validation flags in wasm-opt while optimizing WASM size with -Oz.
+wasm-opt = [
+  "-Oz",
+  "--enable-bulk-memory",
+  "--enable-bulk-memory-opt",
+  "--enable-nontrapping-float-to-int",
+  "--enable-sign-ext",
+]

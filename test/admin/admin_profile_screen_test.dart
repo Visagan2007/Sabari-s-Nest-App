@@ -125,6 +125,7 @@ void main() {
       final uploads = <String, Uint8List>{};
       final uploadedHeaders = <String, String>{};
       final patchedAvatarUrls = <String>[];
+      var profileGetCount = 0;
       var bridgeCalls = 0;
       var shouldThrow = false;
       var failThumbUpload = false;
@@ -166,6 +167,7 @@ void main() {
             return jsonResponse(request, {'id': adminId});
           }
           if (request.url.path.endsWith('/profiles')) {
+            profileGetCount++;
             return jsonResponse(request, {
               'name': 'Warden Meera',
               'phone': '9876543210',
@@ -253,6 +255,7 @@ void main() {
           Uri.parse(patchedAvatarUrls.last).queryParameters,
           isNot(contains('has_thumb')),
         );
+        expect(profileGetCount, 1);
       } finally {
         await closeSupabase(tester, transport);
       }
@@ -263,6 +266,7 @@ void main() {
     'AdminProfileScreen removeAvatar clears DB avatar_url and removes full and thumb files from Storage',
     (tester) async {
       final storageDeletes = <http.Request>[];
+      var profileGetCount = 0;
       var avatarUrl = 'https://example.com/${adminId}_avatar.png?has_thumb=1';
       final transport = await initializeSupabase(
         tester,
@@ -281,6 +285,7 @@ void main() {
             ]);
           }
           if (request.url.path.endsWith('/profiles')) {
+            profileGetCount++;
             return jsonResponse(request, {
               'name': 'Warden Meera',
               'phone': '9876543210',
@@ -313,6 +318,7 @@ void main() {
           '${adminId}_avatar_thumb.png',
         ]);
         expect(find.text('Profile photo removed.'), findsOneWidget);
+        expect(profileGetCount, 1);
       } finally {
         await closeSupabase(tester, transport);
       }
@@ -331,25 +337,10 @@ class _FakeAvatarBridge implements HostelRustApi {
   onOptimizePair;
 
   @override
-  bool get isNativeAvailable => false;
-
-  @override
-  bool get isComputeAvailable => true;
-
-  @override
   bool get isOfflineStoreAvailable => false;
 
   @override
   Future<bool> ensureComputeAvailable() async => true;
-
-  @override
-  Future<String> ping() async => 'hostel_core:fake:0.1.0';
-
-  @override
-  Future<Uint8List> optimizeAvatarPng(
-    Uint8List bytes, {
-    int maxDimension = 512,
-  }) async => bytes;
 
   @override
   Future<AvatarAssetPair> optimizeAvatarRgba({
@@ -405,26 +396,11 @@ class _FakeAvatarBridge implements HostelRustApi {
   }) async {}
 
   @override
-  Future<int> upsertOfflineRecords({
-    required String scope,
-    required String collection,
-    required String rowsJson,
-  }) async => 0;
-
-  @override
   Future<int> upsertOfflineRecordsTyped({
     required String scope,
     required String collection,
     required List<OfflineRecordInput> rows,
   }) async => 0;
-
-  @override
-  Future<String> searchOfflineRecords({
-    required String scope,
-    required String collection,
-    required String query,
-    int limit = 20,
-  }) async => '[]';
 
   @override
   Future<List<OfflineRecordHit>> searchOfflineRecordsTyped({

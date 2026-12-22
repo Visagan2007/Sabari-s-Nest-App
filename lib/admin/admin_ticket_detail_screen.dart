@@ -12,6 +12,7 @@ import '../core/theme/app_theme.dart';
 import '../core/theme/motion.dart';
 import '../features/tickets/ticket_activity_panel.dart';
 import '../features/tickets/ticket_comments_panel.dart';
+import '../shared/utils/phone_utils.dart';
 import '../shared/widgets/app_avatar.dart';
 import '../shared/widgets/app_state_widgets.dart';
 
@@ -328,9 +329,8 @@ class _AdminTicketDetailScreenState extends State<AdminTicketDetailScreen> {
   }
 
   Future<void> _callResident(String? phone) async {
-    final clean = phone?.replaceAll(RegExp(r'[^\d+]'), '') ?? '';
-    final digits = clean.replaceAll(RegExp(r'\D'), '');
-    if (digits.isEmpty) {
+    final clean = sanitizeDialPhone(phone);
+    if (clean == null) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('No valid phone number available.')),

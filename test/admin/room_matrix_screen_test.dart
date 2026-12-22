@@ -727,6 +727,110 @@ void main() {
       }
     },
   );
+
+  testWidgets(
+    'memoized visibleItems updates across floor, occupancy, and search filters and survives theme rebuilds',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      await tester.binding.setSurfaceSize(const Size(430, 950));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final transport = MockClient((request) async {
+        final path = request.url.path;
+        if (path.endsWith('/profiles')) {
+          return jsonResponse(request, [
+            {'id': 'u1', 'name': 'Asha', 'room_no': 'F1', 'bed_no': '1'},
+            {'id': 'u2', 'name': 'Bala', 'room_no': 'F1', 'bed_no': '2'},
+          ]);
+        }
+        if (path.endsWith('/rooms')) {
+          return jsonResponse(request, [
+            {'id': 'rm-1', 'floor_number': 1, 'room_number': 'F1'},
+            {'id': 'rm-2', 'floor_number': 2, 'room_number': 'S1'},
+          ]);
+        }
+        if (path.endsWith('/beds')) {
+          return jsonResponse(request, [
+            {'id': 'b1', 'room_id': 'rm-1', 'bed_identifier': '1'},
+            {'id': 'b2', 'room_id': 'rm-1', 'bed_identifier': '2'},
+            {'id': 'b3', 'room_id': 'rm-2', 'bed_identifier': '1'},
+          ]);
+        }
+        return jsonResponse(request, <Object>[]);
+      });
+
+      await tester.runAsync(() async {
+        await Supabase.initialize(
+          url: 'https://example.supabase.co',
+          publishableKey: 'sb_publishable_test',
+          httpClient: transport,
+          postgrestOptions: const PostgrestClientOptions(retryEnabled: false),
+          authOptions: const FlutterAuthClientOptions(
+            autoRefreshToken: false,
+            persistSession: false,
+            detectSessionInUri: false,
+          ),
+          realtimeClientOptions: RealtimeClientOptions(
+            transport: (_, _) => throw StateError('Realtime disabled in test'),
+            disconnectOnEmptyChannelsAfter: Duration.zero,
+          ),
+        );
+      });
+
+      final bus = AdminActionsBus.forTesting(
+        subscribeTimeout: const Duration(milliseconds: 50),
+      );
+      final themeMode = ValueNotifier<ThemeMode>(ThemeMode.light);
+      addTearDown(themeMode.dispose);
+
+      try {
+        await tester.pumpWidget(
+          ValueListenableBuilder<ThemeMode>(
+            valueListenable: themeMode,
+            builder: (context, mode, _) => MaterialApp(
+              themeMode: mode,
+              theme: buildAppTheme(Brightness.light),
+              darkTheme: buildAppTheme(Brightness.dark),
+              home: RoomMatrixScreen(adminActionsBus: bus),
+            ),
+          ),
+        );
+        await waitForText(tester, 'Room F1');
+        await tester.pumpAndSettle();
+
+        expect(find.text('Room F1'), findsOneWidget);
+        expect(find.text('Room S1'), findsOneWidget);
+
+        await tester.tap(find.text('All Rooms'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Available Beds').last);
+        await tester.pumpAndSettle();
+        expect(find.text('Room F1'), findsNothing);
+        expect(find.text('Room S1'), findsOneWidget);
+
+        // Unrelated theme rebuild keeps filtered list intact.
+        themeMode.value = ThemeMode.dark;
+        await tester.pumpAndSettle();
+        expect(find.text('Room F1'), findsNothing);
+        expect(find.text('Room S1'), findsOneWidget);
+
+        await tester.tap(find.text('Available Beds'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Full Rooms').last);
+        await tester.pumpAndSettle();
+        expect(find.text('Room F1'), findsOneWidget);
+        expect(find.text('Room S1'), findsNothing);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(() async {
+          await bus.dispose();
+          await Supabase.instance.dispose();
+          transport.close();
+        });
+      }
+    },
+  );
 }
 
 class _RoomMemoryStorage extends FlutterSecureStorage {
@@ -766,25 +870,10 @@ class _RoomOfflineRustApi implements HostelRustApi {
   final Map<String, Map<String, List<OfflineRecordInput>>> records = {};
 
   @override
-  bool get isNativeAvailable => true;
-
-  @override
-  bool get isComputeAvailable => true;
-
-  @override
   bool get isOfflineStoreAvailable => true;
 
   @override
   Future<bool> ensureComputeAvailable() async => true;
-
-  @override
-  Future<String> ping() async => 'hostel_core:fake:0.1.0';
-
-  @override
-  Future<Uint8List> optimizeAvatarPng(
-    Uint8List bytes, {
-    int maxDimension = 512,
-  }) async => bytes;
 
   @override
   Future<AvatarAssetPair> optimizeAvatarRgba({
@@ -838,21 +927,6 @@ class _RoomOfflineRustApi implements HostelRustApi {
     required String hexKey,
     required String accountScope,
   }) async {}
-
-  @override
-  Future<int> upsertOfflineRecords({
-    required String scope,
-    required String collection,
-    required String rowsJson,
-  }) async => 0;
-
-  @override
-  Future<String> searchOfflineRecords({
-    required String scope,
-    required String collection,
-    required String query,
-    int limit = 20,
-  }) async => '[]';
 
   @override
   Future<int> upsertOfflineRecordsTyped({

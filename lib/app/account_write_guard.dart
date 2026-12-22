@@ -35,7 +35,9 @@ class _AccountServiceClient extends http.BaseClient {
     this._inner,
     this._authTimeout,
   ) : _origin = projectUri.origin,
-      _basePath = projectUri.path.replaceFirst(RegExp(r'/+$'), '');
+      _basePath = projectUri.path.replaceFirst(_trailingSlashPattern, '');
+
+  static final RegExp _trailingSlashPattern = RegExp(r'/+$');
 
   final String _origin;
   final String _basePath;

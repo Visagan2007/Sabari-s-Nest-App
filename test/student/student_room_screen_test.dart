@@ -237,11 +237,15 @@ void main() {
         await waitForFinder(tester, find.text('Room F1'));
         await tester.pumpAndSettle();
 
-        // Uses case-insensitive .ilike('room_number', ...) for room lookup.
+        // Uses case-insensitive .ilike('room_number', ...) for room lookup and limits beds.
         final roomReq = requests.firstWhere(
           (r) => r.url.path.endsWith('/rooms'),
         );
         expect(roomReq.url.queryParameters['room_number'], 'ilike.F1');
+        final bedsReq = requests.firstWhere(
+          (r) => r.url.path.endsWith('/beds'),
+        );
+        expect(bedsReq.url.queryParameters['limit'], '50');
 
         // Normalized '01' -> '1'.
         expect(find.text('Your Bed: #1'), findsOneWidget);
@@ -579,6 +583,117 @@ void main() {
         await tester.pump();
         expect(fakeClient.removedChannels, isNotEmpty);
         expect(tester.takeException(), isNull);
+      } finally {
+        await closeSupabase(tester, transport);
+      }
+    },
+  );
+
+  testWidgets(
+    'memoized bed slots survive unrelated rebuilds and update immediately on same-room bed or occupant changes',
+    (tester) async {
+      var myBed = '1';
+      var roommates = <Map<String, Object?>>[
+        {'id': userId, 'name': 'Ananya', 'bed_no': '1'},
+      ];
+
+      final transport = await initializeSupabase(tester, (request) async {
+        final path = request.url.path;
+        if (path.endsWith('/profiles')) {
+          return jsonResponse(request, {
+            'id': userId,
+            'room_no': '101',
+            'bed_no': myBed,
+          });
+        }
+        if (path.endsWith('/rpc/get_my_roommates')) {
+          return jsonResponse(request, roommates);
+        }
+        if (path.endsWith('/rooms')) {
+          return jsonResponse(request, {'id': 'room-101', 'floor_number': 1});
+        }
+        return jsonResponse(request, [
+          {'bed_identifier': '1', 'resident_id': userId},
+          {'bed_identifier': '2', 'resident_id': null},
+        ]);
+      });
+
+      final themeMode = ValueNotifier<ThemeMode>(ThemeMode.light);
+      addTearDown(themeMode.dispose);
+
+      try {
+        await tester.pumpWidget(
+          ValueListenableBuilder<ThemeMode>(
+            valueListenable: themeMode,
+            builder: (context, mode, _) => MaterialApp(
+              themeMode: mode,
+              theme: buildAppTheme(Brightness.light),
+              darkTheme: buildAppTheme(Brightness.dark),
+              home: const StudentRoomScreen(),
+            ),
+          ),
+        );
+        await waitForFinder(tester, find.text('Ananya'));
+
+        // Unrelated theme rebuild keeps identical bed slot layout without stale state.
+        themeMode.value = ThemeMode.dark;
+        await tester.pumpAndSettle();
+        expect(find.text('Ananya'), findsOneWidget);
+        expect(find.text('VACANT'), findsOneWidget);
+
+        // Occupant change refreshes memoized slots.
+        roommates = [
+          {'id': userId, 'name': 'Ananya', 'bed_no': '1'},
+          {'id': 'resident-2', 'name': 'Diya', 'bed_no': '2'},
+        ];
+        myBed = '2';
+        await pullToRefresh(tester);
+        await waitForFinder(tester, find.text('Diya'));
+        expect(find.text('VACANT'), findsNothing);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await closeSupabase(tester, transport);
+      }
+    },
+  );
+
+  testWidgets(
+    'fallback roommates profiles query sets limit=50 when get_my_roommates RPC is absent',
+    (tester) async {
+      String? fallbackProfilesLimit;
+      final transport = await initializeSupabase(tester, (request) async {
+        final path = request.url.path;
+        if (path.endsWith('/profiles')) {
+          if (request.url.queryParameters.containsKey('room_no')) {
+            fallbackProfilesLimit = request.url.queryParameters['limit'];
+            return jsonResponse(request, [
+              {'id': userId, 'name': 'Ananya', 'bed_no': '1'},
+            ]);
+          }
+          return jsonResponse(request, {
+            'id': userId,
+            'room_no': '101',
+            'bed_no': '1',
+          });
+        }
+        if (path.endsWith('/rpc/get_my_roommates')) {
+          return jsonResponse(request, {
+            'code': 'PGRST202',
+            'message': 'Could not find the function',
+          }, status: 404);
+        }
+        if (path.endsWith('/rooms')) {
+          return jsonResponse(request, {'id': 'room-101', 'floor_number': 1});
+        }
+        return jsonResponse(request, [
+          {'bed_identifier': '1', 'resident_id': userId},
+        ]);
+      });
+
+      try {
+        await tester.pumpWidget(const MaterialApp(home: StudentRoomScreen()));
+        await waitForFinder(tester, find.text('Ananya'));
+        expect(fallbackProfilesLimit, '50');
       } finally {
         await closeSupabase(tester, transport);
       }

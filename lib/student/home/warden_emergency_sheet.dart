@@ -7,6 +7,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../core/network/app_error_handler.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/theme/motion.dart';
+import '../../shared/utils/phone_utils.dart';
 import '../../shared/widgets/bouncing_button.dart';
 import 'curfew_policy.dart';
 
@@ -266,7 +267,7 @@ class _EmergencyContactTile extends StatelessWidget {
   final Future<void> Function(String phone) onFallbackCopy;
 
   Future<void> _callOrCopy() async {
-    final sanitized = phone.replaceAll(RegExp(r'[^0-9+]'), '');
+    final sanitized = sanitizeDialPhone(phone) ?? '';
     if (sanitized.isNotEmpty) {
       final uri = Uri(scheme: 'tel', path: sanitized);
       try {

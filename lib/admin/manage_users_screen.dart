@@ -37,6 +37,11 @@ class _ManageUsersScreenState extends State<ManageUsersScreen> {
   OfflineSyncService get _offlineSync =>
       widget.offlineSyncService ?? OfflineSyncService.instance;
   List<Map<String, dynamic>> _users = [];
+  List<Map<String, dynamic>>? _cachedVisibleUsers;
+  List<Map<String, dynamic>>? _cachedUsersSource;
+  String? _cachedSearchQuery;
+  String? _cachedFtsSearchKey;
+  Set<String>? _cachedFtsMatchedIds;
   final _loadState = LoadStateController();
   final _deleteState = LoadStateController();
   final _searchController = TextEditingController();
@@ -390,27 +395,44 @@ class _ManageUsersScreenState extends State<ManageUsersScreen> {
   }
 
   List<Map<String, dynamic>> get _visibleUsers {
-    if (_searchQuery.isEmpty) return _users;
-    final queryLower = _searchQuery.toLowerCase();
-    final activeFtsIds = _ftsSearchKey == queryLower ? _ftsMatchedIds : null;
-    return _users
-        .where((user) {
-          final userId = user['id']?.toString().trim() ?? '';
-          final name = (user['name'] ?? '').toString().toLowerCase();
-          final phone = (user['phone'] ?? '').toString().toLowerCase();
-          final guardianPhone = (user['guardian_phone'] ?? '')
-              .toString()
-              .toLowerCase();
-          final role = (user['role'] ?? '').toString().toLowerCase();
-          return name.contains(queryLower) ||
-              phone.contains(queryLower) ||
-              guardianPhone.contains(queryLower) ||
-              role.contains(queryLower) ||
-              (activeFtsIds != null &&
-                  userId.isNotEmpty &&
-                  activeFtsIds.contains(userId));
-        })
-        .toList(growable: false);
+    if (_cachedVisibleUsers != null &&
+        identical(_cachedUsersSource, _users) &&
+        _cachedSearchQuery == _searchQuery &&
+        _cachedFtsSearchKey == _ftsSearchKey &&
+        identical(_cachedFtsMatchedIds, _ftsMatchedIds)) {
+      return _cachedVisibleUsers!;
+    }
+    final List<Map<String, dynamic>> result;
+    if (_searchQuery.isEmpty) {
+      result = _users;
+    } else {
+      final queryLower = _searchQuery.toLowerCase();
+      final activeFtsIds = _ftsSearchKey == queryLower ? _ftsMatchedIds : null;
+      result = _users
+          .where((user) {
+            final userId = user['id']?.toString().trim() ?? '';
+            final name = (user['name'] ?? '').toString().toLowerCase();
+            final phone = (user['phone'] ?? '').toString().toLowerCase();
+            final guardianPhone = (user['guardian_phone'] ?? '')
+                .toString()
+                .toLowerCase();
+            final role = (user['role'] ?? '').toString().toLowerCase();
+            return name.contains(queryLower) ||
+                phone.contains(queryLower) ||
+                guardianPhone.contains(queryLower) ||
+                role.contains(queryLower) ||
+                (activeFtsIds != null &&
+                    userId.isNotEmpty &&
+                    activeFtsIds.contains(userId));
+          })
+          .toList(growable: false);
+    }
+    _cachedUsersSource = _users;
+    _cachedSearchQuery = _searchQuery;
+    _cachedFtsSearchKey = _ftsSearchKey;
+    _cachedFtsMatchedIds = _ftsMatchedIds;
+    _cachedVisibleUsers = result;
+    return result;
   }
 
   @override

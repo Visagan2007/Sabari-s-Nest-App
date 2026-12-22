@@ -5,6 +5,8 @@
 /// below must be explicitly verified against the hostel's live collection
 /// account before shipping to production (Decision A3).
 abstract final class HostelPaymentConfig {
+  static final RegExp _whitespacePattern = RegExp(r'\s+');
+
   /// Display hostel name on receipts and payment notes.
   static const String hostelName = "Sabari's Nest";
 
@@ -29,7 +31,7 @@ abstract final class HostelPaymentConfig {
   /// Per-room virtual account number, or null before a room is allotted
   /// (the old screen silently fell back to room "204").
   static String? virtualAccountFor(String? roomNo) {
-    final compact = roomNo?.trim().replaceAll(RegExp(r'\s+'), '');
+    final compact = roomNo?.trim().replaceAll(_whitespacePattern, '');
     if (compact == null || compact.isEmpty) return null;
     return 'NEST${compact}A9840';
   }

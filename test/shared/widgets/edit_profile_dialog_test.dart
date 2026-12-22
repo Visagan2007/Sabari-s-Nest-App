@@ -1,5 +1,4 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:hostel_admin/auth/input_validation.dart' as auth_validation;
 import 'package:hostel_admin/shared/utils/input_validation.dart';
 import 'package:hostel_admin/shared/widgets/edit_profile_dialog.dart';
 import 'package:material_ui/material_ui.dart';
@@ -10,14 +9,6 @@ void main() {
     expect(isValidEmailAddress('not-an-email'), isFalse);
     expect(isValidMobileNumber('9876543210'), isTrue);
     expect(isValidMobileNumber('12345'), isFalse);
-    expect(
-      identical(auth_validation.isValidEmailAddress, isValidEmailAddress),
-      isTrue,
-    );
-    expect(
-      identical(auth_validation.isValidMobileNumber, isValidMobileNumber),
-      isTrue,
-    );
   });
 
   testWidgets(

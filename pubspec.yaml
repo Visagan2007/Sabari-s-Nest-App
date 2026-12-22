@@ -26,7 +26,6 @@ dependencies:
   flutter_secure_storage: 11.2.0
   camera: ^0.12.1
   connectivity_plus: 7.3.2
-  animations: ^3.0.0
   flutter_rust_bridge: ^2.13.0
   flutter_rust_bridge_hooks: ^2.13.0
   native_toolchain_rust: ^1.1.2

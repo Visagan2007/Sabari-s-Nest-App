@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:intl/intl.dart';
@@ -11,10 +12,27 @@ class AdminDashboardRepository {
 
   final SupabaseClient _client;
   static const _timeout = Duration(seconds: 15);
+  static final RegExp _whitespacePattern = RegExp(r'\s+');
+  static final DateFormat _isoDateFormat = DateFormat('yyyy-MM-dd');
+  static final DateFormat _monthYearFormat = DateFormat('MMMM yyyy');
 
-  static bool _isMissingSchemaObject(Object error) =>
-      error is PostgrestException &&
-      (error.code == 'PGRST205' || error.code == '42P01');
+  static bool _isMissingSchemaObject(Object error) {
+    if (error is! PostgrestException) return false;
+    if (error.code == 'PGRST205' || error.code == '42P01') return true;
+    if ((error.code == '400' || error.code == '404') &&
+        error.message.trimLeft().startsWith('{')) {
+      try {
+        final decoded = jsonDecode(error.message);
+        if (decoded is Map) {
+          final nestedCode = decoded['code']?.toString();
+          return nestedCode == 'PGRST205' || nestedCode == '42P01';
+        }
+      } on FormatException {
+        return false;
+      }
+    }
+    return false;
+  }
 
   static int _asInt(Object? raw) {
     if (raw is int) return raw;
@@ -41,7 +59,7 @@ class AdminDashboardRepository {
         .timeout(_timeout);
     if (res == null) throw const AppPermissionDeniedException();
     final name = res['name']?.toString().trim() ?? '';
-    return name.isEmpty ? 'Admin' : name.split(RegExp(r'\s+')).first;
+    return name.isEmpty ? 'Admin' : name.split(_whitespacePattern).first;
   }
 
   Future<({int occupiedBeds, int totalBeds})> fetchOccupancy() async {
@@ -94,7 +112,7 @@ class AdminDashboardRepository {
       return (diners: diners, optedOut: optedOut);
     } on PostgrestException catch (error) {
       if (!_isMissingSchemaObject(error)) rethrow;
-      final todayStr = DateFormat('yyyy-MM-dd').format(TimeService.now());
+      final todayStr = _isoDateFormat.format(TimeService.now());
       final results = await Future.wait<Object>([
         _client.from('profiles').count(CountOption.exact).inFilter('role', [
           'student',
@@ -103,7 +121,8 @@ class AdminDashboardRepository {
         _client
             .from('mess_opt_ins')
             .select('resident_id')
-            .eq('opt_in_date', todayStr),
+            .eq('opt_in_date', todayStr)
+            .limit(1000),
       ]).timeout(_timeout);
       final totalResidents = math.max(0, results[0] as int);
       final optInsRes = results[1] as List;
@@ -139,11 +158,12 @@ class AdminDashboardRepository {
       return (collected: collected, pending: pending);
     } on PostgrestException catch (error) {
       if (!_isMissingSchemaObject(error)) rethrow;
-      final currentMonthStr = DateFormat('MMMM yyyy').format(TimeService.now());
+      final currentMonthStr = _monthYearFormat.format(TimeService.now());
       final res = await _client
           .from('rent_ledger')
           .select('amount_due, amount_paid, status')
           .eq('month_year', currentMonthStr)
+          .limit(1000)
           .timeout(_timeout);
       var collectedPaise = 0;
       var pendingPaise = 0;

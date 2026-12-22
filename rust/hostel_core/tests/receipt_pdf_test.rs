@@ -58,29 +58,38 @@ fn decoded_pdf_streams(pdf: &[u8]) -> Vec<String> {
     streams
 }
 
-fn count_filled_rect_ops(streams: &[String]) -> usize {
-    let mut count = 0usize;
+fn filled_rect_and_draw_counts(streams: &[String]) -> (usize, usize) {
+    let mut rect_count = 0usize;
+    let mut draw_count = 0usize;
     for stream in streams {
         if stream.contains("beginbfchar") || stream.contains("beginbfrange") {
             continue;
         }
-        let tokens: Vec<&str> = stream.split_whitespace().collect();
         let mut in_text = false;
-        for pair in tokens.windows(2) {
-            match pair[0] {
+        let mut pending_subpaths = 0usize;
+        for token in stream.split_whitespace() {
+            match token {
                 "BT" => in_text = true,
                 "ET" => in_text = false,
+                _ if in_text => {}
+                "re" | "h" => pending_subpaths += 1,
+                "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" => {
+                    if pending_subpaths > 0 {
+                        rect_count += pending_subpaths;
+                        draw_count += 1;
+                        pending_subpaths = 0;
+                    }
+                }
+                "S" | "s" | "n" => pending_subpaths = 0,
                 _ => {}
-            }
-            if !in_text
-                && ((pair[0] == "h" && (pair[1] == "f" || pair[1] == "f*"))
-                    || (pair[0] == "re" && (pair[1] == "f" || pair[1] == "f*" || pair[1] == "B")))
-            {
-                count += 1;
             }
         }
     }
-    count
+    (rect_count, draw_count)
+}
+
+fn count_filled_rect_ops(streams: &[String]) -> usize {
+    filled_rect_and_draw_counts(streams).0
 }
 
 fn paid_itemized_payload() -> serde_json::Value {
@@ -201,10 +210,14 @@ async fn overdue_consolidated_invoice_embeds_qr_vector_geometry() {
     assert_eq!(unicode_maps.len(), 2);
     assert!(unicode_maps.iter().all(|s| s.contains("<20B9>")));
 
-    let rect_ops = count_filled_rect_ops(&streams);
+    let (rect_ops, fill_draws) = filled_rect_and_draw_counts(&streams);
     assert!(
         rect_ops > 20,
         "overdue invoice with qr_data must emit vector QR rectangles, got {rect_ops}"
+    );
+    assert_eq!(
+        fill_draws, 2,
+        "QR geometry should emit 1 background fill + 1 compound dark path draw, got {fill_draws}"
     );
 }
 

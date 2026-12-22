@@ -6,6 +6,8 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/theme/motion.dart';
 import 'barcode_painter.dart';
 
+final Barcode _qrBarcode = Barcode.qrCode();
+
 /// Displays a high-contrast, full-screen scannable QR code modal.
 ///
 /// Renders pure `#000000` modules on a `#FFFFFF` card with a generous quiet
@@ -101,7 +103,7 @@ Future<void> showExpandedQrDialog(
                         key: const ValueKey('expanded-qr-code'),
                         painter: EncodedBarcodePainter(
                           data: data,
-                          barcode: Barcode.qrCode(),
+                          barcode: _qrBarcode,
                           color: Colors.black,
                         ),
                       ),

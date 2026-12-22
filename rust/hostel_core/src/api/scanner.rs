@@ -1,10 +1,10 @@
-use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 
 use rxing::common::HybridBinarizer;
-use rxing::{
-    BarcodeFormat, BinaryBitmap, DecodeHints, Luma8LuminanceSource, MultiFormatReader, Reader,
-};
+use rxing::oned::Code128Reader;
+use rxing::qrcode::QRCodeReader;
+use rxing::{BarcodeFormat, BinaryBitmap, DecodeHints, Luma8LuminanceSource, Reader};
 
 const MAX_FRAME_DIMENSION: u32 = 4096;
 const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
@@ -12,6 +12,22 @@ const MAX_BGRA_FRAME_BYTES: usize = 64 * 1024 * 1024;
 const TRY_HARDER_INTERVAL: u64 = 3;
 
 static MISS_COUNTER: AtomicU64 = AtomicU64::new(0);
+static FAST_HINTS: OnceLock<DecodeHints> = OnceLock::new();
+static HARDER_HINTS: OnceLock<DecodeHints> = OnceLock::new();
+
+fn cached_hints(try_harder: bool) -> &'static DecodeHints {
+    if try_harder {
+        HARDER_HINTS.get_or_init(|| DecodeHints {
+            TryHarder: Some(true),
+            ..DecodeHints::default()
+        })
+    } else {
+        FAST_HINTS.get_or_init(|| DecodeHints {
+            TryHarder: Some(false),
+            ..DecodeHints::default()
+        })
+    }
+}
 
 /// Axis-aligned pixel crop rectangle within a camera frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,19 +86,16 @@ fn pack_luma_rows(
 
 fn decode_with_hints(
     bitmap: &mut BinaryBitmap<HybridBinarizer<Luma8LuminanceSource>>,
+    qr_reader: &mut QRCodeReader,
+    code128_reader: &mut Code128Reader,
     try_harder: bool,
 ) -> Option<DecodedBarcodeFrame> {
-    let mut reader = MultiFormatReader::default();
-    let hints = DecodeHints {
-        PossibleFormats: Some(HashSet::from([
-            BarcodeFormat::QR_CODE,
-            BarcodeFormat::CODE_128,
-        ])),
-        TryHarder: Some(try_harder),
-        ..DecodeHints::default()
-    };
+    let hints = cached_hints(try_harder);
 
-    let result = reader.decode_with_hints(bitmap, &hints).ok()?;
+    let result = qr_reader
+        .decode_with_hints(bitmap, hints)
+        .or_else(|_| code128_reader.decode_with_hints(bitmap, hints))
+        .ok()?;
     let format = map_supported_format(result.getBarcodeFormat())?;
     let raw_text = result.getText().to_string();
     if raw_text.is_empty() {
@@ -183,14 +196,20 @@ fn decode_packed_luma(
         .map_err(|err| format!("Invalid luminance frame: {err}"))?;
     let binarizer = HybridBinarizer::new(source);
     let mut bitmap = BinaryBitmap::new(binarizer);
+    let mut qr_reader = QRCodeReader;
+    let mut code128_reader = Code128Reader;
 
-    if let Some(decoded) = decode_with_hints(&mut bitmap, false) {
+    if let Some(decoded) =
+        decode_with_hints(&mut bitmap, &mut qr_reader, &mut code128_reader, false)
+    {
         return Ok(Some(decoded));
     }
 
     let miss_index = MISS_COUNTER.fetch_add(1, Ordering::Relaxed);
     if miss_index.is_multiple_of(TRY_HARDER_INTERVAL) {
-        if let Some(decoded) = decode_with_hints(&mut bitmap, true) {
+        if let Some(decoded) =
+            decode_with_hints(&mut bitmap, &mut qr_reader, &mut code128_reader, true)
+        {
             return Ok(Some(decoded));
         }
     }

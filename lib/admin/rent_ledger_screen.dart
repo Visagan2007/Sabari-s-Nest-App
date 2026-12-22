@@ -39,7 +39,24 @@ class RentLedgerScreen extends StatefulWidget {
   State<RentLedgerScreen> createState() => _RentLedgerScreenState();
 }
 
+sealed class _RentLedgerListItem {
+  const _RentLedgerListItem();
+}
+
+final class _RentFloorHeaderItem extends _RentLedgerListItem {
+  const _RentFloorHeaderItem(this.floor);
+  final String floor;
+}
+
+final class _RentRoomCardItem extends _RentLedgerListItem {
+  const _RentRoomCardItem(this.floor, this.roomNo, this.residents);
+  final String floor;
+  final String roomNo;
+  final List<Map<String, dynamic>> residents;
+}
+
 class _RentLedgerScreenState extends State<RentLedgerScreen> {
+  static final _monthYearFormat = DateFormat('MMMM yyyy');
   final _supabase = Supabase.instance.client;
   OfflineSyncService get _offlineSync =>
       widget.offlineSyncService ?? OfflineSyncService.instance;
@@ -69,9 +86,10 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
   StreamSubscription<AdminAction>? _adminSub;
 
   List<Map<String, dynamic>> _residents = [];
-  final Map<String, Map<String, dynamic>> _currentMonthInvoices = {};
+  Map<String, Map<String, dynamic>> _currentMonthInvoices = const {};
+  int _ledgerDataVersion = 0;
   DateTime _selectedDate = TimeService.now();
-  String get _currentMonthStr => DateFormat('MMMM yyyy').format(_selectedDate);
+  String get _currentMonthStr => _monthYearFormat.format(_selectedDate);
   bool get _isCurrentMonth {
     final now = TimeService.now();
     return _selectedDate.year == now.year && _selectedDate.month == now.month;
@@ -86,6 +104,20 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
   int _ftsRevision = 0;
   String _selectedStatusFilter = 'all';
   String _selectedFloor = 'All';
+
+  int? _cachedBaseDataVersion;
+  List<String> _cachedAvailableFloors = const ['All'];
+  RentLedgerSummary? _cachedSummary;
+
+  int? _cachedFilteredDataVersion;
+  String? _cachedFilteredMonthStr;
+  String? _cachedFilteredSearchQuery;
+  String? _cachedFilteredFtsKey;
+  Set<String>? _cachedFilteredFtsIds;
+  String? _cachedFilteredFloor;
+  String? _cachedFilteredStatus;
+  List<_RentLedgerListItem> _cachedLedgerItems = const [];
+  Map<Key, int> _cachedLedgerIndexByKey = const {};
 
   @override
   void initState() {
@@ -263,9 +295,8 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
         }
         _isShowingOfflineSnapshot = false;
         _residents = result.residents;
-        _currentMonthInvoices
-          ..clear()
-          ..addAll(result.invoicesByResidentId);
+        _currentMonthInvoices = Map.unmodifiable(result.invoicesByResidentId);
+        _ledgerDataVersion++;
       });
       _loadState.succeed(empty: _residents.isEmpty);
       if (scope != null) {
@@ -378,9 +409,8 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
         _isShowingOfflineSnapshot = true;
         _requiresFinanceRefresh = true;
         _residents = residents;
-        _currentMonthInvoices
-          ..clear()
-          ..addAll(invoices);
+        _currentMonthInvoices = Map.unmodifiable(invoices);
+        _ledgerDataVersion++;
       });
       _loadState.succeed(empty: _residents.isEmpty);
       return true;
@@ -775,7 +805,11 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
     });
   }
 
-  List<String> get _availableFloors {
+  void _ensureBaseLedgerCache() {
+    if (_cachedBaseDataVersion == _ledgerDataVersion &&
+        _cachedSummary != null) {
+      return;
+    }
     final floorSet = <String>{};
     for (final resident in _residents) {
       final room = (resident['room_no'] ?? '').toString().trim();
@@ -785,68 +819,116 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
     }
     final sorted = floorSet.toList()
       ..sort((a, b) => rentFloorRank(a).compareTo(rentFloorRank(b)));
-    return ['All', ...sorted];
+    _cachedAvailableFloors = List.unmodifiable(['All', ...sorted]);
+    _cachedSummary = RentLedgerSummary.compute(
+      residents: _residents,
+      invoicesByResidentId: _currentMonthInvoices,
+    );
+    _cachedBaseDataVersion = _ledgerDataVersion;
+  }
+
+  List<String> get _availableFloors {
+    _ensureBaseLedgerCache();
+    return _cachedAvailableFloors;
+  }
+
+  RentLedgerSummary get _summary {
+    _ensureBaseLedgerCache();
+    return _cachedSummary!;
+  }
+
+  void _ensureFilteredLedgerCache() {
+    final monthStr = _currentMonthStr;
+    if (_cachedFilteredDataVersion == _ledgerDataVersion &&
+        _cachedFilteredMonthStr == monthStr &&
+        _cachedFilteredSearchQuery == _searchQuery &&
+        _cachedFilteredFtsKey == _ftsSearchKey &&
+        identical(_cachedFilteredFtsIds, _ftsMatchedIds) &&
+        _cachedFilteredFloor == _selectedFloor &&
+        _cachedFilteredStatus == _selectedStatusFilter) {
+      return;
+    }
+
+    final activeFtsIds = _ftsSearchKey == '$monthStr\n$_searchQuery'
+        ? _ftsMatchedIds
+        : null;
+    final floorRoomMap = <String, Map<String, List<Map<String, dynamic>>>>{};
+    for (final r in _residents) {
+      final residentId = (r['id'] ?? '').toString().trim();
+      final name = (r['name'] ?? '').toString().toLowerCase();
+      final room = (r['room_no'] ?? '').toString().toLowerCase();
+      final bed = rentBedLabel(r['bed_no']).toLowerCase();
+      final rawBed = (r['bed_no'] ?? '').toString().toLowerCase();
+      final invoice = residentId.isEmpty
+          ? null
+          : _currentMonthInvoices[residentId];
+      final metrics = RentInvoiceMetrics.fromRow(invoice);
+
+      if (_searchQuery.isNotEmpty) {
+        final matches =
+            name.contains(_searchQuery) ||
+            room.contains(_searchQuery) ||
+            bed.contains(_searchQuery) ||
+            rawBed.contains(_searchQuery) ||
+            (activeFtsIds != null && activeFtsIds.contains(residentId));
+        if (!matches) continue;
+      }
+
+      if (_selectedFloor != 'All') {
+        final residentFloor = rentFloorForRoom(r['room_no']?.toString());
+        if (residentFloor != _selectedFloor) continue;
+      }
+
+      if (_selectedStatusFilter == 'paid') {
+        if (!metrics.hasInvoice || !metrics.isPaid) continue;
+      } else if (_selectedStatusFilter == 'pending') {
+        if (!metrics.hasInvoice || metrics.isPaid) continue;
+      } else if (_selectedStatusFilter == 'unbilled') {
+        if (metrics.hasInvoice) continue;
+      }
+
+      final rawRoom = (r['room_no'] ?? '').toString().trim();
+      final roomNo = rawRoom.isEmpty ? 'Unassigned' : rawRoom;
+      final floorNo = rentFloorForRoom(roomNo);
+      floorRoomMap.putIfAbsent(floorNo, () => {});
+      floorRoomMap[floorNo]!.putIfAbsent(roomNo, () => []).add(r);
+    }
+
+    final sortedFloors = floorRoomMap.keys.toList()
+      ..sort((a, b) => rentFloorRank(a).compareTo(rentFloorRank(b)));
+    final items = <_RentLedgerListItem>[];
+    final indexByKey = <Key, int>{};
+    for (final floor in sortedFloors) {
+      indexByKey[ValueKey('floor-$floor')] = items.length;
+      items.add(_RentFloorHeaderItem(floor));
+      final rooms = floorRoomMap[floor]!;
+      final sortedRooms = rooms.keys.toList()..sort();
+      for (final room in sortedRooms) {
+        indexByKey[ValueKey('room-$floor-$room')] = items.length;
+        items.add(
+          _RentRoomCardItem(floor, room, List.unmodifiable(rooms[room]!)),
+        );
+      }
+    }
+
+    _cachedLedgerItems = List.unmodifiable(items);
+    _cachedLedgerIndexByKey = Map.unmodifiable(indexByKey);
+    _cachedFilteredDataVersion = _ledgerDataVersion;
+    _cachedFilteredMonthStr = monthStr;
+    _cachedFilteredSearchQuery = _searchQuery;
+    _cachedFilteredFtsKey = _ftsSearchKey;
+    _cachedFilteredFtsIds = _ftsMatchedIds;
+    _cachedFilteredFloor = _selectedFloor;
+    _cachedFilteredStatus = _selectedStatusFilter;
   }
 
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
-    final summary = RentLedgerSummary.compute(
-      residents: _residents,
-      invoicesByResidentId: _currentMonthInvoices,
-    );
-
-    final activeFtsIds = _ftsSearchKey == '$_currentMonthStr\n$_searchQuery'
-        ? _ftsMatchedIds
-        : null;
-    final filteredResidents = _residents
-        .where((r) {
-          final residentId = (r['id'] ?? '').toString().trim();
-          final name = (r['name'] ?? '').toString().toLowerCase();
-          final room = (r['room_no'] ?? '').toString().toLowerCase();
-          final bed = rentBedLabel(r['bed_no']).toLowerCase();
-          final rawBed = (r['bed_no'] ?? '').toString().toLowerCase();
-          final invoice = residentId.isEmpty
-              ? null
-              : _currentMonthInvoices[residentId];
-          final metrics = RentInvoiceMetrics.fromRow(invoice);
-
-          if (_searchQuery.isNotEmpty) {
-            final matches =
-                name.contains(_searchQuery) ||
-                room.contains(_searchQuery) ||
-                bed.contains(_searchQuery) ||
-                rawBed.contains(_searchQuery) ||
-                (activeFtsIds != null && activeFtsIds.contains(residentId));
-            if (!matches) return false;
-          }
-
-          if (_selectedFloor != 'All') {
-            final residentFloor = rentFloorForRoom(r['room_no']?.toString());
-            if (residentFloor != _selectedFloor) return false;
-          }
-
-          if (_selectedStatusFilter == 'paid') {
-            return metrics.hasInvoice && metrics.isPaid;
-          } else if (_selectedStatusFilter == 'pending') {
-            return metrics.hasInvoice && !metrics.isPaid;
-          } else if (_selectedStatusFilter == 'unbilled') {
-            return !metrics.hasInvoice;
-          }
-          return true;
-        })
-        .toList(growable: false);
-
-    final floorRoomMap = <String, Map<String, List<Map<String, dynamic>>>>{};
-    for (final resident in filteredResidents) {
-      final rawRoom = (resident['room_no'] ?? '').toString().trim();
-      final roomNo = rawRoom.isEmpty ? 'Unassigned' : rawRoom;
-      final floorNo = rentFloorForRoom(roomNo);
-      floorRoomMap.putIfAbsent(floorNo, () => {});
-      floorRoomMap[floorNo]!.putIfAbsent(roomNo, () => []).add(resident);
-    }
-    final sortedFloors = floorRoomMap.keys.toList()
-      ..sort((a, b) => rentFloorRank(a).compareTo(rentFloorRank(b)));
+    final summary = _summary;
+    _ensureFilteredLedgerCache();
+    final ledgerItems = _cachedLedgerItems;
+    final ledgerIndexByKey = _cachedLedgerIndexByKey;
 
     return Scaffold(
       backgroundColor: palette.surface,
@@ -1085,7 +1167,7 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
                               subtitle: 'Residents will appear here once allocated rooms.',
                             ),
                           )
-                        else if (filteredResidents.isEmpty)
+                        else if (ledgerItems.isEmpty)
                           const SliverToBoxAdapter(
                             child: _RentLedgerEmptyState(
                               icon: Icons.search_off_rounded,
@@ -1096,64 +1178,64 @@ class _RentLedgerScreenState extends State<RentLedgerScreen> {
                         else
                           SliverPadding(
                             padding: const EdgeInsets.fromLTRB(20, 0, 20, 140),
-                            sliver: SliverList(
-                              delegate: SliverChildBuilderDelegate((
-                                context,
-                                floorIndex,
-                              ) {
-                                final floor = sortedFloors[floorIndex];
-                                final rooms = floorRoomMap[floor]!;
-                                final sortedRooms = rooms.keys.toList()..sort();
-
-                                return Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Padding(
-                                      padding: const EdgeInsets.only(
-                                        top: 14,
-                                        bottom: 8,
-                                        left: 4,
-                                      ),
-                                      child: Row(
-                                        children: [
-                                          Container(
-                                            width: 4,
-                                            height: 16,
-                                            decoration: BoxDecoration(
-                                              color: palette.brand700,
-                                              borderRadius:
-                                                  BorderRadius.circular(4),
+                            sliver: SliverList.builder(
+                              itemCount: ledgerItems.length,
+                              findChildIndexCallback: (key) =>
+                                  ledgerIndexByKey[key],
+                              itemBuilder: (context, index) {
+                                final item = ledgerItems[index];
+                                return switch (item) {
+                                  _RentFloorHeaderItem(:final floor) => Padding(
+                                    key: ValueKey('floor-$floor'),
+                                    padding: const EdgeInsets.only(
+                                      top: 14,
+                                      bottom: 8,
+                                      left: 4,
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        Container(
+                                          width: 4,
+                                          height: 16,
+                                          decoration: BoxDecoration(
+                                            color: palette.brand700,
+                                            borderRadius: BorderRadius.circular(
+                                              4,
                                             ),
                                           ),
-                                          const SizedBox(width: 8),
-                                          Text(
-                                            floor.toUpperCase(),
-                                            style: TextStyle(
-                                              fontSize: 14,
-                                              fontWeight: FontWeight.w800,
-                                              letterSpacing: 0.8,
-                                              color: palette.brand700,
-                                            ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Text(
+                                          floor.toUpperCase(),
+                                          style: TextStyle(
+                                            fontSize: 14,
+                                            fontWeight: FontWeight.w800,
+                                            letterSpacing: 0.8,
+                                            color: palette.brand700,
                                           ),
-                                        ],
-                                      ),
+                                        ),
+                                      ],
                                     ),
-                                    ...sortedRooms.map(
-                                      (room) => RentRoomCard(
-                                        roomNo: room,
-                                        residentsInRoom: rooms[room]!,
-                                        invoicesByResidentId:
-                                            _currentMonthInvoices,
-                                        actionsDisabled: _financeDisabled,
-                                        onAddRent: _generateInvoiceForUser,
-                                        onEditFinances: _editFinances,
-                                        onMarkPaid: _markAsPaid,
-                                        onRecordPayment: _recordPayment,
-                                      ),
+                                  ),
+                                  _RentRoomCardItem(
+                                    :final floor,
+                                    :final roomNo,
+                                    :final residents,
+                                  ) =>
+                                    RentRoomCard(
+                                      key: ValueKey('room-$floor-$roomNo'),
+                                      roomNo: roomNo,
+                                      residentsInRoom: residents,
+                                      invoicesByResidentId:
+                                          _currentMonthInvoices,
+                                      actionsDisabled: _financeDisabled,
+                                      onAddRent: _generateInvoiceForUser,
+                                      onEditFinances: _editFinances,
+                                      onMarkPaid: _markAsPaid,
+                                      onRecordPayment: _recordPayment,
                                     ),
-                                  ],
-                                );
-                              }, childCount: sortedFloors.length),
+                                };
+                              },
                             ),
                           ),
                       ],

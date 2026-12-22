@@ -104,6 +104,8 @@ const List<TicketPreset> ticketPresets = [
   ),
 ];
 
+final RegExp _nonAlphaNumLowerPattern = RegExp(r'[^a-z0-9]');
+
 String? nonEmptyTicketText(Object? value) {
   final text = value?.toString().trim() ?? '';
   return text.isEmpty ? null : text;
@@ -114,14 +116,14 @@ Map<String, dynamic>? matchPresetCategory(
   List<Map<String, dynamic>> categories,
 ) {
   final keyword = preset.categoryKeyword.toLowerCase();
-  final compactKeyword = keyword.replaceAll(RegExp(r'[^a-z0-9]'), '');
+  final compactKeyword = keyword.replaceAll(_nonAlphaNumLowerPattern, '');
   for (final cat in categories) {
     final name = (cat['name'] ?? '').toString().trim().toLowerCase();
     if (name == keyword) return cat;
   }
   for (final cat in categories) {
     final name = (cat['name'] ?? '').toString().trim().toLowerCase();
-    final compactName = name.replaceAll(RegExp(r'[^a-z0-9]'), '');
+    final compactName = name.replaceAll(_nonAlphaNumLowerPattern, '');
     if (name.contains(keyword) ||
         (compactKeyword.isNotEmpty && compactName.contains(compactKeyword))) {
       return cat;

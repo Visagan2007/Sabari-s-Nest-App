@@ -327,6 +327,124 @@ void main() {
       }
     },
   );
+
+  testWidgets(
+    'cached visibleUsers updates on search, clear, and unrelated theme rebuilds',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      await tester.binding.setSurfaceSize(const Size(430, 950));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final transport = MockClient((request) async {
+        if (request.url.path.endsWith('/profiles')) {
+          return http.Response(
+            jsonEncode([
+              {
+                'id': 'u-1',
+                'name': 'Asha Devi',
+                'phone': '9876543210',
+                'guardian_phone': '9123456789',
+                'role': 'student',
+              },
+              {
+                'id': 'u-2',
+                'name': 'Vikram Seth',
+                'phone': '9000011111',
+                'guardian_phone': '9000022222',
+                'role': 'professional',
+              },
+            ]),
+            200,
+            headers: {'content-type': 'application/json'},
+            request: request,
+          );
+        }
+        return http.Response(jsonEncode(<Object>[]), 200);
+      });
+
+      await tester.runAsync(() async {
+        await Supabase.initialize(
+          url: 'https://example.supabase.co',
+          publishableKey: 'sb_publishable_test',
+          httpClient: transport,
+          postgrestOptions: const PostgrestClientOptions(retryEnabled: false),
+          authOptions: const FlutterAuthClientOptions(
+            autoRefreshToken: false,
+            persistSession: false,
+            detectSessionInUri: false,
+          ),
+          realtimeClientOptions: RealtimeClientOptions(
+            transport: (_, _) => throw StateError('Realtime disabled in test'),
+            disconnectOnEmptyChannelsAfter: Duration.zero,
+          ),
+        );
+      });
+
+      final bus = AdminActionsBus.forTesting(
+        subscribeTimeout: const Duration(milliseconds: 50),
+      );
+      final themeMode = ValueNotifier<ThemeMode>(ThemeMode.light);
+      addTearDown(themeMode.dispose);
+
+      try {
+        await tester.pumpWidget(
+          ValueListenableBuilder<ThemeMode>(
+            valueListenable: themeMode,
+            builder: (context, mode, _) => MaterialApp(
+              themeMode: mode,
+              theme: buildAppTheme(Brightness.light),
+              darkTheme: buildAppTheme(Brightness.dark),
+              home: ManageUsersScreen(adminActionsBus: bus),
+            ),
+          ),
+        );
+        await waitForText(tester, 'Asha Devi');
+        await tester.pumpAndSettle();
+
+        expect(
+          tester
+              .widget<CustomScrollView>(find.byType(CustomScrollView))
+              .semanticChildCount,
+          2,
+        );
+
+        await tester.enterText(find.byType(TextField).first, 'Vikram');
+        await tester.pumpAndSettle();
+        expect(find.text('Vikram Seth'), findsOneWidget);
+        expect(find.text('Asha Devi'), findsNothing);
+        expect(
+          tester
+              .widget<CustomScrollView>(find.byType(CustomScrollView))
+              .semanticChildCount,
+          1,
+        );
+
+        // Unrelated rebuild keeps filtered view intact.
+        themeMode.value = ThemeMode.dark;
+        await tester.pumpAndSettle();
+        expect(find.text('Vikram Seth'), findsOneWidget);
+        expect(find.text('Asha Devi'), findsNothing);
+
+        await tester.tap(find.byTooltip('Clear search'));
+        await tester.pumpAndSettle();
+        expect(find.text('Asha Devi'), findsOneWidget);
+        expect(
+          tester
+              .widget<CustomScrollView>(find.byType(CustomScrollView))
+              .semanticChildCount,
+          2,
+        );
+        expect(tester.takeException(), isNull);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(() async {
+          await bus.dispose();
+          await Supabase.instance.dispose();
+          transport.close();
+        });
+      }
+    },
+  );
 }
 
 class _UsersMemoryStorage extends FlutterSecureStorage {
@@ -366,25 +484,10 @@ class _UsersOfflineRustApi implements HostelRustApi {
   final Map<String, Map<String, List<OfflineRecordInput>>> records = {};
 
   @override
-  bool get isNativeAvailable => true;
-
-  @override
-  bool get isComputeAvailable => true;
-
-  @override
   bool get isOfflineStoreAvailable => true;
 
   @override
   Future<bool> ensureComputeAvailable() async => true;
-
-  @override
-  Future<String> ping() async => 'hostel_core:fake:0.1.0';
-
-  @override
-  Future<Uint8List> optimizeAvatarPng(
-    Uint8List bytes, {
-    int maxDimension = 512,
-  }) async => bytes;
 
   @override
   Future<AvatarAssetPair> optimizeAvatarRgba({
@@ -438,21 +541,6 @@ class _UsersOfflineRustApi implements HostelRustApi {
     required String hexKey,
     required String accountScope,
   }) async {}
-
-  @override
-  Future<int> upsertOfflineRecords({
-    required String scope,
-    required String collection,
-    required String rowsJson,
-  }) async => 0;
-
-  @override
-  Future<String> searchOfflineRecords({
-    required String scope,
-    required String collection,
-    required String query,
-    int limit = 20,
-  }) async => '[]';
 
   @override
   Future<int> upsertOfflineRecordsTyped({

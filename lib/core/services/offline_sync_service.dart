@@ -802,8 +802,4 @@ class OfflineSyncService {
       reportAppError(error, source: 'Offline scope wipe', stackTrace: stack);
     }
   }
-
-  /// Best-effort wipe hook for sign-out cleanup that ensures persisted
-  /// SQLCipher scope data is wiped without activating the target scope.
-  Future<void> wipeScopeIfInitialized(String scope) => wipeScope(scope);
 }

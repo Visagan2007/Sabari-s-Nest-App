@@ -43,6 +43,7 @@ class StudentHomeScreen extends StatefulWidget {
 
 class _StudentHomeScreenState extends State<StudentHomeScreen> {
   static const _mealCacheKey = 'home.meals';
+  static final _whitespacePattern = RegExp(r'\s+');
   static const _mealTypes = {'breakfast', 'lunch', 'dinner'};
   static final _isoDateFormat = DateFormat('yyyy-MM-dd');
 
@@ -138,7 +139,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
     final fullName = name?.trim() ?? '';
     _firstName = fullName.isEmpty
         ? 'Student'
-        : fullName.split(RegExp(r'\s+')).first;
+        : fullName.split(_whitespacePattern).first;
     final trimmedRoom = room?.trim() ?? '';
     final trimmedBed = bed?.trim() ?? '';
     _roomNo = trimmedRoom.isEmpty ? null : trimmedRoom;
@@ -392,6 +393,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
             .select('meal_type')
             .eq('resident_id', session.user.id)
             .eq('opt_in_date', date)
+            .limit(10)
             .retry(enabled: false);
         return {
           for (final row in rows)

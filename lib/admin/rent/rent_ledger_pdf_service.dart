@@ -68,6 +68,10 @@ class RentLedgerPdfService {
   RentLedgerPdfService._();
 
   static const String _hostelTitle = "Sabari's Nest Hostel";
+  static final DateFormat _generatedAtFormat = DateFormat(
+    'dd MMM yyyy, hh:mm a',
+  );
+  static final RegExp _nonAlphaNumPattern = RegExp(r'[^a-z0-9]+');
 
   /// Resident count above which single-month exports delegate to Rust (all non-empty native exports).
   static const int rustBulkThreshold = 0;
@@ -164,8 +168,9 @@ class RentLedgerPdfService {
     DateTime? generatedAt,
     @visibleForTesting HostelRustApi? api,
   }) async {
-    final timestamp = DateFormat('dd MMM yyyy, hh:mm a')
-        .format((generatedAt ?? DateTime.now()).toLocal());
+    final timestamp = _generatedAtFormat.format(
+      (generatedAt ?? DateTime.now()).toLocal(),
+    );
     final section = _prepareSection(
       monthLabel: monthLabel,
       summary: summary,
@@ -209,8 +214,9 @@ class RentLedgerPdfService {
     DateTime? generatedAt,
     @visibleForTesting HostelRustApi? api,
   }) async {
-    final timestamp = DateFormat('dd MMM yyyy, hh:mm a')
-        .format((generatedAt ?? DateTime.now()).toLocal());
+    final timestamp = _generatedAtFormat.format(
+      (generatedAt ?? DateTime.now()).toLocal(),
+    );
     final sections = entries
         .map(
           (entry) => _prepareSection(
@@ -418,7 +424,7 @@ class RentLedgerPdfService {
       invoicesByResidentId: invoicesByResidentId,
     );
     final sanitized = monthLabel.trim().toLowerCase().replaceAll(
-      RegExp(r'[^a-z0-9]+'),
+      _nonAlphaNumPattern,
       '_',
     );
     await Printing.sharePdf(

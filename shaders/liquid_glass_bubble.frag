@@ -40,15 +40,18 @@ void main() {
   vec2 local = point - uBounds.xy;
   float activation = clamp(uRefraction, 0.0, 1.0);
   vec2 boundsSize = max(uBounds.zw, vec2(1.0));
-  float depth = -capsule(local, boundsSize);
   float pixelRatio = max(uPixelRatio, 0.001);
   float lift = clamp(uLift, 0.0, 1.0);
   float bandWidth = min((6.0 + lift * 1.2) * pixelRatio,
       min(boundsSize.x, boundsSize.y) * 0.26);
+  float depth = (uBounds.z > 0.0 && uBounds.w > 0.0 && activation > 0.0
+      && local.x > 0.0 && local.y > 0.0
+      && local.x < boundsSize.x && local.y < boundsSize.y)
+      ? -capsule(local, boundsSize)
+      : 0.0;
   // Preserve the exact source throughout the body, outside the capsule, and
   // whenever dragging is inactive. Holding alone does not warp the scene.
-  if (uBounds.z <= 0.0 || uBounds.w <= 0.0 || activation <= 0.0
-      || depth <= 0.0 || depth >= bandWidth) {
+  if (depth <= 0.0 || depth >= bandWidth) {
     fragColor = sampleBackdrop(point);
   } else {
     float depthFraction = depth / max(bandWidth, 0.001);

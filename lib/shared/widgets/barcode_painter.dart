@@ -15,6 +15,47 @@ class EncodedBarcodePainter extends CustomPainter {
   final Color color;
   final EdgeInsets padding;
 
+  static final Paint _paint = Paint()
+    ..isAntiAlias = false
+    ..style = PaintingStyle.fill;
+
+  static final Map<(Size, String, String, EdgeInsets), List<Rect>> _rectCache =
+      <(Size, String, String, EdgeInsets), List<Rect>>{};
+
+  List<Rect> _rectsFor(Size size, Rect drawRect, String trimmed) {
+    final key = (size, trimmed, barcode.name, padding);
+    final cached = _rectCache[key];
+    if (cached != null) return cached;
+
+    final rects = <Rect>[];
+    try {
+      for (final element in barcode.make(
+        trimmed,
+        width: drawRect.width,
+        height: drawRect.height,
+        drawText: false,
+      )) {
+        if (element is BarcodeBar && element.black && element.width > 0) {
+          rects.add(
+            Rect.fromLTWH(
+              drawRect.left + element.left,
+              drawRect.top + element.top,
+              element.width,
+              element.height,
+            ),
+          );
+        }
+      }
+    } on BarcodeException {
+      return const <Rect>[];
+    }
+
+    if (_rectCache.length >= 16) {
+      _rectCache.remove(_rectCache.keys.first);
+    }
+    return _rectCache[key] = List<Rect>.unmodifiable(rects);
+  }
+
   @override
   void paint(Canvas canvas, Size size) {
     final trimmed = data.trim();
@@ -32,37 +73,12 @@ class EncodedBarcodePainter extends CustomPainter {
       return;
     }
 
-    late final Iterable<BarcodeElement> elements;
-    try {
-      elements = barcode
-          .make(
-            trimmed,
-            width: drawRect.width,
-            height: drawRect.height,
-            drawText: false,
-          )
-          .toList(growable: false);
-    } on BarcodeException {
-      return;
-    }
+    final rects = _rectsFor(size, drawRect, trimmed);
+    if (rects.isEmpty) return;
 
-    final paint = Paint()
-      ..color = color
-      ..isAntiAlias = false
-      ..style = PaintingStyle.fill;
-
-    for (final element in elements) {
-      if (element is BarcodeBar && element.black && element.width > 0) {
-        canvas.drawRect(
-          Rect.fromLTWH(
-            drawRect.left + element.left,
-            drawRect.top + element.top,
-            element.width,
-            element.height,
-          ),
-          paint,
-        );
-      }
+    _paint.color = color;
+    for (final rect in rects) {
+      canvas.drawRect(rect, _paint);
     }
   }
 

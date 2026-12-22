@@ -14,6 +14,7 @@ import '../core/state/refresh_coordinator.dart';
 import '../core/theme/app_theme.dart';
 import '../core/theme/motion.dart';
 import '../shared/utils/bed_number.dart';
+import '../shared/utils/postgres_ilike.dart';
 import '../shared/widgets/app_avatar.dart';
 import '../shared/widgets/app_state_widgets.dart';
 import '../shared/widgets/bouncing_button.dart';
@@ -61,6 +62,13 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
   bool _assignmentOnly = false;
   List<Map<String, dynamic>> _allOccupants = [];
   List<Map<String, dynamic>> _dbBeds = [];
+
+  List<_BedSlot>? _cachedBedSlots;
+  bool? _cachedSlotsAssignmentOnly;
+  String? _cachedSlotsRoomNo;
+  String? _cachedSlotsMyBedNo;
+  List<Map<String, dynamic>>? _cachedSlotsOccupants;
+  List<Map<String, dynamic>>? _cachedSlotsDbBeds;
 
   RealtimeChannel? _profileChannel;
   RealtimeChannel? _roomOccupantsChannel;
@@ -369,11 +377,6 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
     return text.isEmpty ? null : text;
   }
 
-  static String _escapeIlike(String value) => value
-      .replaceAll(r'\', r'\\')
-      .replaceAll('%', r'\%')
-      .replaceAll('_', r'\_');
-
   Future<void> _loadRoomData() async {
     if (!mounted) return;
     _load.begin();
@@ -536,8 +539,9 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
       return await _supabase
           .from('profiles')
           .select('id, name, phone, institution, room_no, bed_no, avatar_url')
-          .ilike('room_no', _escapeIlike(roomNo))
+          .ilike('room_no', escapePostgresIlike(roomNo))
           .order('bed_no')
+          .limit(50)
           .retry(enabled: false);
     }
   }
@@ -547,7 +551,7 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
       final roomRow = await _supabase
           .from('rooms')
           .select('id, floor_number, room_number')
-          .ilike('room_number', _escapeIlike(roomNo))
+          .ilike('room_number', escapePostgresIlike(roomNo))
           .maybeSingle()
           .retry(enabled: false);
 
@@ -568,6 +572,7 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
               .select('id, bed_identifier, is_occupied, resident_id')
               .eq('room_id', roomId)
               .order('bed_identifier')
+              .limit(50)
               .retry(enabled: false);
           beds = List<Map<String, dynamic>>.from(bedsRes);
           // Sort beds in ascending numerical order (Bed 1, Bed 2, Bed 3, Bed 4...)
@@ -736,6 +741,27 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
     return slots;
   }
 
+  List<_BedSlot> _getBedSlots() {
+    if (_cachedBedSlots != null &&
+        _cachedSlotsAssignmentOnly == _assignmentOnly &&
+        _cachedSlotsRoomNo == _roomNo &&
+        _cachedSlotsMyBedNo == _myBedNo &&
+        identical(_cachedSlotsOccupants, _allOccupants) &&
+        identical(_cachedSlotsDbBeds, _dbBeds)) {
+      return _cachedBedSlots!;
+    }
+    final slots = _assignmentOnly
+        ? const <_BedSlot>[]
+        : List<_BedSlot>.unmodifiable(_resolveBedSlots());
+    _cachedSlotsAssignmentOnly = _assignmentOnly;
+    _cachedSlotsRoomNo = _roomNo;
+    _cachedSlotsMyBedNo = _myBedNo;
+    _cachedSlotsOccupants = _allOccupants;
+    _cachedSlotsDbBeds = _dbBeds;
+    _cachedBedSlots = slots;
+    return slots;
+  }
+
   String get _floorName {
     if (_dbFloorNumber != null) {
       if (_dbFloorNumber == 0) return 'Ground Floor';
@@ -762,7 +788,7 @@ class _StudentRoomScreenState extends State<StudentRoomScreen> {
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
     final bottomInset = MediaQuery.sizeOf(context).width >= 1000 ? 24.0 : 100.0;
-    final slots = _assignmentOnly ? const <_BedSlot>[] : _resolveBedSlots();
+    final slots = _getBedSlots();
 
     return Scaffold(
       backgroundColor: palette.surface,

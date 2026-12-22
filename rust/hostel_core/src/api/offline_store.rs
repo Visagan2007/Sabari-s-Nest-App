@@ -8,7 +8,7 @@ pub struct OfflineRecordInput {
 }
 
 /// Search or exact-key hit returned from the encrypted offline store.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OfflineRecordHit {
     pub id: String,
     pub payload_json: String,
@@ -21,7 +21,7 @@ mod native {
     use std::path::Path;
     use std::sync::{Mutex, OnceLock};
 
-    use serde::{Deserialize, Serialize};
+    use serde::Serialize;
 
     use super::{OfflineRecordHit, OfflineRecordInput};
     use crate::sqlite_mc::Database;
@@ -41,7 +41,6 @@ mod native {
 
     struct StoreState {
         db: Database,
-        _active_scope: String,
     }
 
     static STORE: OnceLock<Mutex<Option<StoreState>>> = OnceLock::new();
@@ -73,11 +72,31 @@ mod native {
         Ok(())
     }
 
-    fn validate_hex_key(hex_key: &str) -> Result<String, String> {
+    fn validate_hex_key(hex_key: &str) -> Result<ZeroizingString, String> {
         if hex_key.len() != HEX_KEY_LEN || !hex_key.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err("invalid_encryption_key_format".to_string());
         }
-        Ok(hex_key.to_ascii_lowercase())
+        Ok(ZeroizingString(hex_key.to_ascii_lowercase()))
+    }
+
+    struct ZeroizingString(String);
+
+    impl ZeroizingString {
+        fn as_str(&self) -> &str {
+            &self.0
+        }
+    }
+
+    impl Drop for ZeroizingString {
+        fn drop(&mut self) {
+            let mut bytes = std::mem::take(&mut self.0).into_bytes();
+            for b in &mut bytes {
+                // SAFETY: `b` points to an owned initialized element of `bytes`
+                // that is wiped before deallocation so the compiler cannot elide zeroing.
+                unsafe { std::ptr::write_volatile(b, 0) };
+            }
+            std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+        }
     }
 
     fn clamp_limit(limit: u32) -> i64 {
@@ -85,40 +104,38 @@ mod native {
     }
 
     fn build_fts_prefix_query(raw: &str) -> Option<String> {
-        let mut tokens = Vec::new();
+        let mut out = String::with_capacity(raw.len().min(256).saturating_add(16));
+        let mut token_count = 0usize;
         for part in raw.split(|c: char| !c.is_alphanumeric()) {
             if part.is_empty() {
                 continue;
             }
-            let cleaned: String = part
-                .chars()
-                .take(MAX_SEARCH_TOKEN_CHARS)
-                .flat_map(|c| c.to_lowercase())
-                .collect();
-            if !cleaned.is_empty() {
-                // Double-quoting prevents FTS5 keywords (OR/AND/NOT/NEAR) or syntax
-                // characters from being interpreted as query operators.
-                tokens.push(format!("\"{cleaned}\"*"));
+            let mut chars = part.chars().take(MAX_SEARCH_TOKEN_CHARS).peekable();
+            if chars.peek().is_none() {
+                continue;
             }
-            if tokens.len() >= MAX_SEARCH_TOKENS {
+            if token_count > 0 {
+                out.push(' ');
+            }
+            // Double-quoting prevents FTS5 keywords (OR/AND/NOT/NEAR) or syntax
+            // characters from being interpreted as query operators.
+            out.push('"');
+            for c in chars {
+                for lower in c.to_lowercase() {
+                    out.push(lower);
+                }
+            }
+            out.push_str("\"*");
+            token_count += 1;
+            if token_count >= MAX_SEARCH_TOKENS {
                 break;
             }
         }
-        if tokens.is_empty() {
+        if token_count == 0 {
             None
         } else {
-            Some(tokens.join(" "))
+            Some(out)
         }
-    }
-
-    #[derive(Deserialize)]
-    struct UpsertRecordInput {
-        id: String,
-        #[serde(default)]
-        search_text: String,
-        payload_json: serde_json::Value,
-        #[serde(default)]
-        updated_at_ms: i64,
     }
 
     #[derive(Serialize)]
@@ -128,13 +145,6 @@ mod native {
         payload_json: String,
         created_at_ms: i64,
         attempts: i64,
-    }
-
-    fn payload_value_to_json(value: serde_json::Value) -> String {
-        match value {
-            serde_json::Value::String(s) => s,
-            other => other.to_string(),
-        }
     }
 
     fn validate_batch_inputs(
@@ -211,8 +221,9 @@ mod native {
         hex_key: String,
         account_scope: String,
     ) -> Result<(), String> {
+        let hex_key = ZeroizingString(hex_key);
         validate_non_blank(&db_path, 4096, "db_path")?;
-        let validated_key = validate_hex_key(&hex_key)?;
+        let validated_key = validate_hex_key(hex_key.as_str())?;
         validate_non_blank(&account_scope, MAX_SCOPE_BYTES, "account_scope")?;
 
         if let Some(parent) = Path::new(&db_path).parent() {
@@ -224,8 +235,16 @@ mod native {
         let db = Database::open(&db_path)?;
         db.exec("PRAGMA cipher = 'sqlcipher';")?;
         db.exec("PRAGMA legacy = 4;")?;
-        let key_pragma = format!("PRAGMA key = \"x'{validated_key}'\";");
-        db.exec(&key_pragma)?;
+        let mut pragma = String::with_capacity(16 + HEX_KEY_LEN + 4);
+        pragma.push_str("PRAGMA key = \"x'");
+        pragma.push_str(validated_key.as_str());
+        pragma.push_str("'\";");
+        let key_pragma = ZeroizingString(pragma);
+        drop(validated_key);
+        drop(hex_key);
+        let key_res = db.exec_zeroized(key_pragma.as_str());
+        drop(key_pragma);
+        key_res?;
 
         // Verify decryption immediately before configuring WAL or swapping the active handle.
         let mut probe = db
@@ -253,36 +272,8 @@ mod native {
         let mut guard = store_mutex()
             .lock()
             .map_err(|_| "store_lock_poisoned".to_string())?;
-        *guard = Some(StoreState {
-            db,
-            _active_scope: account_scope,
-        });
+        *guard = Some(StoreState { db });
         Ok(())
-    }
-
-    pub(super) fn upsert_records(
-        scope: String,
-        collection: String,
-        rows_json: String,
-    ) -> Result<u32, String> {
-        validate_non_blank(&scope, MAX_SCOPE_BYTES, "scope")?;
-        validate_non_blank(&collection, MAX_COLLECTION_BYTES, "collection")?;
-        if rows_json.len() > MAX_ROWS_JSON_BYTES {
-            return Err("rows_json_too_large".to_string());
-        }
-
-        let raw_rows: Vec<UpsertRecordInput> =
-            serde_json::from_str(&rows_json).map_err(|_| "invalid_rows_json".to_string())?;
-        let typed_rows: Vec<OfflineRecordInput> = raw_rows
-            .into_iter()
-            .map(|row| OfflineRecordInput {
-                id: row.id,
-                search_text: row.search_text,
-                payload_json: payload_value_to_json(row.payload_json),
-                updated_at_ms: row.updated_at_ms,
-            })
-            .collect();
-        upsert_records_typed(scope, collection, typed_rows)
     }
 
     pub(super) fn upsert_records_typed(
@@ -364,16 +355,6 @@ mod native {
                 Ok(count)
             })
         })
-    }
-
-    pub(super) fn search_records(
-        scope: String,
-        collection: String,
-        query: String,
-        limit: u32,
-    ) -> Result<String, String> {
-        let hits = search_records_typed(scope, collection, query, limit)?;
-        serde_json::to_string(&hits).map_err(|_| "serialize_search_hits_failed".to_string())
     }
 
     pub(super) fn search_records_typed(
@@ -652,20 +633,6 @@ pub fn init_store(db_path: String, hex_key: String, account_scope: String) -> Re
     }
 }
 
-/// Atomically upserts cached records and updates their FTS5 index entries
-/// strictly partitioned by `scope` and `collection`.
-pub fn upsert_records(scope: String, collection: String, rows_json: String) -> Result<u32, String> {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        native::upsert_records(scope, collection, rows_json)
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = (scope, collection, rows_json);
-        Err(OFFLINE_STORE_UNSUPPORTED.to_string())
-    }
-}
-
 /// Atomically upserts typed cached records and updates their FTS5 index entries
 /// strictly partitioned by `scope` and `collection`.
 pub fn upsert_records_typed(
@@ -730,25 +697,6 @@ pub fn delete_record(scope: String, collection: String, record_id: String) -> Re
     #[cfg(target_arch = "wasm32")]
     {
         let _ = (scope, collection, record_id);
-        Err(OFFLINE_STORE_UNSUPPORTED.to_string())
-    }
-}
-
-/// Runs a sanitized FTS5 prefix search scoped strictly to `scope` and `collection`.
-/// Empty or punctuation-only queries return `"[]"` safely without invoking `MATCH`.
-pub fn search_records(
-    scope: String,
-    collection: String,
-    query: String,
-    limit: u32,
-) -> Result<String, String> {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        native::search_records(scope, collection, query, limit)
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = (scope, collection, query, limit);
         Err(OFFLINE_STORE_UNSUPPORTED.to_string())
     }
 }

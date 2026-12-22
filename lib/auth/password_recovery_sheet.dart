@@ -4,8 +4,8 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../core/network/app_failure.dart';
 import '../core/theme/app_theme.dart';
 import '../shared/glass/frosted_glass_card.dart';
+import '../shared/utils/input_validation.dart';
 import 'auth_fluid_background.dart';
-import 'input_validation.dart';
 
 /// Opens the two-step email + OTP password recovery modal sheet.
 /// Returns `true` when recovery verification succeeds.

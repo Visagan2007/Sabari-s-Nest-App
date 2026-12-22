@@ -10,23 +10,20 @@ import 'package:hostel_admin/student/payments/receipt_pdf_service.dart';
 
 class _RecordingReceiptRustApi implements HostelRustApi {
   _RecordingReceiptRustApi({
-    required this.isNativeAvailable,
+    required bool isNativeAvailable,
     bool? isComputeAvailable,
     bool? isOfflineStoreAvailable,
     this.shouldThrow = false,
-  }) : isComputeAvailable = isComputeAvailable ?? isNativeAvailable,
+  }) : _computeAvailable = isComputeAvailable ?? isNativeAvailable,
        isOfflineStoreAvailable = isOfflineStoreAvailable ?? isNativeAvailable;
 
-  @override
-  final bool isNativeAvailable;
-  @override
-  final bool isComputeAvailable;
+  final bool _computeAvailable;
   @override
   final bool isOfflineStoreAvailable;
   final bool shouldThrow;
 
   @override
-  Future<bool> ensureComputeAvailable() async => isComputeAvailable;
+  Future<bool> ensureComputeAvailable() async => _computeAvailable;
 
   int buildReceiptPdfCalls = 0;
   String? lastReceiptJson;
@@ -55,15 +52,6 @@ class _RecordingReceiptRustApi implements HostelRustApi {
 
   @override
   Future<String> exportRentLedgerCsv(List<LedgerCsvRowInput> rows) async => '';
-
-  @override
-  Future<String> ping() async => 'hostel_core:fake:0.1.0';
-
-  @override
-  Future<Uint8List> optimizeAvatarPng(
-    Uint8List bytes, {
-    int maxDimension = 512,
-  }) async => bytes;
 
   @override
   Future<AvatarAssetPair> optimizeAvatarRgba({
@@ -119,26 +107,11 @@ class _RecordingReceiptRustApi implements HostelRustApi {
   }) async {}
 
   @override
-  Future<int> upsertOfflineRecords({
-    required String scope,
-    required String collection,
-    required String rowsJson,
-  }) async => 0;
-
-  @override
   Future<int> upsertOfflineRecordsTyped({
     required String scope,
     required String collection,
     required List<OfflineRecordInput> rows,
   }) async => 0;
-
-  @override
-  Future<String> searchOfflineRecords({
-    required String scope,
-    required String collection,
-    required String query,
-    int limit = 20,
-  }) async => '[]';
 
   @override
   Future<List<OfflineRecordHit>> searchOfflineRecordsTyped({

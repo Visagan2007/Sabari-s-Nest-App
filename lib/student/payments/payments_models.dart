@@ -57,6 +57,7 @@ num? _numOrNull(Object? v) {
   return value == 0 ? 0 : value;
 }
 
+final RegExp _nonAlphaNumPattern = RegExp(r'[^a-zA-Z0-9]');
 final RegExp _isoCalendarDatePattern = RegExp(r'^(\d{4})-(\d{2})-(\d{2})$');
 final RegExp _isoTimestampPrefixPattern = RegExp(
   r'^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?',
@@ -220,7 +221,7 @@ class RentInvoice {
   String get receiptNumber {
     // This value is also a PDF filename, so never retain path separators or
     // control characters supplied by a malformed external identifier.
-    final compact = id.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '');
+    final compact = id.replaceAll(_nonAlphaNumPattern, '');
     final short = compact.length >= 8 ? compact.substring(0, 8) : compact;
     return 'INV-${short.isEmpty ? 'UNKNOWN' : short.toUpperCase()}';
   }

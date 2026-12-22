@@ -7,6 +7,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../core/network/app_connectivity.dart';
 import '../../core/network/app_failure.dart';
 import '../../core/services/hostel_outbox_processor.dart';
+import '../../core/services/meal_cutoff.dart';
 import '../../core/services/offline_sync_service.dart';
 import '../../core/services/student_read_cache.dart';
 import '../../core/services/time_service.dart';
@@ -17,7 +18,6 @@ import '../../shared/glass/frosted_glass_card.dart';
 import '../../shared/widgets/app_state_widgets.dart';
 import '../../shared/widgets/bouncing_button.dart';
 import '../../shared/widgets/page_content.dart';
-import 'meal_cutoff.dart';
 
 class MessMealPlanScreen extends StatefulWidget {
   const MessMealPlanScreen({
@@ -107,9 +107,9 @@ class _MessMealPlanScreenState extends State<MessMealPlanScreen>
     _rolloverTimer?.cancel();
     final now = currentNow ?? TimeService.now();
     final today = _calendarDate(now);
-    final dinnerCutoff = DateTime.utc(today.year, today.month, today.day, 16);
+    final dinnerCutoff = mealCutoffAt('dinner', today);
     final nextMidnight = today.add(const Duration(days: 1));
-    final nextBoundary = now.isBefore(dinnerCutoff)
+    final nextBoundary = !hasMealCutoffPassed('dinner', today, now)
         ? dinnerCutoff
         : nextMidnight;
     var delay = nextBoundary.difference(now);
@@ -169,6 +169,7 @@ class _MessMealPlanScreenState extends State<MessMealPlanScreen>
           .select('meal_type')
           .eq('opt_in_date', dateStr)
           .eq('resident_id', userId)
+          .limit(10)
           .timeout(const Duration(seconds: 15));
       if (!mounted ||
           _isUpdatingMeal ||
@@ -580,6 +581,7 @@ class _MessMealPlanScreenState extends State<MessMealPlanScreen>
               padding: const EdgeInsets.all(20),
               child: MotionEntrance(
                 child: FrostedGlassCard(
+                  useBlur: false,
                   padding: const EdgeInsets.all(20),
                   borderRadius: 20,
                   child: Column(

@@ -202,6 +202,8 @@ class _TicketActivityPanelState extends State<TicketActivityPanel> {
                     style: TextStyle(color: colors.onSurfaceVariant),
                   ),
                 ),
+              // Bounded by pageSize (30) inside a SingleChildScrollView parent;
+              // keeping single-scroll layout avoids nested scroll-trap regressions.
               for (var index = 0; index < _events.length; index++)
                 _ActivityRow(
                   key: ValueKey(_events[index].id),

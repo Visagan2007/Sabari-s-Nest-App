@@ -351,6 +351,8 @@ class OutpassActivePassView extends StatelessWidget {
   });
 
   static final _dayMonthFormat = DateFormat('EEE, dd MMM');
+  static final _whitespacePattern = RegExp(r'\s+');
+  static final Barcode _qrBarcode = Barcode.qrCode();
 
   final Map<String, dynamic> activePass;
   final Map<String, dynamic>? profile;
@@ -383,7 +385,7 @@ class OutpassActivePassView extends StatelessWidget {
   static String _normalizedName(Object? value) {
     final raw = value?.toString().trim() ?? '';
     if (raw.isEmpty) return 'Resident Student';
-    return raw.split(RegExp(r'\s+')).where((w) => w.isNotEmpty).join(' ');
+    return raw.split(_whitespacePattern).where((w) => w.isNotEmpty).join(' ');
   }
 
   @override
@@ -1370,7 +1372,7 @@ class OutpassActivePassView extends StatelessWidget {
                           key: const ValueKey('outpass-signed-qr-code'),
                           painter: EncodedBarcodePainter(
                             data: signedQrToken,
-                            barcode: Barcode.qrCode(),
+                            barcode: _qrBarcode,
                             color: Colors.black,
                           ),
                         ),

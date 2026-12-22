@@ -34,10 +34,3 @@ where
 pub async fn init_app() {
     flutter_rust_bridge::setup_default_user_utils();
 }
-
-/// Returns `"hostel_core:ok:<semver>"` to verify the Rust FFI/WASM bridge is active.
-pub async fn core_health_ping() -> String {
-    run_cpu_task(|| format!("hostel_core:ok:{}", env!("CARGO_PKG_VERSION")))
-        .await
-        .unwrap_or_else(|err| format!("hostel_core:error:{err}"))
-}

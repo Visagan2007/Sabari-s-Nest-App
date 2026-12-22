@@ -1561,6 +1561,51 @@ void main() {
       }
     },
   );
+
+  testWidgets(
+    'AuthGate skips redundant dashboard rebuilds on routine tokenRefreshed for the same session',
+    (tester) async {
+      const userId = 'resident-noop-refresh';
+      const sessionId = 'same-session-id';
+      final transport = await _initialize(
+        tester,
+        profiles: {userId: _profile(userId, 'student')},
+        initialUser: userId,
+        initialSessionId: sessionId,
+      );
+      try {
+        await tester.pumpWidget(_harness());
+        await _waitFor(tester, _screen('StudentDashboardScreen'));
+
+        var authGateRebuilds = 0;
+        var dashboardRebuilds = 0;
+        final previousRebuildCallback = debugOnRebuildDirtyWidget;
+        debugOnRebuildDirtyWidget = (Element element, bool builtOnce) {
+          previousRebuildCallback?.call(element, builtOnce);
+          if (element.widget is AuthGate) {
+            authGateRebuilds++;
+          } else if (element.widget.runtimeType.toString() ==
+              'StudentDashboardScreen') {
+            dashboardRebuilds++;
+          }
+        };
+        addTearDown(() => debugOnRebuildDirtyWidget = previousRebuildCallback);
+
+        await tester.runAsync(
+          () => Supabase.instance.client.auth.refreshSession(
+            'test-refresh-token',
+          ),
+        );
+        await tester.pump();
+
+        expect(authGateRebuilds, 0);
+        expect(dashboardRebuilds, 0);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await _close(tester, transport);
+      }
+    },
+  );
 }
 
 class _AuthGateInMemorySecureStorage extends FlutterSecureStorage {
@@ -1613,19 +1658,10 @@ class _AuthGateInMemoryOutboxBridge implements HostelRustApi {
   final List<String> wipedScopes = [];
 
   @override
-  bool get isNativeAvailable => true;
-
-  @override
-  bool get isComputeAvailable => true;
-
-  @override
   bool get isOfflineStoreAvailable => true;
 
   @override
   Future<bool> ensureComputeAvailable() async => true;
-
-  @override
-  Future<String> ping() async => 'hostel_core:test:0.1.0';
 
   @override
   Future<dynamic> noSuchMethod(Invocation invocation) =>

@@ -152,10 +152,6 @@ GateScannerFrame? extractScannerFrameFromCameraImage(CameraImage image) {
   );
 }
 
-@Deprecated('Use extractScannerFrameFromCameraImage instead.')
-GateScannerFrame? extractLumaFrameFromCameraImage(CameraImage image) =>
-    extractScannerFrameFromCameraImage(image);
-
 final class _PluginGateScannerController implements GateScannerController {
   CameraController? _camera;
   bool _torchOn = false;
@@ -457,24 +453,51 @@ class _GateScannerScreenState extends State<GateScannerScreen> {
     }
   }
 
+  static ({int left, int top, int width, int height})? _bgraScanCropRect({
+    required int width,
+    required int height,
+  }) {
+    // Tiny test/fallback frames skip cropping so Rust decodes the full region.
+    if (width < 64 || height < 64) return null;
+    final cropWidth = (width * 0.92).round().clamp(1, width);
+    final cropHeight = (height * 0.92).round().clamp(1, height);
+    return (
+      left: (width - cropWidth) ~/ 2,
+      top: (height - cropHeight) ~/ 2,
+      width: cropWidth,
+      height: cropHeight,
+    );
+  }
+
   Future<void> _handleFrame(GateScannerFrame frame) async {
     if (_disposed || !mounted || _inFlight) return;
     _inFlight = true;
     try {
       if (!await _api.ensureComputeAvailable()) return;
-      final decoded = frame.pixelFormat == GateFramePixelFormat.bgra8888
-          ? await _api.decodeBgraFrame(
-              frame.bgraBytes,
-              width: frame.width,
-              height: frame.height,
-              rowStride: frame.rowStride,
-            )
-          : await _api.decodeLumaFrame(
-              frame.lumaBytes,
-              width: frame.width,
-              height: frame.height,
-              rowStride: frame.rowStride,
-            );
+      final DecodedBarcodeFrame? decoded;
+      if (frame.pixelFormat == GateFramePixelFormat.bgra8888) {
+        final crop = _bgraScanCropRect(
+          width: frame.width,
+          height: frame.height,
+        );
+        decoded = await _api.decodeBgraFrame(
+          frame.bgraBytes,
+          width: frame.width,
+          height: frame.height,
+          rowStride: frame.rowStride,
+          cropLeft: crop?.left,
+          cropTop: crop?.top,
+          cropWidth: crop?.width,
+          cropHeight: crop?.height,
+        );
+      } else {
+        decoded = await _api.decodeLumaFrame(
+          frame.lumaBytes,
+          width: frame.width,
+          height: frame.height,
+          rowStride: frame.rowStride,
+        );
+      }
       if (_disposed || !mounted || decoded == null) return;
       if (decoded.rawText == _lastRawText && _lastOutcome != null) return;
       await _verifyPayload(decoded.rawText, format: decoded.format);

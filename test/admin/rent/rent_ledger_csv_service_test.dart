@@ -26,12 +26,6 @@ class _RecordingCsvRustApi implements HostelRustApi {
   List<LedgerCsvRowInput>? lastRows;
 
   @override
-  bool get isNativeAvailable => false;
-
-  @override
-  bool get isComputeAvailable => computeAvailable;
-
-  @override
   bool get isOfflineStoreAvailable => false;
 
   @override
@@ -55,15 +49,6 @@ class _RecordingCsvRustApi implements HostelRustApi {
     }
     return cannedCsv;
   }
-
-  @override
-  Future<String> ping() async => 'hostel_core:fake:0.1.0';
-
-  @override
-  Future<Uint8List> optimizeAvatarPng(
-    Uint8List bytes, {
-    int maxDimension = 512,
-  }) async => bytes;
 
   @override
   Future<AvatarAssetPair> optimizeAvatarRgba({
@@ -119,26 +104,11 @@ class _RecordingCsvRustApi implements HostelRustApi {
   }) async {}
 
   @override
-  Future<int> upsertOfflineRecords({
-    required String scope,
-    required String collection,
-    required String rowsJson,
-  }) async => 0;
-
-  @override
   Future<int> upsertOfflineRecordsTyped({
     required String scope,
     required String collection,
     required List<OfflineRecordInput> rows,
   }) async => 0;
-
-  @override
-  Future<String> searchOfflineRecords({
-    required String scope,
-    required String collection,
-    required String query,
-    int limit = 20,
-  }) async => '[]';
 
   @override
   Future<List<OfflineRecordHit>> searchOfflineRecordsTyped({
@@ -279,9 +249,9 @@ void main() {
     expect(rows[3].upiReference, 'UTR,123');
   });
 
-  test('buildCsv delegates to HostelRustApi when compute is available and falls back only when unavailable/unsupported', () async {
+  test('prepareCsv delegates to HostelRustApi when compute is available and falls back only when unavailable/unsupported', () async {
     final wasmApi = _RecordingCsvRustApi(computeAvailable: true);
-    final delegated = await RentLedgerCsvService.buildCsv(
+    final delegated = await RentLedgerCsvService.prepareCsv(
       monthLabel: 'December 2026',
       residents: unsortedResidents,
       invoicesByResidentId: invoices,
@@ -289,11 +259,13 @@ void main() {
     );
     expect(wasmApi.ensureCalls, 1);
     expect(wasmApi.exportCalls, 1);
-    expect(delegated, wasmApi.cannedCsv);
+    expect(delegated.csv, wasmApi.cannedCsv);
+    expect(delegated.filename, 'sabaris_nest_rent_ledger_december_2026.csv');
+    expect(delegated.rowCount, 4);
     expect(wasmApi.lastRows, hasLength(4));
 
     final unavailableApi = _RecordingCsvRustApi(computeAvailable: false);
-    final fallbackUnavailable = await RentLedgerCsvService.buildCsv(
+    final fallbackUnavailable = await RentLedgerCsvService.prepareCsv(
       monthLabel: 'December 2026',
       residents: unsortedResidents,
       invoicesByResidentId: invoices,
@@ -302,28 +274,29 @@ void main() {
     expect(unavailableApi.ensureCalls, 1);
     expect(unavailableApi.exportCalls, 0);
     expect(
-      fallbackUnavailable,
+      fallbackUnavailable.csv,
       startsWith(RentLedgerCsvService.ledgerCsvHeader),
     );
+    expect(fallbackUnavailable.rowCount, 4);
 
     final unsupportedApi = _RecordingCsvRustApi(
       computeAvailable: true,
       exportThrowsUnsupported: true,
     );
-    final fallbackUnsupported = await RentLedgerCsvService.buildCsv(
+    final fallbackUnsupported = await RentLedgerCsvService.prepareCsv(
       monthLabel: 'December 2026',
       residents: unsortedResidents,
       invoicesByResidentId: invoices,
       api: unsupportedApi,
     );
     expect(unsupportedApi.exportCalls, 1);
-    expect(fallbackUnsupported, fallbackUnavailable);
+    expect(fallbackUnsupported.csv, fallbackUnavailable.csv);
 
     final unsupportedEnsureApi = _RecordingCsvRustApi(
       computeAvailable: false,
       ensureComputeThrowsUnsupported: true,
     );
-    final fallbackEnsureUnsupported = await RentLedgerCsvService.buildCsv(
+    final fallbackEnsureUnsupported = await RentLedgerCsvService.prepareCsv(
       monthLabel: 'December 2026',
       residents: unsortedResidents,
       invoicesByResidentId: invoices,
@@ -331,14 +304,14 @@ void main() {
     );
     expect(unsupportedEnsureApi.ensureCalls, 1);
     expect(unsupportedEnsureApi.exportCalls, 0);
-    expect(fallbackEnsureUnsupported, fallbackUnavailable);
+    expect(fallbackEnsureUnsupported.csv, fallbackUnavailable.csv);
 
     final failingApi = _RecordingCsvRustApi(
       computeAvailable: true,
       exportError: StateError('unexpected failure'),
     );
     await expectLater(
-      () => RentLedgerCsvService.buildCsv(
+      () => RentLedgerCsvService.prepareCsv(
         monthLabel: 'December 2026',
         residents: unsortedResidents,
         invoicesByResidentId: invoices,
@@ -363,18 +336,20 @@ void main() {
         {'id': 'v9', 'name': 'O"Brien, Jr.', 'room_no': '103', 'bed_no': '1'},
         {'id': 'v10', 'name': 'A\u0000B', 'room_no': '103', 'bed_no': '2'},
       ];
-      final nativeCsv = await RentLedgerCsvService.buildCsv(
+      final nativePrepared = await RentLedgerCsvService.prepareCsv(
         monthLabel: 'December 2026',
         residents: vectorResidents,
         invoicesByResidentId: invoices,
         api: HostelRustBridge.instance,
       );
-      final fallbackCsv = await RentLedgerCsvService.buildCsv(
+      final fallbackPrepared = await RentLedgerCsvService.prepareCsv(
         monthLabel: 'December 2026',
         residents: vectorResidents,
         invoicesByResidentId: invoices,
         api: _RecordingCsvRustApi(computeAvailable: false),
       );
+      final nativeCsv = nativePrepared.csv;
+      final fallbackCsv = fallbackPrepared.csv;
       expect(fallbackCsv, nativeCsv);
       expect(nativeCsv, contains("'=cmd"));
       expect(nativeCsv, contains("'+1+1"));
@@ -389,7 +364,7 @@ void main() {
     },
   );
 
-  test('exportAndSave sanitizes filename, saves via hook, and handles MissingPluginException', () async {
+  test('prepareCsv and trySaveCsv sanitize filename, save via hook, and handle MissingPluginException', () async {
     final tempDir = await Directory.systemTemp.createTemp('csv_service_test_');
     addTearDown(() async {
       if (await tempDir.exists()) {
@@ -397,11 +372,15 @@ void main() {
       }
     });
 
-    final result = await RentLedgerCsvService.exportAndSave(
+    final prepared = await RentLedgerCsvService.prepareCsv(
       monthLabel: ' December 2026! ',
       residents: unsortedResidents,
       invoicesByResidentId: invoices,
       api: _RecordingCsvRustApi(computeAvailable: false),
+    );
+    final saveOutcome = await RentLedgerCsvService.trySaveCsv(
+      filename: prepared.filename,
+      csvContent: prepared.csv,
       fileSaver: ({required filename, required csvContent}) async {
         final file = File('${tempDir.path}/$filename');
         await file.writeAsString(csvContent, flush: true);
@@ -409,38 +388,41 @@ void main() {
       },
     );
 
-    expect(result.filename, 'sabaris_nest_rent_ledger_december_2026.csv');
-    expect(result.rowCount, 4);
-    expect(result.savedPath, isNotNull);
-    expect(await File(result.savedPath!).readAsString(), result.csv);
+    expect(prepared.filename, 'sabaris_nest_rent_ledger_december_2026.csv');
+    expect(prepared.rowCount, 4);
+    expect(saveOutcome.savedPath, isNotNull);
+    expect(saveOutcome.saveError, isNull);
+    expect(await File(saveOutcome.savedPath!).readAsString(), prepared.csv);
 
-    final noPlugin = await RentLedgerCsvService.exportAndSave(
+    final emptyPrepared = await RentLedgerCsvService.prepareCsv(
       monthLabel: 'December 2026',
       residents: const [],
       invoicesByResidentId: const {},
       api: _RecordingCsvRustApi(computeAvailable: false),
+    );
+    final noPlugin = await RentLedgerCsvService.trySaveCsv(
+      filename: emptyPrepared.filename,
+      csvContent: emptyPrepared.csv,
       fileSaver: ({required filename, required csvContent}) async {
         throw MissingPluginException('No path_provider in unit test');
       },
     );
     expect(noPlugin.savedPath, isNull);
     expect(noPlugin.saveError, isNull);
-    expect(noPlugin.rowCount, 0);
-    expect(noPlugin.csv, '${RentLedgerCsvService.ledgerCsvHeader}\r\n');
+    expect(emptyPrepared.rowCount, 0);
+    expect(emptyPrepared.csv, '${RentLedgerCsvService.ledgerCsvHeader}\r\n');
 
-    final diskError = await RentLedgerCsvService.exportAndSave(
-      monthLabel: 'December 2026',
-      residents: unsortedResidents,
-      invoicesByResidentId: invoices,
-      api: _RecordingCsvRustApi(computeAvailable: false),
+    final diskError = await RentLedgerCsvService.trySaveCsv(
+      filename: prepared.filename,
+      csvContent: prepared.csv,
       fileSaver: ({required filename, required csvContent}) async {
         throw const FileSystemException('Disk full');
       },
     );
     expect(diskError.savedPath, isNull);
     expect(diskError.saveError, isA<FileSystemException>());
-    expect(diskError.rowCount, 4);
-    expect(diskError.csv, contains('Asha'));
+    expect(prepared.rowCount, 4);
+    expect(prepared.csv, contains('Asha'));
   });
 
   test('sanitizedFilename and IO saver guard traversal, non-ASCII, and dot segments', () async {

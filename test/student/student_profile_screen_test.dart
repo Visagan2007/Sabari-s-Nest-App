@@ -684,6 +684,7 @@ void main() {
     'StudentProfileScreen displays guardian contact and saves self-edited contact fields safely',
     (tester) async {
       final patches = <Map<String, dynamic>>[];
+      var profileGetCount = 0;
       var profile = <String, dynamic>{
         'name': 'Kavya Nair',
         'phone': '9876543210',
@@ -704,6 +705,7 @@ void main() {
             return jsonResponse(request, {'id': userId});
           }
           if (request.url.path.endsWith('/profiles')) {
+            profileGetCount++;
             return jsonResponse(request, profile);
           }
           return jsonResponse(request, <Object>[]);
@@ -741,6 +743,7 @@ void main() {
         expect(patches.single['name'], 'Kavya N');
         expect(find.text('Kavya N'), findsOneWidget);
         expect(find.text('Meera Nair'), findsOneWidget);
+        expect(profileGetCount, 1);
       } finally {
         await closeSupabase(tester, transport);
       }
@@ -1047,25 +1050,10 @@ class _FakeAvatarBridge implements HostelRustApi {
   onOptimizeRgba;
 
   @override
-  bool get isNativeAvailable => false;
-
-  @override
-  bool get isComputeAvailable => true;
-
-  @override
   bool get isOfflineStoreAvailable => false;
 
   @override
   Future<bool> ensureComputeAvailable() async => true;
-
-  @override
-  Future<String> ping() async => 'hostel_core:fake:0.1.0';
-
-  @override
-  Future<Uint8List> optimizeAvatarPng(
-    Uint8List bytes, {
-    int maxDimension = 512,
-  }) async => bytes;
 
   @override
   Future<AvatarAssetPair> optimizeAvatarRgba({
@@ -1121,26 +1109,11 @@ class _FakeAvatarBridge implements HostelRustApi {
   }) async {}
 
   @override
-  Future<int> upsertOfflineRecords({
-    required String scope,
-    required String collection,
-    required String rowsJson,
-  }) async => 0;
-
-  @override
   Future<int> upsertOfflineRecordsTyped({
     required String scope,
     required String collection,
     required List<OfflineRecordInput> rows,
   }) async => 0;
-
-  @override
-  Future<String> searchOfflineRecords({
-    required String scope,
-    required String collection,
-    required String query,
-    int limit = 20,
-  }) async => '[]';
 
   @override
   Future<List<OfflineRecordHit>> searchOfflineRecordsTyped({

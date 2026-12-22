@@ -5,26 +5,9 @@ import '../../core/theme/app_theme.dart';
 import '../../core/theme/motion.dart';
 import '../../shared/widgets/app_state_widgets.dart';
 import '../../shared/widgets/bouncing_button.dart';
+import '../rent/rent_ledger_models.dart';
 
-String formatCompactRupees(num amount) {
-  if (!amount.isFinite || amount <= 0) return '\u20B90';
-  final rounded = amount.round();
-  if (rounded >= 99950) {
-    final trimmed = (rounded / 100000)
-        .toStringAsFixed(2)
-        .replaceFirst(RegExp(r'0+$'), '')
-        .replaceFirst(RegExp(r'\.$'), '');
-    return '\u20B9${trimmed}L';
-  }
-  if (rounded >= 1000) {
-    final formatted = (rounded / 1000).toStringAsFixed(1);
-    final trimmed = formatted.endsWith('.0')
-        ? formatted.substring(0, formatted.length - 2)
-        : formatted;
-    return '\u20B9${trimmed}k';
-  }
-  return '\u20B9$rounded';
-}
+String formatCompactRupees(num amount) => RentMoney.formatCompact(amount);
 
 class DashboardTrackedStatCard extends StatelessWidget {
   const DashboardTrackedStatCard({

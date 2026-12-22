@@ -56,6 +56,178 @@ double _sheetMaxHeight(BuildContext context, {double ratio = 0.8}) {
   return math.max(240.0, (size.height - insetBottom) * ratio);
 }
 
+Widget _sheetHeader(
+  AppPalette palette, {
+  required String title,
+  required String subtitle,
+  Color? subtitleColor,
+  double subtitleFontSize = 13,
+  required String badgeText,
+  Color? badgeBackground,
+  Color? badgeColor,
+  double badgeFontSize = 11,
+  double badgeVerticalPadding = 4,
+}) => SizedBox(
+  width: double.infinity,
+  child: Wrap(
+    alignment: WrapAlignment.spaceBetween,
+    crossAxisAlignment: WrapCrossAlignment.center,
+    spacing: 12,
+    runSpacing: 8,
+    children: [
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            title,
+            style: TextStyle(
+              fontSize: 20,
+              fontWeight: FontWeight.bold,
+              color: palette.ink900,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            subtitle,
+            style: TextStyle(
+              fontSize: subtitleFontSize,
+              color: subtitleColor ?? palette.ink500,
+              fontWeight: subtitleColor != null ? FontWeight.w600 : null,
+            ),
+          ),
+        ],
+      ),
+      Container(
+        padding: EdgeInsets.symmetric(
+          horizontal: 10,
+          vertical: badgeVerticalPadding,
+        ),
+        decoration: BoxDecoration(
+          color: badgeBackground ?? palette.mint100,
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Text(
+          badgeText,
+          style: TextStyle(
+            fontSize: badgeFontSize,
+            fontWeight: FontWeight.bold,
+            color: badgeColor ?? palette.brand700,
+          ),
+        ),
+      ),
+    ],
+  ),
+);
+
+Widget _buildBoundedListSheet(
+  BuildContext sheetContext, {
+  required AppPalette palette,
+  required double heightRatio,
+  required List<Widget> topChildren,
+  required Widget body,
+}) {
+  final bottomInset = MediaQuery.viewInsetsOf(sheetContext).bottom;
+  final maxSheetHeight = _sheetMaxHeight(sheetContext, ratio: heightRatio);
+  return Padding(
+    padding: EdgeInsets.only(bottom: bottomInset),
+    child: ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: maxSheetHeight),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+        decoration: BoxDecoration(
+          color: palette.cardColor,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+          border: Border.all(color: palette.borderCard),
+        ),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final availableHeight = constraints.maxHeight.isFinite
+                ? constraints.maxHeight
+                : maxSheetHeight - 42;
+            final safeHeight = math.max(0.0, availableHeight);
+            final topMaxHeight = math.min(
+              safeHeight,
+              math.max(96.0, safeHeight * 0.62),
+            );
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: topMaxHeight),
+                  child: SingleChildScrollView(
+                    primary: false,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: topChildren,
+                    ),
+                  ),
+                ),
+                body,
+              ],
+            );
+          },
+        ),
+      ),
+    ),
+  );
+}
+
+Widget _sheetItemTile(
+  BuildContext context, {
+  required Widget leading,
+  required Widget content,
+  required Widget trailing,
+  EdgeInsetsGeometry padding = const EdgeInsets.symmetric(
+    horizontal: 4,
+    vertical: 8,
+  ),
+}) {
+  return Padding(
+    padding: padding,
+    child: LayoutBuilder(
+      builder: (context, constraints) {
+        final largeText = MediaQuery.textScalerOf(context).scale(12) > 16;
+        final stackTrailing = constraints.maxWidth < 340 && largeText;
+        if (stackTrailing) {
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              leading,
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    content,
+                    const SizedBox(height: 8),
+                    Align(
+                      alignment: AlignmentDirectional.centerEnd,
+                      child: trailing,
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          );
+        }
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            leading,
+            const SizedBox(width: 14),
+            Expanded(child: content),
+            const SizedBox(width: 10),
+            trailing,
+          ],
+        );
+      },
+    ),
+  );
+}
+
 Future<Map<String, dynamic>?> showAssignResidentForBedSheet(
   BuildContext context, {
   required String roomNumber,
@@ -101,295 +273,214 @@ Future<Map<String, dynamic>?> showAssignResidentForBedSheet(
                   })
                   .toList(growable: false);
 
-              final bottomInset = MediaQuery.viewInsetsOf(sheetContext).bottom;
-              return Padding(
-                padding: EdgeInsets.only(bottom: bottomInset),
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxHeight: _sheetMaxHeight(sheetContext, ratio: 0.78),
+              return _buildBoundedListSheet(
+                sheetContext,
+                palette: palette,
+                heightRatio: 0.78,
+                topChildren: [
+                  _sheetHandle(palette),
+                  const SizedBox(height: 16),
+                  _sheetHeader(
+                    palette,
+                    title: 'Assign Resident',
+                    subtitle: 'Target: Room $roomNumber \u2022 Bed $bedNumber',
+                    subtitleColor: palette.brand700,
+                    badgeText: '${unassigned.length} waiting',
                   ),
-                  child: Container(
-                    padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
-                    decoration: BoxDecoration(
-                      color: palette.cardColor,
-                      borderRadius: const BorderRadius.vertical(
-                        top: Radius.circular(24),
+                  if (currentOccupant != null) ...[
+                    const SizedBox(height: 12),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: palette.pink100,
+                        borderRadius: BorderRadius.circular(10),
                       ),
-                      border: Border.all(color: palette.borderCard),
+                      child: Text(
+                        'Bed already occupied by ${currentOccupant['name'] ?? 'a resident'}.',
+                        style: TextStyle(
+                          color: palette.statusDanger,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
                     ),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        _sheetHandle(palette),
-                        const SizedBox(height: 16),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Expanded(
+                  ],
+                  const SizedBox(height: 16),
+                  TextField(
+                    onChanged: (val) => setModalState(() => searchFilter = val),
+                    style: TextStyle(color: palette.ink900, fontSize: 14),
+                    decoration: InputDecoration(
+                      hintText: 'Search by student name or phone...',
+                      hintStyle: TextStyle(color: palette.ink500, fontSize: 13),
+                      prefixIcon: Icon(
+                        Icons.search_rounded,
+                        color: palette.ink500,
+                        size: 20,
+                      ),
+                      filled: true,
+                      fillColor: palette.surface,
+                      contentPadding: const EdgeInsets.symmetric(vertical: 12),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: BorderSide(color: palette.surfaceContainer),
+                      ),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: BorderSide(color: palette.surfaceContainer),
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: BorderSide(
+                          color: palette.brand700,
+                          width: 1.5,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                ],
+                body: filtered.isEmpty
+                    ? Flexible(
+                        child: SingleChildScrollView(
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 28),
+                            child: Center(
                               child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  Text(
-                                    'Assign Resident',
-                                    style: TextStyle(
-                                      fontSize: 20,
-                                      fontWeight: FontWeight.bold,
-                                      color: palette.ink900,
+                                  Icon(
+                                    Icons.person_search_rounded,
+                                    size: 48,
+                                    color: palette.ink500.withValues(
+                                      alpha: 0.5,
                                     ),
                                   ),
-                                  const SizedBox(height: 2),
+                                  const SizedBox(height: 8),
                                   Text(
-                                    'Target: Room $roomNumber \u2022 Bed $bedNumber',
+                                    'No matching unassigned residents',
                                     style: TextStyle(
-                                      fontSize: 13,
-                                      color: palette.brand700,
-                                      fontWeight: FontWeight.w600,
+                                      color: palette.ink500,
+                                      fontSize: 14,
                                     ),
                                   ),
                                 ],
                               ),
                             ),
-                            const SizedBox(width: 12),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 4,
-                              ),
-                              decoration: BoxDecoration(
-                                color: palette.mint100,
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                              child: Text(
-                                '${unassigned.length} waiting',
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.bold,
-                                  color: palette.brand700,
+                          ),
+                        ),
+                      )
+                    : Expanded(
+                        child: ListView.separated(
+                          itemCount: filtered.length,
+                          separatorBuilder: (_, _) => Divider(
+                            height: 1,
+                            color: palette.surfaceContainer.withValues(
+                              alpha: 0.5,
+                            ),
+                          ),
+                          itemBuilder: (context, index) {
+                            final res = filtered[index];
+                            final resName =
+                                nonEmptyTrimmed(res['name']) ?? 'Resident';
+                            final resAvatar = res['avatar_url']?.toString();
+                            final phone =
+                                nonEmptyTrimmed(res['phone']) ?? 'No phone';
+                            final inst = nonEmptyTrimmed(res['institution']);
+                            final canAssign =
+                                !disabled && currentOccupant == null;
+
+                            return MotionEntrance(
+                              index: index,
+                              child: _sheetItemTile(
+                                sheetContext,
+                                leading: AppAvatar(
+                                  radius: 20,
+                                  imageUrl: resAvatar,
+                                  name: resName,
+                                  backgroundColor: palette.mint100,
+                                  foregroundColor: palette.brand700,
+                                  fontSize: 15,
                                 ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        if (currentOccupant != null) ...[
-                          const SizedBox(height: 12),
-                          Container(
-                            width: double.infinity,
-                            padding: const EdgeInsets.all(10),
-                            decoration: BoxDecoration(
-                              color: palette.pink100,
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                            child: Text(
-                              'Bed already occupied by ${currentOccupant['name'] ?? 'a resident'}.',
-                              style: TextStyle(
-                                color: palette.statusDanger,
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                        ],
-                        const SizedBox(height: 16),
-                        TextField(
-                          onChanged: (val) =>
-                              setModalState(() => searchFilter = val),
-                          style: TextStyle(color: palette.ink900, fontSize: 14),
-                          decoration: InputDecoration(
-                            hintText: 'Search by student name or phone...',
-                            hintStyle: TextStyle(
-                              color: palette.ink500,
-                              fontSize: 13,
-                            ),
-                            prefixIcon: Icon(
-                              Icons.search_rounded,
-                              color: palette.ink500,
-                              size: 20,
-                            ),
-                            filled: true,
-                            fillColor: palette.surface,
-                            contentPadding: const EdgeInsets.symmetric(
-                              vertical: 12,
-                            ),
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(12),
-                              borderSide: BorderSide(
-                                color: palette.surfaceContainer,
-                              ),
-                            ),
-                            enabledBorder: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(12),
-                              borderSide: BorderSide(
-                                color: palette.surfaceContainer,
-                              ),
-                            ),
-                            focusedBorder: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(12),
-                              borderSide: BorderSide(
-                                color: palette.brand700,
-                                width: 1.5,
-                              ),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                        Flexible(
-                          child: filtered.isEmpty
-                              ? SingleChildScrollView(
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      vertical: 28,
+                                content: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      resName,
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 14,
+                                        color: palette.ink900,
+                                      ),
                                     ),
-                                    child: Center(
-                                      child: Column(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Icon(
-                                            Icons.person_search_rounded,
-                                            size: 48,
-                                            color: palette.ink500.withValues(
-                                              alpha: 0.5,
-                                            ),
+                                    const SizedBox(height: 2),
+                                    Wrap(
+                                      spacing: 4,
+                                      runSpacing: 2,
+                                      crossAxisAlignment:
+                                          WrapCrossAlignment.center,
+                                      children: [
+                                        Text(
+                                          phone,
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            color: palette.ink500,
                                           ),
-                                          const SizedBox(height: 8),
+                                        ),
+                                        if (inst != null) ...[
                                           Text(
-                                            'No matching unassigned residents',
+                                            '\u2022',
                                             style: TextStyle(
                                               color: palette.ink500,
-                                              fontSize: 14,
+                                            ),
+                                          ),
+                                          Text(
+                                            inst,
+                                            style: TextStyle(
+                                              fontSize: 11,
+                                              color: palette.brand700,
+                                              fontWeight: FontWeight.w500,
                                             ),
                                           ),
                                         ],
-                                      ),
+                                      ],
                                     ),
-                                  ),
-                                )
-                              : ListView.separated(
-                                  shrinkWrap: true,
-                                  itemCount: filtered.length,
-                                  separatorBuilder: (_, _) => Divider(
-                                    height: 1,
-                                    color: palette.surfaceContainer.withValues(
-                                      alpha: 0.5,
-                                    ),
-                                  ),
-                                  itemBuilder: (context, index) {
-                                    final res = filtered[index];
-                                    final resName =
-                                        nonEmptyTrimmed(res['name']) ??
-                                        'Resident';
-                                    final resAvatar = res['avatar_url']
-                                        ?.toString();
-                                    final phone =
-                                        nonEmptyTrimmed(res['phone']) ??
-                                        'No phone';
-                                    final inst = nonEmptyTrimmed(
-                                      res['institution'],
-                                    );
-                                    final canAssign =
-                                        !disabled && currentOccupant == null;
-
-                                    return MotionEntrance(
-                                      index: index,
-                                      child: ListTile(
-                                        contentPadding:
-                                            const EdgeInsets.symmetric(
-                                              horizontal: 4,
-                                              vertical: 4,
-                                            ),
-                                        leading: AppAvatar(
-                                          radius: 20,
-                                          imageUrl: resAvatar,
-                                          name: resName,
-                                          backgroundColor: palette.mint100,
-                                          foregroundColor: palette.brand700,
-                                          fontSize: 15,
-                                        ),
-                                        title: Text(
-                                          resName,
-                                          style: TextStyle(
-                                            fontWeight: FontWeight.bold,
-                                            fontSize: 14,
-                                            color: palette.ink900,
-                                          ),
-                                        ),
-                                        subtitle: Row(
-                                          children: [
-                                            Flexible(
-                                              child: Text(
-                                                phone,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: TextStyle(
-                                                  fontSize: 12,
-                                                  color: palette.ink500,
-                                                ),
-                                              ),
-                                            ),
-                                            if (inst != null) ...[
-                                              Text(
-                                                ' \u2022 ',
-                                                style: TextStyle(
-                                                  color: palette.ink500,
-                                                ),
-                                              ),
-                                              Flexible(
-                                                child: Text(
-                                                  inst,
-                                                  maxLines: 1,
-                                                  overflow:
-                                                      TextOverflow.ellipsis,
-                                                  style: TextStyle(
-                                                    fontSize: 11,
-                                                    color: palette.brand700,
-                                                    fontWeight: FontWeight.w500,
-                                                  ),
-                                                ),
-                                              ),
-                                            ],
-                                          ],
-                                        ),
-                                        trailing: MotionPress(
-                                          enabled: canAssign,
-                                          child: ElevatedButton(
-                                            onPressed: canAssign
-                                                ? () => Navigator.pop(
-                                                    sheetContext,
-                                                    res,
-                                                  )
-                                                : null,
-                                            style: ElevatedButton.styleFrom(
-                                              backgroundColor: palette.brand700,
-                                              foregroundColor: onPrimary,
-                                              elevation: 0,
-                                              minimumSize: const Size(48, 48),
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                    horizontal: 14,
-                                                    vertical: 8,
-                                                  ),
-                                              shape: RoundedRectangleBorder(
-                                                borderRadius:
-                                                    BorderRadius.circular(10),
-                                              ),
-                                            ),
-                                            child: const Text(
-                                              'Assign',
-                                              style: TextStyle(
-                                                fontSize: 12,
-                                                fontWeight: FontWeight.bold,
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    );
-                                  },
+                                  ],
                                 ),
+                                trailing: MotionPress(
+                                  enabled: canAssign,
+                                  child: ElevatedButton(
+                                    onPressed: canAssign
+                                        ? () => Navigator.pop(sheetContext, res)
+                                        : null,
+                                    style: ElevatedButton.styleFrom(
+                                      backgroundColor: palette.brand700,
+                                      foregroundColor: onPrimary,
+                                      elevation: 0,
+                                      minimumSize: const Size(48, 48),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 14,
+                                        vertical: 8,
+                                      ),
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
+                                    ),
+                                    child: const Text(
+                                      'Assign',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            );
+                          },
                         ),
-                      ],
-                    ),
-                  ),
-                ),
+                      ),
               );
             },
           );
@@ -450,250 +541,172 @@ Future<VacantBedSlot?> showAssignBedForResidentSheet(
                   })
                   .toList(growable: false);
 
-              final bottomInset = MediaQuery.viewInsetsOf(sheetContext).bottom;
-              return Padding(
-                padding: EdgeInsets.only(bottom: bottomInset),
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxHeight: _sheetMaxHeight(sheetContext, ratio: 0.78),
+              return _buildBoundedListSheet(
+                sheetContext,
+                palette: palette,
+                heightRatio: 0.78,
+                topChildren: [
+                  _sheetHandle(palette),
+                  const SizedBox(height: 16),
+                  _sheetHeader(
+                    palette,
+                    title: 'Assign Bed',
+                    subtitle: 'Resident: $residentName',
+                    subtitleColor: palette.brand700,
+                    badgeText: '${allVacant.length} vacant',
                   ),
-                  child: Container(
-                    padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
-                    decoration: BoxDecoration(
-                      color: palette.cardColor,
-                      borderRadius: const BorderRadius.vertical(
-                        top: Radius.circular(24),
+                  if (alreadyAssigned) ...[
+                    const SizedBox(height: 12),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: palette.warningBg,
+                        borderRadius: BorderRadius.circular(10),
                       ),
-                      border: Border.all(color: palette.borderCard),
+                      child: Text(
+                        '$residentName is already assigned to Room $assignedRoom \u2022 Bed ${normalizedBedNumber(assignedBed)}.',
+                        style: TextStyle(
+                          color: palette.statusWarning,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
                     ),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        _sheetHandle(palette),
-                        const SizedBox(height: 16),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    'Assign Bed',
-                                    style: TextStyle(
-                                      fontSize: 20,
-                                      fontWeight: FontWeight.bold,
-                                      color: palette.ink900,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    'Resident: $residentName',
-                                    style: TextStyle(
-                                      fontSize: 13,
-                                      color: palette.brand700,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 4,
-                              ),
-                              decoration: BoxDecoration(
-                                color: palette.mint100,
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                              child: Text(
-                                '${allVacant.length} vacant',
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.bold,
-                                  color: palette.brand700,
-                                ),
-                              ),
-                            ),
-                          ],
+                  ],
+                  const SizedBox(height: 16),
+                  TextField(
+                    onChanged: (val) => setModalState(() => searchFilter = val),
+                    style: TextStyle(color: palette.ink900, fontSize: 14),
+                    decoration: InputDecoration(
+                      hintText: 'Search room or floor (e.g. F1, 1st)...',
+                      hintStyle: TextStyle(color: palette.ink500, fontSize: 13),
+                      prefixIcon: Icon(
+                        Icons.search_rounded,
+                        color: palette.ink500,
+                        size: 20,
+                      ),
+                      filled: true,
+                      fillColor: palette.surface,
+                      contentPadding: const EdgeInsets.symmetric(vertical: 12),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: BorderSide(color: palette.surfaceContainer),
+                      ),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: BorderSide(color: palette.surfaceContainer),
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: BorderSide(
+                          color: palette.brand700,
+                          width: 1.5,
                         ),
-                        if (alreadyAssigned) ...[
-                          const SizedBox(height: 12),
-                          Container(
-                            width: double.infinity,
-                            padding: const EdgeInsets.all(10),
-                            decoration: BoxDecoration(
-                              color: palette.warningBg,
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                            child: Text(
-                              '$residentName is already assigned to Room $assignedRoom \u2022 Bed ${normalizedBedNumber(assignedBed)}.',
-                              style: TextStyle(
-                                color: palette.statusWarning,
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                        ],
-                        const SizedBox(height: 16),
-                        TextField(
-                          onChanged: (val) =>
-                              setModalState(() => searchFilter = val),
-                          style: TextStyle(color: palette.ink900, fontSize: 14),
-                          decoration: InputDecoration(
-                            hintText: 'Search room or floor (e.g. F1, 1st)...',
-                            hintStyle: TextStyle(
-                              color: palette.ink500,
-                              fontSize: 13,
-                            ),
-                            prefixIcon: Icon(
-                              Icons.search_rounded,
-                              color: palette.ink500,
-                              size: 20,
-                            ),
-                            filled: true,
-                            fillColor: palette.surface,
-                            contentPadding: const EdgeInsets.symmetric(
-                              vertical: 12,
-                            ),
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(12),
-                              borderSide: BorderSide(
-                                color: palette.surfaceContainer,
-                              ),
-                            ),
-                            enabledBorder: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(12),
-                              borderSide: BorderSide(
-                                color: palette.surfaceContainer,
-                              ),
-                            ),
-                            focusedBorder: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(12),
-                              borderSide: BorderSide(
-                                color: palette.brand700,
-                                width: 1.5,
-                              ),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                        Flexible(
-                          child: filtered.isEmpty
-                              ? SingleChildScrollView(
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      vertical: 28,
-                                    ),
-                                    child: Center(
-                                      child: Text(
-                                        allVacant.isEmpty
-                                            ? 'No vacant beds available in the hostel.'
-                                            : 'No matching vacant beds found.',
-                                        style: TextStyle(
-                                          color: palette.ink500,
-                                          fontSize: 14,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                )
-                              : ListView.separated(
-                                  shrinkWrap: true,
-                                  itemCount: filtered.length,
-                                  separatorBuilder: (_, _) => Divider(
-                                    height: 1,
-                                    color: palette.surfaceContainer.withValues(
-                                      alpha: 0.5,
-                                    ),
-                                  ),
-                                  itemBuilder: (context, index) {
-                                    final item = filtered[index];
-                                    final canAssign =
-                                        !disabled && !alreadyAssigned;
-                                    return MotionEntrance(
-                                      index: index,
-                                      child: ListTile(
-                                        contentPadding:
-                                            const EdgeInsets.symmetric(
-                                              horizontal: 4,
-                                              vertical: 2,
-                                            ),
-                                        leading: Container(
-                                          padding: const EdgeInsets.all(10),
-                                          decoration: BoxDecoration(
-                                            color: palette.mint100,
-                                            borderRadius: BorderRadius.circular(
-                                              12,
-                                            ),
-                                          ),
-                                          child: Icon(
-                                            Icons.meeting_room_rounded,
-                                            color: palette.brand700,
-                                            size: 20,
-                                          ),
-                                        ),
-                                        title: Text(
-                                          'Room ${item.roomNumber} \u2022 Bed ${item.bedNumber}',
-                                          style: TextStyle(
-                                            fontWeight: FontWeight.bold,
-                                            fontSize: 14,
-                                            color: palette.ink900,
-                                          ),
-                                        ),
-                                        subtitle: Text(
-                                          '${item.floorName} \u2022 ${item.roomType}',
-                                          style: TextStyle(
-                                            fontSize: 12,
-                                            color: palette.ink500,
-                                          ),
-                                        ),
-                                        trailing: MotionPress(
-                                          enabled: canAssign,
-                                          child: ElevatedButton(
-                                            onPressed: canAssign
-                                                ? () => Navigator.pop(
-                                                    sheetContext,
-                                                    item,
-                                                  )
-                                                : null,
-                                            style: ElevatedButton.styleFrom(
-                                              backgroundColor: palette.brand700,
-                                              foregroundColor: onPrimary,
-                                              elevation: 0,
-                                              minimumSize: const Size(48, 48),
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                    horizontal: 14,
-                                                    vertical: 8,
-                                                  ),
-                                              shape: RoundedRectangleBorder(
-                                                borderRadius:
-                                                    BorderRadius.circular(10),
-                                              ),
-                                            ),
-                                            child: const Text(
-                                              'Assign',
-                                              style: TextStyle(
-                                                fontSize: 12,
-                                                fontWeight: FontWeight.bold,
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    );
-                                  },
-                                ),
-                        ),
-                      ],
+                      ),
                     ),
                   ),
-                ),
+                  const SizedBox(height: 12),
+                ],
+                body: filtered.isEmpty
+                    ? Flexible(
+                        child: SingleChildScrollView(
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 28),
+                            child: Center(
+                              child: Text(
+                                allVacant.isEmpty
+                                    ? 'No vacant beds available in the hostel.'
+                                    : 'No matching vacant beds found.',
+                                style: TextStyle(
+                                  color: palette.ink500,
+                                  fontSize: 14,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      )
+                    : Expanded(
+                        child: ListView.separated(
+                          itemCount: filtered.length,
+                          separatorBuilder: (_, _) => Divider(
+                            height: 1,
+                            color: palette.surfaceContainer.withValues(
+                              alpha: 0.5,
+                            ),
+                          ),
+                          itemBuilder: (context, index) {
+                            final item = filtered[index];
+                            final canAssign = !disabled && !alreadyAssigned;
+                            return MotionEntrance(
+                              index: index,
+                              child: ListTile(
+                                contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: 4,
+                                  vertical: 2,
+                                ),
+                                leading: Container(
+                                  padding: const EdgeInsets.all(10),
+                                  decoration: BoxDecoration(
+                                    color: palette.mint100,
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  child: Icon(
+                                    Icons.meeting_room_rounded,
+                                    color: palette.brand700,
+                                    size: 20,
+                                  ),
+                                ),
+                                title: Text(
+                                  'Room ${item.roomNumber} \u2022 Bed ${item.bedNumber}',
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 14,
+                                    color: palette.ink900,
+                                  ),
+                                ),
+                                subtitle: Text(
+                                  '${item.floorName} \u2022 ${item.roomType}',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: palette.ink500,
+                                  ),
+                                ),
+                                trailing: MotionPress(
+                                  enabled: canAssign,
+                                  child: ElevatedButton(
+                                    onPressed: canAssign
+                                        ? () =>
+                                              Navigator.pop(sheetContext, item)
+                                        : null,
+                                    style: ElevatedButton.styleFrom(
+                                      backgroundColor: palette.brand700,
+                                      foregroundColor: onPrimary,
+                                      elevation: 0,
+                                      minimumSize: const Size(48, 48),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 14,
+                                        vertical: 8,
+                                      ),
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
+                                    ),
+                                    child: const Text(
+                                      'Assign',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                      ),
               );
             },
           );
@@ -747,212 +760,147 @@ Future<VacantBedSlot?> showTransferBedSheet(
                   ) ==
                   normalizedBedNumber(currentBed);
 
-          final bottomInset = MediaQuery.viewInsetsOf(sheetContext).bottom;
-          return Padding(
-            padding: EdgeInsets.only(bottom: bottomInset),
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                maxHeight: _sheetMaxHeight(sheetContext, ratio: 0.72),
+          return _buildBoundedListSheet(
+            sheetContext,
+            palette: palette,
+            heightRatio: 0.72,
+            topChildren: [
+              _sheetHandle(palette),
+              const SizedBox(height: 16),
+              _sheetHeader(
+                palette,
+                title: 'Transfer Resident',
+                subtitle:
+                    'Moving: $residentName (Currently in $currentRoom \u2022 Bed $currentBed)',
+                subtitleColor: palette.brand700,
+                subtitleFontSize: 12,
+                badgeText: '${vacantBeds.length} vacant',
               ),
-              child: Container(
-                padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
-                decoration: BoxDecoration(
-                  color: palette.cardColor,
-                  borderRadius: const BorderRadius.vertical(
-                    top: Radius.circular(24),
+              if (!stillAtSource) ...[
+                const SizedBox(height: 12),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: palette.warningBg,
+                    borderRadius: BorderRadius.circular(10),
                   ),
-                  border: Border.all(color: palette.borderCard),
+                  child: Text(
+                    'This resident\'s assignment changed recently. Reopen to transfer.',
+                    style: TextStyle(
+                      color: palette.statusWarning,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
                 ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _sheetHandle(palette),
-                    const SizedBox(height: 16),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'Transfer Resident',
-                                style: TextStyle(
-                                  fontSize: 20,
-                                  fontWeight: FontWeight.bold,
-                                  color: palette.ink900,
-                                ),
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                'Moving: $residentName (Currently in $currentRoom \u2022 Bed $currentBed)',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: palette.brand700,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 4,
-                          ),
-                          decoration: BoxDecoration(
-                            color: palette.mint100,
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: Text(
-                            '${vacantBeds.length} vacant',
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.bold,
-                              color: palette.brand700,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    if (!stillAtSource) ...[
-                      const SizedBox(height: 12),
-                      Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(
-                          color: palette.warningBg,
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Text(
-                          'This resident\'s assignment changed recently. Reopen to transfer.',
-                          style: TextStyle(
-                            color: palette.statusWarning,
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ],
-                    const SizedBox(height: 16),
-                    Text(
-                      'SELECT DESTINATION BED',
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.bold,
-                        letterSpacing: 0.8,
-                        color: palette.ink500,
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    Flexible(
-                      child: vacantBeds.isEmpty
-                          ? SingleChildScrollView(
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  vertical: 24,
-                                ),
-                                child: Center(
-                                  child: Text(
-                                    'No vacant beds available to transfer.',
-                                    style: TextStyle(
-                                      color: palette.ink500,
-                                      fontSize: 14,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            )
-                          : ListView.separated(
-                              shrinkWrap: true,
-                              itemCount: vacantBeds.length,
-                              separatorBuilder: (_, _) => Divider(
-                                height: 1,
-                                color: palette.surfaceContainer.withValues(
-                                  alpha: 0.5,
-                                ),
-                              ),
-                              itemBuilder: (context, index) {
-                                final item = vacantBeds[index];
-                                final canSelect = !disabled && stillAtSource;
-                                return MotionEntrance(
-                                  index: index,
-                                  child: ListTile(
-                                    contentPadding: const EdgeInsets.symmetric(
-                                      horizontal: 4,
-                                      vertical: 2,
-                                    ),
-                                    leading: Container(
-                                      padding: const EdgeInsets.all(10),
-                                      decoration: BoxDecoration(
-                                        color: palette.mint100,
-                                        borderRadius: BorderRadius.circular(12),
-                                      ),
-                                      child: Icon(
-                                        Icons.meeting_room_rounded,
-                                        color: palette.brand700,
-                                        size: 20,
-                                      ),
-                                    ),
-                                    title: Text(
-                                      'Room ${item.roomNumber} \u2022 Bed ${item.bedNumber}',
-                                      style: TextStyle(
-                                        fontWeight: FontWeight.bold,
-                                        fontSize: 14,
-                                        color: palette.ink900,
-                                      ),
-                                    ),
-                                    subtitle: Text(
-                                      '${item.floorName} \u2022 ${item.roomType}',
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        color: palette.ink500,
-                                      ),
-                                    ),
-                                    trailing: MotionPress(
-                                      enabled: canSelect,
-                                      child: ElevatedButton(
-                                        onPressed: canSelect
-                                            ? () => Navigator.pop(
-                                                sheetContext,
-                                                item,
-                                              )
-                                            : null,
-                                        style: ElevatedButton.styleFrom(
-                                          backgroundColor: palette.brand700,
-                                          foregroundColor: onPrimary,
-                                          elevation: 0,
-                                          minimumSize: const Size(48, 48),
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 14,
-                                            vertical: 8,
-                                          ),
-                                          shape: RoundedRectangleBorder(
-                                            borderRadius: BorderRadius.circular(
-                                              10,
-                                            ),
-                                          ),
-                                        ),
-                                        child: const Text(
-                                          'Select',
-                                          style: TextStyle(
-                                            fontSize: 12,
-                                            fontWeight: FontWeight.bold,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                );
-                              },
-                            ),
-                    ),
-                  ],
+              ],
+              const SizedBox(height: 16),
+              Text(
+                'SELECT DESTINATION BED',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.bold,
+                  letterSpacing: 0.8,
+                  color: palette.ink500,
                 ),
               ),
-            ),
+              const SizedBox(height: 10),
+            ],
+            body: vacantBeds.isEmpty
+                ? Flexible(
+                    child: SingleChildScrollView(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 24),
+                        child: Center(
+                          child: Text(
+                            'No vacant beds available to transfer.',
+                            style: TextStyle(
+                              color: palette.ink500,
+                              fontSize: 14,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  )
+                : Expanded(
+                    child: ListView.separated(
+                      itemCount: vacantBeds.length,
+                      separatorBuilder: (_, _) => Divider(
+                        height: 1,
+                        color: palette.surfaceContainer.withValues(alpha: 0.5),
+                      ),
+                      itemBuilder: (context, index) {
+                        final item = vacantBeds[index];
+                        final canSelect = !disabled && stillAtSource;
+                        return MotionEntrance(
+                          index: index,
+                          child: ListTile(
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 4,
+                              vertical: 2,
+                            ),
+                            leading: Container(
+                              padding: const EdgeInsets.all(10),
+                              decoration: BoxDecoration(
+                                color: palette.mint100,
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: Icon(
+                                Icons.meeting_room_rounded,
+                                color: palette.brand700,
+                                size: 20,
+                              ),
+                            ),
+                            title: Text(
+                              'Room ${item.roomNumber} \u2022 Bed ${item.bedNumber}',
+                              style: TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 14,
+                                color: palette.ink900,
+                              ),
+                            ),
+                            subtitle: Text(
+                              '${item.floorName} \u2022 ${item.roomType}',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: palette.ink500,
+                              ),
+                            ),
+                            trailing: MotionPress(
+                              enabled: canSelect,
+                              child: ElevatedButton(
+                                onPressed: canSelect
+                                    ? () => Navigator.pop(sheetContext, item)
+                                    : null,
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: palette.brand700,
+                                  foregroundColor: onPrimary,
+                                  elevation: 0,
+                                  minimumSize: const Size(48, 48),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                    vertical: 8,
+                                  ),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                ),
+                                child: const Text(
+                                  'Select',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
           );
         },
       );
@@ -1588,216 +1536,84 @@ Future<RoomDetailsAction?> showRoomDetailsSheet(
             }
           }
 
-          final bottomInset = MediaQuery.viewInsetsOf(sheetContext).bottom;
-          return Padding(
-            padding: EdgeInsets.only(bottom: bottomInset),
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                maxHeight: _sheetMaxHeight(sheetContext, ratio: 0.75),
+          return _buildBoundedListSheet(
+            sheetContext,
+            palette: palette,
+            heightRatio: 0.75,
+            topChildren: [
+              _sheetHandle(palette),
+              const SizedBox(height: 16),
+              _sheetHeader(
+                palette,
+                title: 'Room ${room.roomNumber} Overview',
+                subtitle:
+                    '${floorName.isNotEmpty ? '$floorName \u2022 ' : ''}${room.roomType} (${room.capacity} Beds)',
+                badgeText: vacantCount == 0
+                    ? 'FULLY OCCUPIED'
+                    : '$vacantCount VACANT',
+                badgeBackground: vacantCount == 0
+                    ? palette.surfaceContainer
+                    : palette.mint100,
+                badgeColor: vacantCount == 0
+                    ? palette.ink500
+                    : palette.brand700,
+                badgeVerticalPadding: 5,
               ),
-              child: Container(
-                padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
-                decoration: BoxDecoration(
-                  color: palette.cardColor,
-                  borderRadius: const BorderRadius.vertical(
-                    top: Radius.circular(24),
-                  ),
-                  border: Border.all(color: palette.borderCard),
+              const SizedBox(height: 16),
+              Text(
+                'ROOMMATES & BED ALLOCATION',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.bold,
+                  letterSpacing: 0.8,
+                  color: palette.ink500,
                 ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _sheetHandle(palette),
-                    const SizedBox(height: 16),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'Room ${room.roomNumber} Overview',
-                                style: TextStyle(
-                                  fontSize: 20,
-                                  fontWeight: FontWeight.bold,
-                                  color: palette.ink900,
-                                ),
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                '${floorName.isNotEmpty ? '$floorName \u2022 ' : ''}${room.roomType} (${room.capacity} Beds)',
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  color: palette.ink500,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 5,
-                          ),
-                          decoration: BoxDecoration(
-                            color: vacantCount == 0
-                                ? palette.surfaceContainer
-                                : palette.mint100,
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: Text(
-                            vacantCount == 0
-                                ? 'FULLY OCCUPIED'
-                                : '$vacantCount VACANT',
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.bold,
-                              color: vacantCount == 0
-                                  ? palette.ink500
-                                  : palette.brand700,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 16),
-                    Text(
-                      'ROOMMATES & BED ALLOCATION',
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.bold,
-                        letterSpacing: 0.8,
-                        color: palette.ink500,
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    Flexible(
-                      child: ListView.separated(
-                        shrinkWrap: true,
-                        itemCount: room.beds.length,
-                        separatorBuilder: (_, _) => Divider(
-                          height: 1,
-                          color: palette.surfaceContainer.withValues(
-                            alpha: 0.5,
-                          ),
-                        ),
-                        itemBuilder: (context, index) {
-                          final bed = room.beds[index];
-                          final occ = snapshot.occupantFor(
-                            room.roomNumber,
-                            bed.bedNumber,
-                          );
+              ),
+              const SizedBox(height: 10),
+            ],
+            body: Expanded(
+              child: ListView.separated(
+                itemCount: room.beds.length,
+                separatorBuilder: (_, _) => Divider(
+                  height: 1,
+                  color: palette.surfaceContainer.withValues(alpha: 0.5),
+                ),
+                itemBuilder: (context, index) {
+                  final bed = room.beds[index];
+                  final occ = snapshot.occupantFor(
+                    room.roomNumber,
+                    bed.bedNumber,
+                  );
 
-                          if (occ != null) {
-                            final name =
-                                nonEmptyTrimmed(occ['name']) ?? 'Resident';
-                            final phone =
-                                nonEmptyTrimmed(occ['phone']) ?? 'No phone';
-                            final avatar = occ['avatar_url']?.toString();
+                  if (occ != null) {
+                    final name = nonEmptyTrimmed(occ['name']) ?? 'Resident';
+                    final phone = nonEmptyTrimmed(occ['phone']) ?? 'No phone';
+                    final avatar = occ['avatar_url']?.toString();
 
-                            return MotionEntrance(
-                              index: index,
-                              child: ListTile(
-                                contentPadding: const EdgeInsets.symmetric(
-                                  horizontal: 4,
-                                  vertical: 2,
-                                ),
-                                leading: AppAvatar(
-                                  radius: 18,
-                                  imageUrl: avatar,
-                                  name: name,
-                                  backgroundColor: palette.mint100,
-                                  foregroundColor: palette.brand700,
-                                  fontSize: 13,
-                                ),
-                                title: Row(
-                                  children: [
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 6,
-                                        vertical: 2,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: palette.mint100,
-                                        borderRadius: BorderRadius.circular(6),
-                                      ),
-                                      child: Text(
-                                        'Bed ${bed.bedNumber}',
-                                        style: TextStyle(
-                                          fontSize: 10,
-                                          fontWeight: FontWeight.bold,
-                                          color: palette.brand700,
-                                        ),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Expanded(
-                                      child: Text(
-                                        name,
-                                        style: TextStyle(
-                                          fontWeight: FontWeight.bold,
-                                          fontSize: 13,
-                                          color: palette.ink900,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                subtitle: Text(
-                                  phone,
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    color: palette.ink500,
-                                  ),
-                                ),
-                                trailing: MotionPress(
-                                  child: IconButton(
-                                    constraints: const BoxConstraints(
-                                      minWidth: 48,
-                                      minHeight: 48,
-                                    ),
-                                    tooltip:
-                                        'Manage $name in Bed ${bed.bedNumber}',
-                                    icon: Icon(
-                                      Icons.more_vert_rounded,
-                                      color: palette.ink500,
-                                      size: 20,
-                                    ),
-                                    onPressed: () => Navigator.pop(
-                                      sheetContext,
-                                      ManageRoomOccupantAction(
-                                        occupant: occ,
-                                        roomNumber: room.roomNumber,
-                                        bedNumber: bed.bedNumber,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            );
-                          }
-
-                          return ListTile(
-                            contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 4,
-                              vertical: 2,
-                            ),
-                            leading: Container(
-                              padding: const EdgeInsets.all(8),
-                              decoration: BoxDecoration(
-                                color: palette.surface,
-                                borderRadius: BorderRadius.circular(10),
-                              ),
-                              child: Icon(
-                                Icons.single_bed_outlined,
-                                color: palette.ink500,
-                                size: 18,
-                              ),
-                            ),
-                            title: Row(
+                    return MotionEntrance(
+                      index: index,
+                      child: _sheetItemTile(
+                        sheetContext,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 6,
+                        ),
+                        leading: AppAvatar(
+                          radius: 18,
+                          imageUrl: avatar,
+                          name: name,
+                          backgroundColor: palette.mint100,
+                          foregroundColor: palette.brand700,
+                          fontSize: 13,
+                        ),
+                        content: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 4,
+                              crossAxisAlignment: WrapCrossAlignment.center,
                               children: [
                                 Container(
                                   padding: const EdgeInsets.symmetric(
@@ -1805,7 +1621,7 @@ Future<RoomDetailsAction?> showRoomDetailsSheet(
                                     vertical: 2,
                                   ),
                                   decoration: BoxDecoration(
-                                    color: palette.surfaceContainer,
+                                    color: palette.mint100,
                                     borderRadius: BorderRadius.circular(6),
                                   ),
                                   child: Text(
@@ -1813,61 +1629,137 @@ Future<RoomDetailsAction?> showRoomDetailsSheet(
                                     style: TextStyle(
                                       fontSize: 10,
                                       fontWeight: FontWeight.bold,
-                                      color: palette.ink500,
+                                      color: palette.brand700,
                                     ),
                                   ),
                                 ),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: Text(
-                                    'Vacant Spot',
-                                    style: TextStyle(
-                                      color: palette.ink500,
-                                      fontSize: 13,
-                                      fontStyle: FontStyle.italic,
-                                    ),
+                                Text(
+                                  name,
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 13,
+                                    color: palette.ink900,
                                   ),
                                 ),
                               ],
                             ),
-                            trailing: TextButton.icon(
-                              onPressed: disabled
-                                  ? null
-                                  : () => Navigator.pop(
-                                      sheetContext,
-                                      AssignRoomBedAction(
-                                        roomNumber: room.roomNumber,
-                                        bedIdentifier: bed.rawIdentifier,
-                                        bedNumber: bed.bedNumber,
-                                      ),
-                                    ),
-                              style: TextButton.styleFrom(
-                                minimumSize: const Size(48, 48),
-                              ),
-                              icon: Icon(
-                                Icons.add,
-                                size: 14,
-                                color: disabled
-                                    ? palette.ink300
-                                    : palette.brand700,
-                              ),
-                              label: Text(
-                                'Assign',
-                                style: TextStyle(
-                                  color: disabled
-                                      ? palette.ink300
-                                      : palette.brand700,
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.bold,
-                                ),
+                            const SizedBox(height: 2),
+                            Text(
+                              phone,
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: palette.ink500,
                               ),
                             ),
-                          );
-                        },
+                          ],
+                        ),
+                        trailing: MotionPress(
+                          child: IconButton(
+                            constraints: const BoxConstraints(
+                              minWidth: 48,
+                              minHeight: 48,
+                            ),
+                            tooltip: 'Manage $name in Bed ${bed.bedNumber}',
+                            icon: Icon(
+                              Icons.more_vert_rounded,
+                              color: palette.ink500,
+                              size: 20,
+                            ),
+                            onPressed: () => Navigator.pop(
+                              sheetContext,
+                              ManageRoomOccupantAction(
+                                occupant: occ,
+                                roomNumber: room.roomNumber,
+                                bedNumber: bed.bedNumber,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  }
+
+                  return _sheetItemTile(
+                    sheetContext,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 4,
+                      vertical: 6,
+                    ),
+                    leading: Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: palette.surface,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Icon(
+                        Icons.single_bed_outlined,
+                        color: palette.ink500,
+                        size: 18,
                       ),
                     ),
-                  ],
-                ),
+                    content: Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: palette.surfaceContainer,
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            'Bed ${bed.bedNumber}',
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.bold,
+                              color: palette.ink500,
+                            ),
+                          ),
+                        ),
+                        Text(
+                          'Vacant Spot',
+                          style: TextStyle(
+                            color: palette.ink500,
+                            fontSize: 13,
+                            fontStyle: FontStyle.italic,
+                          ),
+                        ),
+                      ],
+                    ),
+                    trailing: TextButton.icon(
+                      onPressed: disabled
+                          ? null
+                          : () => Navigator.pop(
+                              sheetContext,
+                              AssignRoomBedAction(
+                                roomNumber: room.roomNumber,
+                                bedIdentifier: bed.rawIdentifier,
+                                bedNumber: bed.bedNumber,
+                              ),
+                            ),
+                      style: TextButton.styleFrom(
+                        minimumSize: const Size(48, 48),
+                      ),
+                      icon: Icon(
+                        Icons.add,
+                        size: 14,
+                        color: disabled ? palette.ink300 : palette.brand700,
+                      ),
+                      label: Text(
+                        'Assign',
+                        style: TextStyle(
+                          color: disabled ? palette.ink300 : palette.brand700,
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                  );
+                },
               ),
             ),
           );
@@ -1900,201 +1792,142 @@ Future<Map<String, dynamic>?> showUnassignedResidentsSheet(
           final unassigned = snapshot.unassignedResidents;
           final hasVacantBeds = snapshot.allVacantBeds().isNotEmpty;
 
-          final bottomInset = MediaQuery.viewInsetsOf(sheetContext).bottom;
-          return Padding(
-            padding: EdgeInsets.only(bottom: bottomInset),
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                maxHeight: _sheetMaxHeight(sheetContext, ratio: 0.78),
+          return _buildBoundedListSheet(
+            sheetContext,
+            palette: palette,
+            heightRatio: 0.78,
+            topChildren: [
+              _sheetHandle(palette),
+              const SizedBox(height: 16),
+              _sheetHeader(
+                palette,
+                title: 'Unassigned Residents',
+                subtitle:
+                    '${unassigned.length} resident${unassigned.length == 1 ? '' : 's'} awaiting room allocation',
+                badgeText: 'ACTION NEEDED',
+                badgeBackground: palette.warningBg,
+                badgeColor: palette.statusWarning,
+                badgeFontSize: 10,
               ),
-              child: Container(
-                padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
-                decoration: BoxDecoration(
-                  color: palette.cardColor,
-                  borderRadius: const BorderRadius.vertical(
-                    top: Radius.circular(24),
-                  ),
-                  border: Border.all(color: palette.borderCard),
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _sheetHandle(palette),
-                    const SizedBox(height: 16),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Expanded(
+              const SizedBox(height: 16),
+            ],
+            body: unassigned.isEmpty
+                ? Flexible(
+                    child: SingleChildScrollView(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 28),
+                        child: Center(
                           child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
                             children: [
+                              Icon(
+                                Icons.check_circle_outline_rounded,
+                                size: 48,
+                                color: palette.brand700,
+                              ),
+                              const SizedBox(height: 8),
                               Text(
-                                'Unassigned Residents',
+                                'All residents have rooms assigned!',
                                 style: TextStyle(
-                                  fontSize: 20,
                                   fontWeight: FontWeight.bold,
                                   color: palette.ink900,
-                                ),
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                '${unassigned.length} resident${unassigned.length == 1 ? '' : 's'} awaiting room allocation',
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  color: palette.ink500,
                                 ),
                               ),
                             ],
                           ),
                         ),
-                        const SizedBox(width: 12),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 4,
-                          ),
-                          decoration: BoxDecoration(
-                            color: palette.warningBg,
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: Text(
-                            'ACTION NEEDED',
-                            style: TextStyle(
-                              fontSize: 10,
-                              fontWeight: FontWeight.bold,
-                              color: palette.statusWarning,
-                            ),
-                          ),
-                        ),
-                      ],
+                      ),
                     ),
-                    const SizedBox(height: 16),
-                    Flexible(
-                      child: unassigned.isEmpty
-                          ? SingleChildScrollView(
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  vertical: 28,
-                                ),
-                                child: Center(
-                                  child: Column(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(
-                                        Icons.check_circle_outline_rounded,
-                                        size: 48,
-                                        color: palette.brand700,
-                                      ),
-                                      const SizedBox(height: 8),
-                                      Text(
-                                        'All residents have rooms assigned!',
-                                        style: TextStyle(
-                                          fontWeight: FontWeight.bold,
-                                          color: palette.ink900,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            )
-                          : ListView.separated(
-                              shrinkWrap: true,
-                              itemCount: unassigned.length,
-                              separatorBuilder: (_, _) => Divider(
-                                height: 1,
-                                color: palette.surfaceContainer.withValues(
-                                  alpha: 0.5,
-                                ),
-                              ),
-                              itemBuilder: (context, index) {
-                                final res = unassigned[index];
-                                final name =
-                                    nonEmptyTrimmed(res['name']) ?? 'Resident';
-                                final phone =
-                                    nonEmptyTrimmed(res['phone']) ?? 'No phone';
-                                final avatar = res['avatar_url']?.toString();
-                                final inst = nonEmptyTrimmed(
-                                  res['institution'],
-                                );
-                                final canAssign = !disabled;
+                  )
+                : Expanded(
+                    child: ListView.separated(
+                      itemCount: unassigned.length,
+                      separatorBuilder: (_, _) => Divider(
+                        height: 1,
+                        color: palette.surfaceContainer.withValues(alpha: 0.5),
+                      ),
+                      itemBuilder: (context, index) {
+                        final res = unassigned[index];
+                        final name = nonEmptyTrimmed(res['name']) ?? 'Resident';
+                        final phone =
+                            nonEmptyTrimmed(res['phone']) ?? 'No phone';
+                        final avatar = res['avatar_url']?.toString();
+                        final inst = nonEmptyTrimmed(res['institution']);
+                        final canAssign = !disabled;
 
-                                return MotionEntrance(
-                                  index: index,
-                                  child: ListTile(
-                                    contentPadding: const EdgeInsets.symmetric(
-                                      horizontal: 4,
-                                      vertical: 4,
-                                    ),
-                                    leading: AppAvatar(
-                                      radius: 20,
-                                      imageUrl: avatar,
-                                      name: name,
-                                      backgroundColor: palette.mint100,
-                                      foregroundColor: palette.brand700,
-                                    ),
-                                    title: Text(
-                                      name,
-                                      style: TextStyle(
-                                        fontWeight: FontWeight.bold,
-                                        fontSize: 14,
-                                        color: palette.ink900,
-                                      ),
-                                    ),
-                                    subtitle: Text(
-                                      '$phone${inst != null ? ' \u2022 $inst' : ''}',
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        color: palette.ink500,
-                                      ),
-                                    ),
-                                    trailing: MotionPress(
-                                      enabled: canAssign,
-                                      child: ElevatedButton(
-                                        onPressed: canAssign
-                                            ? () => Navigator.pop(
-                                                sheetContext,
-                                                hasVacantBeds
-                                                    ? res
-                                                    : const <String, dynamic>{
-                                                        '_no_vacant_beds': true,
-                                                      },
-                                              )
-                                            : null,
-                                        style: ElevatedButton.styleFrom(
-                                          backgroundColor: palette.brand700,
-                                          foregroundColor: onPrimary,
-                                          elevation: 0,
-                                          minimumSize: const Size(48, 48),
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 14,
-                                            vertical: 8,
-                                          ),
-                                          shape: RoundedRectangleBorder(
-                                            borderRadius: BorderRadius.circular(
-                                              10,
-                                            ),
-                                          ),
-                                        ),
-                                        child: const Text(
-                                          'Assign Room',
-                                          style: TextStyle(
-                                            fontSize: 12,
-                                            fontWeight: FontWeight.bold,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                );
-                              },
+                        return MotionEntrance(
+                          index: index,
+                          child: _sheetItemTile(
+                            sheetContext,
+                            leading: AppAvatar(
+                              radius: 20,
+                              imageUrl: avatar,
+                              name: name,
+                              backgroundColor: palette.mint100,
+                              foregroundColor: palette.brand700,
                             ),
+                            content: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  name,
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 14,
+                                    color: palette.ink900,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  '$phone${inst != null ? ' \u2022 $inst' : ''}',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: palette.ink500,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            trailing: MotionPress(
+                              enabled: canAssign,
+                              child: ElevatedButton(
+                                onPressed: canAssign
+                                    ? () => Navigator.pop(
+                                        sheetContext,
+                                        hasVacantBeds
+                                            ? res
+                                            : const <String, dynamic>{
+                                                '_no_vacant_beds': true,
+                                              },
+                                      )
+                                    : null,
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: palette.brand700,
+                                  foregroundColor: onPrimary,
+                                  elevation: 0,
+                                  minimumSize: const Size(48, 48),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                    vertical: 8,
+                                  ),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                ),
+                                child: const Text(
+                                  'Assign Room',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        );
+                      },
                     ),
-                  ],
-                ),
-              ),
-            ),
+                  ),
           );
         },
       );

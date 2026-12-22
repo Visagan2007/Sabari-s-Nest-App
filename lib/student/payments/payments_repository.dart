@@ -207,6 +207,7 @@ class PaymentsRepository {
         .select()
         .eq('resident_id', userId)
         .order('created_at', ascending: false)
+        .limit(100)
         .retry(enabled: false);
 
     final Future<Map<String, dynamic>?> profileFuture = _client

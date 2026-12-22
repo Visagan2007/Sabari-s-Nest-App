@@ -1089,4 +1089,49 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets(
+    'intra-lane pointer drag moves the lens without rebuilding destination tabs or outer bar',
+    (tester) async {
+      await tester.pumpWidget(_harness(taps: <int>[], initialIndex: 0));
+      await tester.pumpAndSettle();
+
+      var navBarRebuilds = 0;
+      var tabRebuilds = 0;
+      final previousRebuildCallback = debugOnRebuildDirtyWidget;
+      debugOnRebuildDirtyWidget = (Element element, bool builtOnce) {
+        previousRebuildCallback?.call(element, builtOnce);
+        if (element.widget is LiquidGlassNavigationBar) {
+          navBarRebuilds++;
+        } else if (element.widget.key is ValueKey<String> &&
+            (element.widget.key! as ValueKey<String>).value.startsWith(
+              'liquid-glass-tab-',
+            )) {
+          tabRebuilds++;
+        }
+      };
+      addTearDown(() => debugOnRebuildDirtyWidget = previousRebuildCallback);
+
+      final initialCenter = tester.getCenter(_selectionLens()).dx;
+      final gesture = await tester.startGesture(tester.getCenter(_tab(0)));
+      await gesture.moveBy(const Offset(24, 0));
+      await tester.pump();
+      await gesture.moveBy(const Offset(8, 0));
+      await tester.pump();
+
+      expect(tester.getCenter(_selectionLens()).dx, greaterThan(initialCenter));
+      expect(navBarRebuilds, 0);
+      expect(tabRebuilds, 0);
+
+      // Crossing into another tab updates only the tab row, never the outer bar.
+      await gesture.moveTo(tester.getCenter(_tab(2)));
+      await tester.pump();
+      expect(navBarRebuilds, 0);
+      expect(tabRebuilds, _destinations.length);
+
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    },
+  );
 }

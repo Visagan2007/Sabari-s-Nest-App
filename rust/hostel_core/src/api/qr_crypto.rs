@@ -62,12 +62,6 @@ struct QrPayload {
     kid: String,
     nbf: i64,
     exp: i64,
-    #[allow(dead_code)]
-    #[serde(default)]
-    name: Option<String>,
-    #[allow(dead_code)]
-    #[serde(default)]
-    room: Option<String>,
 }
 
 fn is_canonical_id(value: &str) -> bool {

@@ -14,6 +14,28 @@ class TimeService {
   static const _maxSleepDrift = Duration(seconds: 30);
   static const _maxWallJump = Duration(days: 30);
   static const _maxCacheAge = Duration(hours: 24);
+  static final RegExp _httpDatePattern = RegExp(
+    r'^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s+'
+    r'(\d{1,2})\s+'
+    r'(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+'
+    r'(\d{4})\s+'
+    r'(\d{2}):(\d{2}):(\d{2})\s+'
+    r'(?:GMT|UTC|\+0000)$',
+  );
+  static const Map<String, int> _httpMonths = {
+    'Jan': 1,
+    'Feb': 2,
+    'Mar': 3,
+    'Apr': 4,
+    'May': 5,
+    'Jun': 6,
+    'Jul': 7,
+    'Aug': 8,
+    'Sep': 9,
+    'Oct': 10,
+    'Nov': 11,
+    'Dec': 12,
+  };
   static final _defaultPrimaryUri = Uri.parse(
     'https://worldtimeapi.org/api/timezone/Asia/Kolkata',
   );
@@ -205,31 +227,10 @@ class TimeService {
   static DateTime? parseHttpDate(String? value) {
     if (value == null) return null;
     final trimmed = value.trim();
-    final match = RegExp(
-      r'^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s+'
-      r'(\d{1,2})\s+'
-      r'(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+'
-      r'(\d{4})\s+'
-      r'(\d{2}):(\d{2}):(\d{2})\s+'
-      r'(?:GMT|UTC|\+0000)$',
-    ).firstMatch(trimmed);
+    final match = _httpDatePattern.firstMatch(trimmed);
     if (match == null) return null;
-    const months = {
-      'Jan': 1,
-      'Feb': 2,
-      'Mar': 3,
-      'Apr': 4,
-      'May': 5,
-      'Jun': 6,
-      'Jul': 7,
-      'Aug': 8,
-      'Sep': 9,
-      'Oct': 10,
-      'Nov': 11,
-      'Dec': 12,
-    };
     final day = int.parse(match.group(1)!);
-    final month = months[match.group(2)!]!;
+    final month = _httpMonths[match.group(2)!]!;
     final year = int.parse(match.group(3)!);
     final hour = int.parse(match.group(4)!);
     final minute = int.parse(match.group(5)!);

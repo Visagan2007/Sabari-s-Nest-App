@@ -347,9 +347,12 @@ void main() {
 
       var phase = 0;
       String? profileSelect;
+      String? profileLimit;
+      String? messLimit;
       final transport = MockClient((request) async {
         if (request.url.path.endsWith('/profiles')) {
           profileSelect = request.url.queryParameters['select'];
+          profileLimit = request.url.queryParameters['limit'];
           return _jsonResponse(request, [
             {'id': 'id-2', 'name': 'zara', 'avatar_url': null},
             {'id': 'id-1', 'name': 'Aarav', 'avatar_url': null},
@@ -357,6 +360,7 @@ void main() {
             {'id': 'id-0', 'name': '   ', 'avatar_url': null},
           ]);
         }
+        messLimit = request.url.queryParameters['limit'];
         if (phase == 0) {
           return _jsonResponse(request, [
             {'resident_id': 'id-2', 'meal_type': 'dinner'},
@@ -382,6 +386,8 @@ void main() {
 
         expect(profileSelect, isNotNull);
         expect(profileSelect, isNot(contains('role')));
+        expect(profileLimit, '1000');
+        expect(messLimit, '1000');
         expect(find.byType(CustomScrollView), findsOneWidget);
         expect(find.byType(ListView), findsNothing);
         expect(
@@ -707,25 +713,10 @@ class _MessFakeRustApi implements HostelRustApi {
   final Future<void> Function()? onSearch;
 
   @override
-  bool get isNativeAvailable => true;
-
-  @override
-  bool get isComputeAvailable => true;
-
-  @override
   bool get isOfflineStoreAvailable => true;
 
   @override
   Future<bool> ensureComputeAvailable() async => true;
-
-  @override
-  Future<String> ping() async => 'hostel_core:fake:0.1.0';
-
-  @override
-  Future<Uint8List> optimizeAvatarPng(
-    Uint8List bytes, {
-    int maxDimension = 512,
-  }) async => bytes;
 
   @override
   Future<AvatarAssetPair> optimizeAvatarRgba({
@@ -781,24 +772,6 @@ class _MessFakeRustApi implements HostelRustApi {
   }) async {}
 
   @override
-  Future<int> upsertOfflineRecords({
-    required String scope,
-    required String collection,
-    required String rowsJson,
-  }) async {
-    final rows = (jsonDecode(rowsJson) as List<dynamic>)
-        .cast<Map<String, dynamic>>();
-    final list = records
-        .putIfAbsent(scope, () => {})
-        .putIfAbsent(collection, () => []);
-    for (final row in rows) {
-      list.removeWhere((item) => item['id'] == row['id']);
-      list.add(row);
-    }
-    return rows.length;
-  }
-
-  @override
   Future<int> upsertOfflineRecordsTyped({
     required String scope,
     required String collection,
@@ -817,29 +790,6 @@ class _MessFakeRustApi implements HostelRustApi {
       });
     }
     return rows.length;
-  }
-
-  @override
-  Future<String> searchOfflineRecords({
-    required String scope,
-    required String collection,
-    required String query,
-    int limit = 20,
-  }) async {
-    final hits = await searchOfflineRecordsTyped(
-      scope: scope,
-      collection: collection,
-      query: query,
-      limit: limit,
-    );
-    return jsonEncode([
-      for (final hit in hits)
-        {
-          'id': hit.id,
-          'payload_json': hit.payloadJson,
-          'updated_at_ms': hit.updatedAtMs,
-        },
-    ]);
   }
 
   @override

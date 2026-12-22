@@ -15,31 +15,16 @@ class AdminApprovalsRepository {
   static const _maxRows = 500;
 
   Future<List<Map<String, dynamic>>> fetchResidents() async {
-    List<dynamic> res;
-    try {
-      res = await _client
-          .from('profiles')
-          .select(
-            'id, name, phone, role, institution, guardian_name, guardian_phone, is_approved, created_at, avatar_url',
-          )
-          .inFilter('role', ['student', 'professional'])
-          .order('created_at', ascending: false)
-          .order('id', ascending: true)
-          .limit(_maxRows)
-          .timeout(_timeout);
-    } on PostgrestException catch (error) {
-      if (error.code != '42703') rethrow;
-      res = await _client
-          .from('profiles')
-          .select(
-            'id, name, phone, role, institution, guardian_name, guardian_phone, created_at, avatar_url',
-          )
-          .inFilter('role', ['student', 'professional'])
-          .order('created_at', ascending: false)
-          .order('id', ascending: true)
-          .limit(_maxRows)
-          .timeout(_timeout);
-    }
+    final List<dynamic> res = await _client
+        .from('profiles')
+        .select(
+          'id, name, phone, role, institution, guardian_name, guardian_phone, is_approved, created_at, avatar_url',
+        )
+        .inFilter('role', ['student', 'professional'])
+        .order('created_at', ascending: false)
+        .order('id', ascending: true)
+        .limit(_maxRows)
+        .timeout(_timeout);
     return res
         .map((e) => Map<String, dynamic>.from(e as Map))
         .toList(growable: false);

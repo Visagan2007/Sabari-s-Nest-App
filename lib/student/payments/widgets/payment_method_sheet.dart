@@ -21,19 +21,16 @@ class PaymentMethodSheet extends StatefulWidget {
     required this.billingLabel,
     required this.request,
     required this.showQrInitially,
-    this.onSelect,
   });
 
   final String billingLabel;
   final UpiPaymentRequest request;
-  final ValueChanged<UpiApp>? onSelect;
   final bool showQrInitially;
 
   static Future<UpiApp?> show(
     BuildContext context, {
     required String billingLabel,
     required UpiPaymentRequest request,
-    ValueChanged<UpiApp>? onSelect,
     bool showQr = false,
   }) {
     final palette = PaymentsTheme.of(context);
@@ -47,7 +44,6 @@ class PaymentMethodSheet extends StatefulWidget {
         child: PaymentMethodSheet._(
           billingLabel: billingLabel,
           request: request,
-          onSelect: onSelect,
           showQrInitially: showQr || !UpiLauncher.isSupported,
         ),
       ),
@@ -66,7 +62,6 @@ class _PaymentMethodSheetState extends State<PaymentMethodSheet> {
     if (_chosen) return;
     _chosen = true;
     Navigator.of(context).pop(app);
-    widget.onSelect?.call(app);
   }
 
   @override

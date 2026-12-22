@@ -17,6 +17,8 @@ abstract final class RentMoney {
     symbol: '\u20B9',
     decimalDigits: 2,
   );
+  static final RegExp _trailingZerosPattern = RegExp(r'0+$');
+  static final RegExp _trailingDotPattern = RegExp(r'\.$');
 
   static int toPaise(num value) => value.isFinite ? (value * 100).round() : 0;
 
@@ -46,8 +48,8 @@ abstract final class RentMoney {
     if (rounded >= 99950) {
       final trimmed = (rounded / 100000)
           .toStringAsFixed(2)
-          .replaceFirst(RegExp(r'0+$'), '')
-          .replaceFirst(RegExp(r'\.$'), '');
+          .replaceFirst(_trailingZerosPattern, '')
+          .replaceFirst(_trailingDotPattern, '');
       return '\u20B9${trimmed}L';
     }
     if (rounded >= 1000) {

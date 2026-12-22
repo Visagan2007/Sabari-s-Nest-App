@@ -1058,49 +1058,58 @@ class _TooltipCaretPainter extends CustomPainter {
   final Color borderColor;
   final bool isPointingUp;
 
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = color
-      ..style = PaintingStyle.fill;
+  static final Paint _fillPaint = Paint()..style = PaintingStyle.fill;
+  static final Paint _borderPaint = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 1.2
+    ..strokeCap = StrokeCap.round
+    ..strokeJoin = StrokeJoin.round;
 
-    final borderPaint = Paint()
-      ..color = borderColor
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.2
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round;
+  static final Map<(Size, bool), ({Path fill, Path border})> _pathCache =
+      <(Size, bool), ({Path fill, Path border})>{};
 
-    final path = Path();
+  static ({Path fill, Path border}) _pathsFor(Size size, bool isPointingUp) {
+    final key = (size, isPointingUp);
+    final cached = _pathCache[key];
+    if (cached != null) return cached;
+
+    final fill = Path();
+    final border = Path();
     if (isPointingUp) {
-      path
+      fill
         ..moveTo(0, size.height)
         ..lineTo(size.width / 2, 0)
         ..lineTo(size.width, size.height)
         ..close();
-
-      canvas.drawPath(path, paint);
-
-      final borderPath = Path()
+      border
         ..moveTo(0, size.height)
         ..lineTo(size.width / 2, 0)
         ..lineTo(size.width, size.height);
-      canvas.drawPath(borderPath, borderPaint);
     } else {
-      path
+      fill
         ..moveTo(0, 0)
         ..lineTo(size.width / 2, size.height)
         ..lineTo(size.width, 0)
         ..close();
-
-      canvas.drawPath(path, paint);
-
-      final borderPath = Path()
+      border
         ..moveTo(0, 0)
         ..lineTo(size.width / 2, size.height)
         ..lineTo(size.width, 0);
-      canvas.drawPath(borderPath, borderPaint);
     }
+
+    if (_pathCache.length >= 8) {
+      _pathCache.remove(_pathCache.keys.first);
+    }
+    return _pathCache[key] = (fill: fill, border: border);
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paths = _pathsFor(size, isPointingUp);
+    _fillPaint.color = color;
+    _borderPaint.color = borderColor;
+    canvas.drawPath(paths.fill, _fillPaint);
+    canvas.drawPath(paths.border, _borderPaint);
   }
 
   @override

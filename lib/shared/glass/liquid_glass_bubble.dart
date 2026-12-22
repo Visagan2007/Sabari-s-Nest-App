@@ -158,22 +158,25 @@ class RenderLiquidGlassBubbleBackdrop extends RenderProxyBox {
     bool active = true,
   ]) {
     assert(pixelRatio > 0);
-    final transform = attached && hasSize ? getTransformTo(null) : null;
-    final transformChanged = transform != null && transform != _lastTransform;
-    if (_shader == shader &&
+    final propsEqual =
+        _shader == shader &&
         _pixelRatio == pixelRatio &&
         _lift == lift &&
         _motion == motion &&
         _refraction == refraction &&
-        _active == active &&
-        !transformChanged) {
+        _active == active;
+    if (propsEqual) {
+      final transform = attached && hasSize ? getTransformTo(null) : null;
+      if (transform == null || transform == _lastTransform) {
+        return;
+      }
+      _lastTransform = transform;
+      markNeedsPaint();
       return;
     }
-    if (_active != active || _refraction != refraction) {
-      if (!active) {
-        _cachedBlurFilter = null;
-        _cachedBlurSigma = null;
-      }
+    if (!active) {
+      _cachedBlurFilter = null;
+      _cachedBlurSigma = null;
     }
     final needsCompositingUpdate = _active != active;
     _shader = shader;
@@ -182,7 +185,6 @@ class RenderLiquidGlassBubbleBackdrop extends RenderProxyBox {
     _motion = motion;
     _refraction = refraction;
     _active = active;
-    if (transform != null) _lastTransform = transform;
     if (needsCompositingUpdate) markNeedsCompositingBitsUpdate();
     markNeedsPaint();
   }

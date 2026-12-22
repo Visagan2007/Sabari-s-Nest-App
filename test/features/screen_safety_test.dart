@@ -2,12 +2,12 @@ import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:hostel_admin/auth/input_validation.dart';
 import 'package:hostel_admin/auth/login_screen.dart';
 import 'package:hostel_admin/auth/signup_screen.dart';
-import 'package:hostel_admin/features/mess/meal_cutoff.dart';
+import 'package:hostel_admin/core/services/meal_cutoff.dart';
 import 'package:hostel_admin/features/outpass/outpass_format.dart';
 import 'package:hostel_admin/features/outpass/outpass_actions.dart';
+import 'package:hostel_admin/shared/utils/input_validation.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';

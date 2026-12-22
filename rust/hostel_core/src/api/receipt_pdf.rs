@@ -1,5 +1,5 @@
 use krilla::color::rgb;
-use krilla::geom::Rect;
+use krilla::geom::{PathBuilder, Rect};
 use krilla::page::PageSettings;
 use krilla::surface::Surface;
 use krilla::Document;
@@ -9,8 +9,8 @@ use serde::Deserialize;
 
 use hostel_shared::pdf_layout::{
     draw_line, draw_rounded_box, draw_shaped_line, fill_rect, sanitize_single_line,
-    sanitize_text_capped, shape_line, with_font_bundle, wrap_and_shape, FontBundle, PAGE_HEIGHT,
-    PAGE_WIDTH,
+    sanitize_text_capped, shape_line, solid_fill, with_font_bundle, wrap_and_shape, FontBundle,
+    PAGE_HEIGHT, PAGE_WIDTH,
 };
 
 const MAX_RECEIPT_JSON_BYTES: usize = 256 * 1024;
@@ -619,7 +619,9 @@ fn draw_qr_matrix(
         palette.white,
     );
 
+    let mut pb = PathBuilder::new();
     for y in 0..rows {
+        let rect_y = origin_y + (y + QR_QUIET_ZONE_MODULES) as f32 * module_h;
         let mut x = 0u32;
         while x < cols {
             if matrix.get(x, y) == 0 {
@@ -631,15 +633,20 @@ fn draw_qr_matrix(
                 x += 1;
             }
             let run_len = x - run_start;
-            fill_rect(
-                surface,
+            if let Some(rect) = Rect::from_xywh(
                 origin_x + (run_start + QR_QUIET_ZONE_MODULES) as f32 * module_w,
-                origin_y + (y + QR_QUIET_ZONE_MODULES) as f32 * module_h,
+                rect_y,
                 run_len as f32 * module_w,
                 module_h,
-                palette.ink,
-            );
+            ) {
+                pb.push_rect(rect);
+            }
         }
+    }
+    if let Some(path) = pb.finish() {
+        surface.set_stroke(None);
+        surface.set_fill(Some(solid_fill(palette.ink)));
+        surface.draw_path(&path);
     }
 
     Ok(())

@@ -2,10 +2,16 @@ import 'dart:io';
 
 import 'package:path_provider/path_provider.dart';
 
+final RegExp _unsafeCsvFilenameCharsPattern = RegExp(r'[^a-zA-Z0-9._-]');
+final RegExp _dotsOnlyPattern = RegExp(r'^\.+$');
+
 /// Sanitizes [filename] into a safe single file name inside the target directory.
 String sanitizeCsvExportFilename(String filename) {
-  final safeName = filename.trim().replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
-  return (safeName.isEmpty || RegExp(r'^\.+$').hasMatch(safeName))
+  final safeName = filename.trim().replaceAll(
+    _unsafeCsvFilenameCharsPattern,
+    '_',
+  );
+  return (safeName.isEmpty || _dotsOnlyPattern.hasMatch(safeName))
       ? 'export.csv'
       : safeName;
 }

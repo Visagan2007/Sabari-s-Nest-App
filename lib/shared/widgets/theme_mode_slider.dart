@@ -381,85 +381,127 @@ class _ThemeModeSliderState extends State<ThemeModeSlider>
     );
   }
 
+  static const BorderRadius _indicatorRadius = BorderRadius.all(
+    Radius.circular(10),
+  );
+  static const LinearGradient _darkGradientDarkTheme = LinearGradient(
+    begin: Alignment.topLeft,
+    end: Alignment.bottomRight,
+    colors: [Color(0xFF26332C), Color(0xFF1A2420)],
+  );
+  static const LinearGradient _darkGradientLightTheme = LinearGradient(
+    begin: Alignment.topLeft,
+    end: Alignment.bottomRight,
+    colors: [Color(0xFF2A3630), Color(0xFF1D2622)],
+  );
+  static final Border _darkBorder = Border.all(
+    color: const Color(0xFF81C784).withValues(alpha: 0.4),
+    width: 1.2,
+  );
+  static final List<BoxShadow> _darkShadows = [
+    BoxShadow(
+      color: Colors.black.withValues(alpha: 0.45),
+      blurRadius: 8,
+      offset: const Offset(0, 2),
+    ),
+    BoxShadow(
+      color: const Color(0xFF81C784).withValues(alpha: 0.18),
+      blurRadius: 6,
+      spreadRadius: 0.5,
+    ),
+  ];
+  static final BoxDecoration _darkDecorationDarkTheme = BoxDecoration(
+    borderRadius: _indicatorRadius,
+    gradient: _darkGradientDarkTheme,
+    border: _darkBorder,
+    boxShadow: _darkShadows,
+  );
+  static final BoxDecoration _darkDecorationLightTheme = BoxDecoration(
+    borderRadius: _indicatorRadius,
+    gradient: _darkGradientLightTheme,
+    border: _darkBorder,
+    boxShadow: _darkShadows,
+  );
+  static final BoxDecoration _lightDecoration = BoxDecoration(
+    borderRadius: _indicatorRadius,
+    color: Colors.white,
+    border: Border.all(
+      color: const Color(0xFFF59E0B).withValues(alpha: 0.3),
+      width: 1.2,
+    ),
+    boxShadow: [
+      BoxShadow(
+        color: Colors.black.withValues(alpha: 0.08),
+        blurRadius: 8,
+        offset: const Offset(0, 2),
+      ),
+      BoxShadow(
+        color: const Color(0xFFF59E0B).withValues(alpha: 0.15),
+        blurRadius: 6,
+        spreadRadius: 0.5,
+      ),
+    ],
+  );
+  static final BoxShadow _systemBaseShadowDark = BoxShadow(
+    color: Colors.black.withValues(alpha: 0.35),
+    blurRadius: 8,
+    offset: const Offset(0, 2),
+  );
+  static final BoxShadow _systemBaseShadowLight = BoxShadow(
+    color: Colors.black.withValues(alpha: 0.08),
+    blurRadius: 8,
+    offset: const Offset(0, 2),
+  );
+  static final BoxDecoration _systemDecorationDarkDefault =
+      _buildSystemDecoration(true, AppPalette.dark.brand700);
+  static final BoxDecoration _systemDecorationLightDefault =
+      _buildSystemDecoration(false, AppPalette.light.brand700);
+
+  bool? _cachedSystemIsDark;
+  Color? _cachedSystemBrand700;
+  BoxDecoration? _cachedSystemDecoration;
+
+  static BoxDecoration _buildSystemDecoration(bool isDark, Color brand700) =>
+      BoxDecoration(
+        borderRadius: _indicatorRadius,
+        color: isDark ? const Color(0xFF242E28) : Colors.white,
+        border: Border.all(color: brand700.withValues(alpha: 0.35), width: 1.2),
+        boxShadow: [
+          isDark ? _systemBaseShadowDark : _systemBaseShadowLight,
+          BoxShadow(
+            color: brand700.withValues(alpha: 0.15),
+            blurRadius: 6,
+            spreadRadius: 0.5,
+          ),
+        ],
+      );
+
   BoxDecoration _getIndicatorDecoration(
     ThemeMode mode,
     bool isDark,
     AppPalette palette,
   ) {
-    final borderRadius = BorderRadius.circular(10);
-
     if (mode == ThemeMode.dark) {
-      return BoxDecoration(
-        borderRadius: borderRadius,
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [
-            isDark ? const Color(0xFF26332C) : const Color(0xFF2A3630),
-            isDark ? const Color(0xFF1A2420) : const Color(0xFF1D2622),
-          ],
-        ),
-        border: Border.all(
-          color: const Color(0xFF81C784).withValues(alpha: 0.4),
-          width: 1.2,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.45),
-            blurRadius: 8,
-            offset: const Offset(0, 2),
-          ),
-          BoxShadow(
-            color: const Color(0xFF81C784).withValues(alpha: 0.18),
-            blurRadius: 6,
-            spreadRadius: 0.5,
-          ),
-        ],
-      );
-    } else if (mode == ThemeMode.light) {
-      return BoxDecoration(
-        borderRadius: borderRadius,
-        color: Colors.white,
-        border: Border.all(
-          color: const Color(0xFFF59E0B).withValues(alpha: 0.3),
-          width: 1.2,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.08),
-            blurRadius: 8,
-            offset: const Offset(0, 2),
-          ),
-          BoxShadow(
-            color: const Color(0xFFF59E0B).withValues(alpha: 0.15),
-            blurRadius: 6,
-            spreadRadius: 0.5,
-          ),
-        ],
-      );
-    } else {
-      // System
-      return BoxDecoration(
-        borderRadius: borderRadius,
-        color: isDark ? const Color(0xFF242E28) : Colors.white,
-        border: Border.all(
-          color: palette.brand700.withValues(alpha: 0.35),
-          width: 1.2,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: isDark ? 0.35 : 0.08),
-            blurRadius: 8,
-            offset: const Offset(0, 2),
-          ),
-          BoxShadow(
-            color: palette.brand700.withValues(alpha: 0.15),
-            blurRadius: 6,
-            spreadRadius: 0.5,
-          ),
-        ],
-      );
+      return isDark ? _darkDecorationDarkTheme : _darkDecorationLightTheme;
     }
+    if (mode == ThemeMode.light) {
+      return _lightDecoration;
+    }
+    final brand700 = palette.brand700;
+    if (isDark && brand700 == AppPalette.dark.brand700) {
+      return _systemDecorationDarkDefault;
+    }
+    if (!isDark && brand700 == AppPalette.light.brand700) {
+      return _systemDecorationLightDefault;
+    }
+    if (_cachedSystemDecoration != null &&
+        _cachedSystemIsDark == isDark &&
+        _cachedSystemBrand700 == brand700) {
+      return _cachedSystemDecoration!;
+    }
+    _cachedSystemIsDark = isDark;
+    _cachedSystemBrand700 = brand700;
+    return _cachedSystemDecoration = _buildSystemDecoration(isDark, brand700);
   }
 
   Widget _buildTabItem({
@@ -494,7 +536,7 @@ class _ThemeModeSliderState extends State<ThemeModeSlider>
             child: MotionPress(
               enabled: enabled,
               child: InkWell(
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: _indicatorRadius,
                 splashColor: Colors.transparent,
                 highlightColor: Colors.transparent,
                 hoverColor: Colors.transparent,

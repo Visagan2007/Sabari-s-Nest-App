@@ -1,3 +1,9 @@
 [workspace]
 resolver = "2"
 members = ["hostel_shared", "hostel_core", "services/hostel_worker"]
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"

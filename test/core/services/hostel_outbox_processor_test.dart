@@ -62,19 +62,10 @@ class _InMemoryOutboxBridge implements HostelRustApi {
   final List<String> ackedOps = [];
 
   @override
-  bool get isNativeAvailable => true;
-
-  @override
-  bool get isComputeAvailable => true;
-
-  @override
   bool get isOfflineStoreAvailable => true;
 
   @override
   Future<bool> ensureComputeAvailable() async => true;
-
-  @override
-  Future<String> ping() async => 'hostel_core:test:0.1.0';
 
   @override
   Future<dynamic> noSuchMethod(Invocation invocation) =>

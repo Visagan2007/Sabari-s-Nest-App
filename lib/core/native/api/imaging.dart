@@ -7,21 +7,7 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `decode_avatar_image`, `decode_limits`, `encode_resized_indexed_png`, `optimize_avatar_png_pair_sync`, `optimize_avatar_png_sync`, `optimize_avatar_rgba_sync`, `palette_pixel`, `quantize_rgba`, `try_exact_palette`, `validate_max_dimension`, `validate_pair_dimensions`
-
-/// Downscales an image preserving aspect ratio (with Lanczos3), quantizes it to
-/// a <=256-color indexed palette, and optimizes the resulting PNG (`oxipng` on
-/// native, pure-Rust `png` on WebAssembly).
-///
-/// Output is always a valid PNG so `storage.objects` `*_avatar.png` and
-/// `*_avatar_thumb.png` RLS policies continue to apply cleanly.
-Future<Uint8List> optimizeAvatarPng({
-  required List<int> rawBytes,
-  required int maxDimension,
-}) => HostelRustCore.instance.api.crateApiImagingOptimizeAvatarPng(
-  rawBytes: rawBytes,
-  maxDimension: maxDimension,
-);
+// These functions are ignored because they are not marked as `pub`: `decode_avatar_image`, `decode_limits`, `encode_resized_indexed_png`, `optimize_avatar_png_pair_sync`, `optimize_avatar_rgba_sync`, `palette_pixel`, `quantize_rgba`, `try_exact_palette`, `validate_max_dimension`, `validate_pair_dimensions`
 
 /// Decodes an encoded avatar image once and emits both full and list-thumbnail
 /// indexed PNG assets.

@@ -145,9 +145,8 @@ class RenderLiquidGlassBackdrop extends RenderProxyBox {
   }) {
     assert(pixelRatio > 0);
     assert(count >= 1);
-    final transform = attached && hasSize ? getTransformTo(null) : null;
-    final transformChanged = transform != null && transform != _lastTransform;
-    if (_shader == shader &&
+    final propsEqual =
+        _shader == shader &&
         _pixelRatio == pixelRatio &&
         _fraction == fraction &&
         _count == count &&
@@ -156,8 +155,14 @@ class RenderLiquidGlassBackdrop extends RenderProxyBox {
         _drag == drag &&
         _selectionLens == selectionLens &&
         _settings == settings &&
-        listEquals(_ripples, ripples) &&
-        !transformChanged) {
+        listEquals(_ripples, ripples);
+    if (propsEqual) {
+      final transform = attached && hasSize ? getTransformTo(null) : null;
+      if (transform == null || transform == _lastTransform) {
+        return;
+      }
+      _lastTransform = transform;
+      markNeedsPaint();
       return;
     }
     if (_settings.blurSigma != settings.blurSigma) {
@@ -176,7 +181,6 @@ class RenderLiquidGlassBackdrop extends RenderProxyBox {
         : List<LiquidGlassRipple>.unmodifiable(ripples);
     _selectionLens = selectionLens;
     _settings = settings;
-    if (transform != null) _lastTransform = transform;
     markNeedsPaint();
   }
 

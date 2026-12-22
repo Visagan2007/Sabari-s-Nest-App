@@ -1,5 +1,5 @@
 import 'dart:math' as math;
-import 'dart:ui' show ImageFilter;
+import 'dart:ui' as ui show Gradient, ImageFilter;
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -13,18 +13,10 @@ class FluidBackground extends StatefulWidget {
   const FluidBackground({
     super.key,
     required this.child,
-    this.primaryColor,
-    this.secondaryColor,
-    this.accentColor,
-    this.blushColor,
     this.animateInTests = false,
   });
 
   final Widget child;
-  final Color? primaryColor;
-  final Color? secondaryColor;
-  final Color? accentColor;
-  final Color? blushColor;
   final bool animateInTests;
 
   @override
@@ -101,10 +93,10 @@ class _FluidBackgroundState extends State<FluidBackground>
               willChange: _canAnimate,
               painter: _FluidMeshPainter(
                 animation: _controller,
-                primaryColor: widget.primaryColor ?? palette.brand700,
-                secondaryColor: widget.secondaryColor ?? palette.mint500,
-                accentColor: widget.accentColor ?? palette.accentYellow,
-                blushColor: widget.blushColor ?? palette.statusDanger,
+                primaryColor: palette.brand700,
+                secondaryColor: palette.mint500,
+                accentColor: palette.accentYellow,
+                blushColor: palette.statusDanger,
                 isDark: isDark,
               ),
             ),
@@ -155,7 +147,23 @@ class _FluidMeshPainter extends CustomPainter {
     required this.accentColor,
     required this.blushColor,
     required this.isDark,
-  }) : super(repaint: animation);
+  }) : _orb1Colors = List<Color>.unmodifiable([
+         primaryColor.withValues(alpha: isDark ? 0.35 : 0.22),
+         primaryColor.withValues(alpha: 0.0),
+       ]),
+       _orb2Colors = List<Color>.unmodifiable([
+         blushColor.withValues(alpha: isDark ? 0.28 : 0.16),
+         blushColor.withValues(alpha: 0.0),
+       ]),
+       _orb3Colors = List<Color>.unmodifiable([
+         accentColor.withValues(alpha: isDark ? 0.22 : 0.14),
+         accentColor.withValues(alpha: 0.0),
+       ]),
+       _orb4Colors = List<Color>.unmodifiable([
+         secondaryColor.withValues(alpha: isDark ? 0.30 : 0.18),
+         secondaryColor.withValues(alpha: 0.0),
+       ]),
+       super(repaint: animation);
 
   final Animation<double> animation;
   final Color primaryColor;
@@ -164,6 +172,20 @@ class _FluidMeshPainter extends CustomPainter {
   final Color blushColor;
   final bool isDark;
   final Paint _paint = Paint();
+  final List<Color> _orb1Colors;
+  final List<Color> _orb2Colors;
+  final List<Color> _orb3Colors;
+  final List<Color> _orb4Colors;
+
+  void _drawOrb(
+    Canvas canvas,
+    Offset center,
+    double radius,
+    List<Color> colors,
+  ) {
+    _paint.shader = ui.Gradient.radial(center, radius, colors);
+    canvas.drawCircle(center, radius, _paint);
+  }
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -173,60 +195,48 @@ class _FluidMeshPainter extends CustomPainter {
     final h = size.height;
 
     // Orb 1: Brand primary emerald - top left
-    final c1 = Offset(
-      w * (0.24 + 0.15 * math.sin(t)),
-      h * (0.18 + 0.08 * math.cos(t * 0.8)),
+    _drawOrb(
+      canvas,
+      Offset(
+        w * (0.24 + 0.15 * math.sin(t)),
+        h * (0.18 + 0.08 * math.cos(t * 0.8)),
+      ),
+      (w * 0.55) * (0.95 + 0.1 * math.sin(t * 0.7)),
+      _orb1Colors,
     );
-    final r1 = (w * 0.55) * (0.95 + 0.1 * math.sin(t * 0.7));
-    _paint.shader = RadialGradient(
-      colors: [
-        primaryColor.withValues(alpha: isDark ? 0.35 : 0.22),
-        primaryColor.withValues(alpha: 0.0),
-      ],
-    ).createShader(Rect.fromCircle(center: c1, radius: r1));
-    canvas.drawCircle(c1, r1, _paint);
 
     // Orb 2: Warm blush / rose - top right
-    final c2 = Offset(
-      w * (0.78 - 0.12 * math.cos(t * 0.9)),
-      h * (0.28 + 0.10 * math.sin(t * 1.1)),
+    _drawOrb(
+      canvas,
+      Offset(
+        w * (0.78 - 0.12 * math.cos(t * 0.9)),
+        h * (0.28 + 0.10 * math.sin(t * 1.1)),
+      ),
+      (w * 0.50) * (0.92 + 0.12 * math.cos(t * 0.6)),
+      _orb2Colors,
     );
-    final r2 = (w * 0.50) * (0.92 + 0.12 * math.cos(t * 0.6));
-    _paint.shader = RadialGradient(
-      colors: [
-        blushColor.withValues(alpha: isDark ? 0.28 : 0.16),
-        blushColor.withValues(alpha: 0.0),
-      ],
-    ).createShader(Rect.fromCircle(center: c2, radius: r2));
-    canvas.drawCircle(c2, r2, _paint);
 
     // Orb 3: Accent amber - mid bottom
-    final c3 = Offset(
-      w * (0.45 + 0.18 * math.sin(t * 0.7 + 1.2)),
-      h * (0.75 - 0.12 * math.cos(t * 0.85)),
+    _drawOrb(
+      canvas,
+      Offset(
+        w * (0.45 + 0.18 * math.sin(t * 0.7 + 1.2)),
+        h * (0.75 - 0.12 * math.cos(t * 0.85)),
+      ),
+      (w * 0.60) * (0.90 + 0.14 * math.sin(t)),
+      _orb3Colors,
     );
-    final r3 = (w * 0.60) * (0.90 + 0.14 * math.sin(t));
-    _paint.shader = RadialGradient(
-      colors: [
-        accentColor.withValues(alpha: isDark ? 0.22 : 0.14),
-        accentColor.withValues(alpha: 0.0),
-      ],
-    ).createShader(Rect.fromCircle(center: c3, radius: r3));
-    canvas.drawCircle(c3, r3, _paint);
 
     // Orb 4: Fresh mint glow - bottom right
-    final c4 = Offset(
-      w * (0.82 + 0.08 * math.cos(t * 1.2)),
-      h * (0.85 + 0.07 * math.sin(t * 0.9)),
+    _drawOrb(
+      canvas,
+      Offset(
+        w * (0.82 + 0.08 * math.cos(t * 1.2)),
+        h * (0.85 + 0.07 * math.sin(t * 0.9)),
+      ),
+      (w * 0.45) * (0.95 + 0.08 * math.cos(t * 1.3)),
+      _orb4Colors,
     );
-    final r4 = (w * 0.45) * (0.95 + 0.08 * math.cos(t * 1.3));
-    _paint.shader = RadialGradient(
-      colors: [
-        secondaryColor.withValues(alpha: isDark ? 0.30 : 0.18),
-        secondaryColor.withValues(alpha: 0.0),
-      ],
-    ).createShader(Rect.fromCircle(center: c4, radius: r4));
-    canvas.drawCircle(c4, r4, _paint);
   }
 
   @override
@@ -264,7 +274,7 @@ class FluidGlassCard extends StatelessWidget {
     return ClipRRect(
       borderRadius: r,
       child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+        filter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
         child: Container(
           padding: padding,
           decoration: BoxDecoration(
@@ -316,7 +326,6 @@ class FluidTextField extends StatefulWidget {
     this.textInputAction,
     this.onSubmitted,
     this.prefixWidget,
-    this.suffixWidget,
   });
 
   final String label;
@@ -333,7 +342,6 @@ class FluidTextField extends StatefulWidget {
   final TextInputAction? textInputAction;
   final ValueChanged<String>? onSubmitted;
   final Widget? prefixWidget;
-  final Widget? suffixWidget;
 
   @override
   State<FluidTextField> createState() => _FluidTextFieldState();
@@ -556,8 +564,6 @@ class _FluidTextFieldState extends State<FluidTextField>
                               : null,
                         ),
                       ),
-                    ] else if (widget.suffixWidget != null) ...[
-                      widget.suffixWidget!,
                     ],
                   ],
                 ),
@@ -580,8 +586,6 @@ class FluidRoleToggle extends StatelessWidget {
     required this.secondLabel,
     required this.secondIcon,
     required this.onChanged,
-    this.firstBadge,
-    this.secondBadge,
     this.enabled = true,
     this.height = 48.0,
   });
@@ -592,8 +596,6 @@ class FluidRoleToggle extends StatelessWidget {
   final String secondLabel;
   final IconData secondIcon;
   final ValueChanged<bool> onChanged;
-  final String? firstBadge;
-  final String? secondBadge;
   final bool enabled;
   final double height;
 
@@ -679,7 +681,6 @@ class FluidRoleToggle extends StatelessWidget {
                     label: firstLabel,
                     icon: firstIcon,
                     iconTurns: 0.04,
-                    badgeText: firstBadge,
                     onTap: enabled
                         ? () {
                             if (!isFirstSelected) {
@@ -696,7 +697,6 @@ class FluidRoleToggle extends StatelessWidget {
                     label: secondLabel,
                     icon: secondIcon,
                     iconTurns: -0.04,
-                    badgeText: secondBadge,
                     onTap: enabled
                         ? () {
                             if (isFirstSelected) {
@@ -722,7 +722,6 @@ class FluidRoleToggle extends StatelessWidget {
     required String label,
     required IconData icon,
     required double iconTurns,
-    required String? badgeText,
     required VoidCallback? onTap,
   }) {
     final isDark = palette.isDark;
@@ -797,42 +796,6 @@ class FluidRoleToggle extends StatelessWidget {
                             overflow: TextOverflow.ellipsis,
                           ),
                         ),
-                        if (badgeText != null && badgeText.isNotEmpty) ...[
-                          const SizedBox(width: 6),
-                          AnimatedContainer(
-                            duration: AppMotion.durationOf(
-                              context,
-                              AppMotion.standard,
-                            ),
-                            curve: AppMotion.enter,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 1.5,
-                            ),
-                            decoration: BoxDecoration(
-                              color: isSelected
-                                  ? palette.brand700
-                                  : palette.mint100,
-                              borderRadius: BorderRadius.circular(10),
-                              border: Border.all(
-                                color: isSelected
-                                    ? Colors.white.withValues(alpha: 0.3)
-                                    : Colors.transparent,
-                                width: 0.8,
-                              ),
-                            ),
-                            child: Text(
-                              badgeText,
-                              style: TextStyle(
-                                fontSize: 10,
-                                fontWeight: FontWeight.bold,
-                                color: isSelected
-                                    ? palette.onBrand
-                                    : palette.brand700,
-                              ),
-                            ),
-                          ),
-                        ],
                       ],
                     ),
                   ),
@@ -855,7 +818,6 @@ class FluidSubmitButton extends StatelessWidget {
     required this.onPressed,
     this.isLoading = false,
     this.height = 54.0,
-    this.gradientColors,
   });
 
   final String label;
@@ -863,7 +825,6 @@ class FluidSubmitButton extends StatelessWidget {
   final VoidCallback? onPressed;
   final bool isLoading;
   final double height;
-  final List<Color>? gradientColors;
 
   @override
   Widget build(BuildContext context) {
@@ -876,20 +837,13 @@ class FluidSubmitButton extends StatelessWidget {
     );
     final canPress = onPressed != null && !isLoading;
 
-    final colors =
-        gradientColors ??
-        (isDark
-            ? [palette.brand600, palette.brand700]
-            : const [Color(0xFF2E534A), AppColors.brand700, Color(0xFF4C786D)]);
-    final activeForeground = gradientColors == null
-        ? palette.onBrand
-        : (ThemeData.estimateBrightnessForColor(colors.first) == Brightness.dark
-              ? Colors.white
-              : palette.ink900);
+    final colors = isDark
+        ? [palette.brand600, palette.brand700]
+        : const [Color(0xFF2E534A), AppColors.brand700, Color(0xFF4C786D)];
     final showDisabledSurface = onPressed == null && !isLoading;
     final foregroundColor = showDisabledSurface
         ? palette.ink700
-        : activeForeground;
+        : palette.onBrand;
 
     return ConstrainedBox(
       constraints: BoxConstraints(

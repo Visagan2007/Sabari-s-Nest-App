@@ -173,14 +173,16 @@ class _MessManagementScreenState extends State<MessManagementScreen> {
       if (userId == null) throw const AppSessionExpiredException();
 
       final results = await Future.wait([
-        _supabase.from('profiles').select('id, name, avatar_url').inFilter(
-          'role',
-          ['student', 'professional'],
-        ),
+        _supabase
+            .from('profiles')
+            .select('id, name, avatar_url')
+            .inFilter('role', ['student', 'professional'])
+            .limit(1000),
         _supabase
             .from('mess_opt_ins')
             .select('meal_type, resident_id')
-            .eq('opt_in_date', dateStr),
+            .eq('opt_in_date', dateStr)
+            .limit(1000),
       ]).timeout(const Duration(seconds: 15));
 
       if (!mounted ||

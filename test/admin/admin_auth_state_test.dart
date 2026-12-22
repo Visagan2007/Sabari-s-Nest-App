@@ -418,35 +418,6 @@ void main() {
     });
   }
 
-  testWidgets(
-    'legacy approvals fallback never lists verified residents pending',
-    (tester) async {
-      final transport = await initialize(tester, (request) async {
-        if (request.url.queryParameters['select']!.contains('is_approved')) {
-          return response(request, {
-            'code': '42703',
-            'message': 'column profiles.is_approved does not exist',
-          }, status: 400);
-        }
-        return response(request, [resident]);
-      });
-      try {
-        await tester.pumpWidget(
-          const MaterialApp(home: AdminApprovalsScreen()),
-        );
-        await waitForText(tester, 'All Caught Up!');
-        expect(find.text('Sam'), findsNothing);
-        await tester.tap(find.text('Verified Residents'));
-        await tester.pumpAndSettle();
-        expect(find.text('Sam'), findsOneWidget);
-        expect(find.text('Verified & Active'), findsOneWidget);
-        expect(tester.takeException(), isNull);
-      } finally {
-        await close(tester, transport);
-      }
-    },
-  );
-
   testWidgets('failed room data cannot claim that every bed is vacant', (
     tester,
   ) async {

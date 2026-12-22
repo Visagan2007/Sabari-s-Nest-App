@@ -91,30 +91,12 @@ class _DecodeOverrideRealVerifyApi implements HostelRustApi {
       Completer<QrVerificationOutcome>();
 
   @override
-  bool get isNativeAvailable => HostelRustBridge.instance.isNativeAvailable;
-
-  @override
-  bool get isComputeAvailable => HostelRustBridge.instance.isComputeAvailable;
-
-  @override
   bool get isOfflineStoreAvailable =>
       HostelRustBridge.instance.isOfflineStoreAvailable;
 
   @override
   Future<bool> ensureComputeAvailable() =>
       HostelRustBridge.instance.ensureComputeAvailable();
-
-  @override
-  Future<String> ping() => HostelRustBridge.instance.ping();
-
-  @override
-  Future<Uint8List> optimizeAvatarPng(
-    Uint8List bytes, {
-    int maxDimension = 512,
-  }) => HostelRustBridge.instance.optimizeAvatarPng(
-    bytes,
-    maxDimension: maxDimension,
-  );
 
   @override
   Future<AvatarAssetPair> optimizeAvatarRgba({
@@ -196,26 +178,11 @@ class _DecodeOverrideRealVerifyApi implements HostelRustApi {
   }) async {}
 
   @override
-  Future<int> upsertOfflineRecords({
-    required String scope,
-    required String collection,
-    required String rowsJson,
-  }) async => 0;
-
-  @override
   Future<int> upsertOfflineRecordsTyped({
     required String scope,
     required String collection,
     required List<OfflineRecordInput> rows,
   }) async => 0;
-
-  @override
-  Future<String> searchOfflineRecords({
-    required String scope,
-    required String collection,
-    required String query,
-    int limit = 20,
-  }) async => '[]';
 
   @override
   Future<List<OfflineRecordHit>> searchOfflineRecordsTyped({
@@ -311,27 +278,16 @@ class _FakeRustApi implements HostelRustApi {
 
   int decodeCalls = 0;
   int decodeBgraCalls = 0;
-
-  @override
-  bool get isNativeAvailable => true;
-
-  @override
-  bool get isComputeAvailable => true;
+  int? lastCropLeft;
+  int? lastCropTop;
+  int? lastCropWidth;
+  int? lastCropHeight;
 
   @override
   bool get isOfflineStoreAvailable => true;
 
   @override
   Future<bool> ensureComputeAvailable() async => true;
-
-  @override
-  Future<String> ping() async => 'hostel_core:fake:0.1.0';
-
-  @override
-  Future<Uint8List> optimizeAvatarPng(
-    Uint8List bytes, {
-    int maxDimension = 512,
-  }) async => bytes;
 
   @override
   Future<AvatarAssetPair> optimizeAvatarRgba({
@@ -391,6 +347,10 @@ class _FakeRustApi implements HostelRustApi {
     int? cropHeight,
   }) async {
     decodeBgraCalls++;
+    lastCropLeft = cropLeft;
+    lastCropTop = cropTop;
+    lastCropWidth = cropWidth;
+    lastCropHeight = cropHeight;
     final handler = onDecodeBgra;
     if (handler != null) {
       return handler(bgraBytes, width, height, rowStride);
@@ -406,26 +366,11 @@ class _FakeRustApi implements HostelRustApi {
   }) async {}
 
   @override
-  Future<int> upsertOfflineRecords({
-    required String scope,
-    required String collection,
-    required String rowsJson,
-  }) async => 0;
-
-  @override
   Future<int> upsertOfflineRecordsTyped({
     required String scope,
     required String collection,
     required List<OfflineRecordInput> rows,
   }) async => 0;
-
-  @override
-  Future<String> searchOfflineRecords({
-    required String scope,
-    required String collection,
-    required String query,
-    int limit = 20,
-  }) async => '[]';
 
   @override
   Future<List<OfflineRecordHit>> searchOfflineRecordsTyped({
@@ -729,6 +674,75 @@ void main() {
       expect(seenWidth, 2);
       expect(seenHeight, 1);
       expect(seenRowStride, 8);
+      expect(api.lastCropLeft, isNull);
+      expect(api.lastCropTop, isNull);
+      expect(api.lastCropWidth, isNull);
+      expect(api.lastCropHeight, isNull);
+      expect(find.text('Verified Offline'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'passes centered ScanCropRect to decodeBgraFrame for standard BGRA camera frames',
+    (tester) async {
+      final controller = _FakeScannerController();
+      const width = 640;
+      const height = 480;
+      const rowStride = width * 4;
+      final bgra = Uint8List(height * rowStride);
+      final api = _FakeRustApi(
+        onDecodeBgra: (_, _, _, _) async => const DecodedBarcodeFrame(
+          format: 'qr',
+          rawText: 'SN2.bgra.cropped',
+        ),
+        onVerify: (_) async => const QrVerificationOutcome(
+          valid: true,
+          reason: 'ok',
+          kind: 'outpass',
+          subjectId: '11111111-1111-4111-8111-111111111111',
+          passId: '22222222-2222-4222-8222-222222222222',
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.light),
+          home: GateScannerScreen(
+            api: api,
+            verifier: OutpassVerifierService(api: api),
+            controller: controller,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      controller.emitFrame(
+        GateScannerFrame.bgra(
+          bgraBytes: bgra,
+          width: width,
+          height: height,
+          rowStride: rowStride,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(api.decodeBgraCalls, 1);
+      expect(api.lastCropLeft, isNotNull);
+      expect(api.lastCropTop, isNotNull);
+      expect(api.lastCropWidth, isNotNull);
+      expect(api.lastCropHeight, isNotNull);
+      final expectedCropWidth = (width * 0.92).round();
+      final expectedCropHeight = (height * 0.92).round();
+      expect(api.lastCropWidth, expectedCropWidth);
+      expect(api.lastCropHeight, expectedCropHeight);
+      expect(api.lastCropLeft, (width - expectedCropWidth) ~/ 2);
+      expect(api.lastCropTop, (height - expectedCropHeight) ~/ 2);
+      expect(api.lastCropLeft!, greaterThan(0));
+      expect(api.lastCropTop!, greaterThan(0));
+      expect(api.lastCropWidth!, lessThan(width));
+      expect(api.lastCropHeight!, lessThan(height));
+      expect(api.lastCropLeft! + api.lastCropWidth!, lessThanOrEqualTo(width));
+      expect(api.lastCropTop! + api.lastCropHeight!, lessThanOrEqualTo(height));
       expect(find.text('Verified Offline'), findsOneWidget);
     },
   );
@@ -1688,7 +1702,13 @@ void main() {
       final client = await createTestClient(tester, transport);
       final controller = _FakeScannerController();
       final api = _DecodeOverrideRealVerifyApi(signedToken);
-      await tester.runAsync(() => api.ping());
+      await tester.runAsync(
+        () => HostelRustBridge.instance.verifySignedQr(
+          token: 'legacy-warmup',
+          keys: const [],
+          nowUnixS: 0,
+        ),
+      );
 
       try {
         await tester.pumpWidget(

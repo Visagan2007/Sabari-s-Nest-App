@@ -8,7 +8,6 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart'
     show ExternalLibrary;
 
-import 'api.dart' as frb_api;
 import 'api/bulk_pdf.dart' as bulk_pdf_api;
 import 'api/csv_export.dart' as csv_export_api;
 import 'api/imaging.dart' as imaging_api;
@@ -177,16 +176,10 @@ final class _IoHostelRustApi implements HostelRustApi {
   Future<void>? _initFuture;
 
   @override
-  bool get isNativeAvailable => true;
-
-  @override
-  bool get isComputeAvailable => true;
-
-  @override
   bool get isOfflineStoreAvailable => true;
 
   @override
-  Future<bool> ensureComputeAvailable() async => isComputeAvailable;
+  Future<bool> ensureComputeAvailable() async => true;
 
   Future<void> _ensureInitialized() {
     if (HostelRustCore.instance.initialized) {
@@ -230,25 +223,6 @@ final class _IoHostelRustApi implements HostelRustApi {
         ),
       );
     }
-  }
-
-  @override
-  Future<String> ping() async {
-    await _ensureInitialized();
-    return frb_api.coreHealthPing();
-  }
-
-  @override
-  Future<Uint8List> optimizeAvatarPng(
-    Uint8List bytes, {
-    int maxDimension = 512,
-  }) async {
-    validateAvatarPngBytes(bytes);
-    await _ensureInitialized();
-    return imaging_api.optimizeAvatarPng(
-      rawBytes: bytes,
-      maxDimension: maxDimension,
-    );
   }
 
   @override
@@ -423,28 +397,6 @@ final class _IoHostelRustApi implements HostelRustApi {
   }
 
   @override
-  Future<int> upsertOfflineRecords({
-    required String scope,
-    required String collection,
-    required String rowsJson,
-  }) async {
-    validateOfflineScopeAndCollection(scope: scope, collection: collection);
-    if (rowsJson.length > maxOfflineBatchBytes) {
-      throw ArgumentError.value(
-        rowsJson.length,
-        'rowsJson.length',
-        'Batch JSON exceeds $maxOfflineBatchBytes bytes.',
-      );
-    }
-    await _ensureInitialized();
-    return offline_store_api.upsertRecords(
-      scope: scope,
-      collection: collection,
-      rowsJson: rowsJson,
-    );
-  }
-
-  @override
   Future<int> upsertOfflineRecordsTyped({
     required String scope,
     required String collection,
@@ -468,23 +420,6 @@ final class _IoHostelRustApi implements HostelRustApi {
             updatedAtMs: row.updatedAtMs,
           ),
       ],
-    );
-  }
-
-  @override
-  Future<String> searchOfflineRecords({
-    required String scope,
-    required String collection,
-    required String query,
-    int limit = 20,
-  }) async {
-    validateOfflineScopeAndCollection(scope: scope, collection: collection);
-    await _ensureInitialized();
-    return offline_store_api.searchRecords(
-      scope: scope,
-      collection: collection,
-      query: query,
-      limit: limit.clamp(1, 200),
     );
   }
 

@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -14497772;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1033286616;
 
 // Section: executor
 
@@ -159,41 +159,6 @@ fn wire__crate__api__receipt_pdf__build_receipt_pdf_impl(
                             api_font_bold_bytes,
                         )
                         .await?;
-                        std::result::Result::Ok(output_ok)
-                    })()
-                    .await,
-                )
-            }
-        },
-    )
-}
-fn wire__crate__api__core_health_ping_impl(
-    port_: flutter_rust_bridge::for_generated::MessagePort,
-    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
-    rust_vec_len_: i32,
-    data_len_: i32,
-) {
-    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
-        flutter_rust_bridge::for_generated::TaskInfo {
-            debug_name: "core_health_ping",
-            port: Some(port_),
-            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
-        },
-        move || {
-            let message = unsafe {
-                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
-                    ptr_,
-                    rust_vec_len_,
-                    data_len_,
-                )
-            };
-            let mut deserializer =
-                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
-            deserializer.end();
-            move |context| async move {
-                transform_result_sse::<_, ()>(
-                    (move || async move {
-                        let output_ok = Ok::<_, ()>(crate::api::core_health_ping().await)?;
                         std::result::Result::Ok(output_ok)
                     })()
                     .await,
@@ -530,47 +495,6 @@ fn wire__crate__api__offline_store__init_store_impl(
         },
     )
 }
-fn wire__crate__api__imaging__optimize_avatar_png_impl(
-    port_: flutter_rust_bridge::for_generated::MessagePort,
-    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
-    rust_vec_len_: i32,
-    data_len_: i32,
-) {
-    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
-        flutter_rust_bridge::for_generated::TaskInfo {
-            debug_name: "optimize_avatar_png",
-            port: Some(port_),
-            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
-        },
-        move || {
-            let message = unsafe {
-                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
-                    ptr_,
-                    rust_vec_len_,
-                    data_len_,
-                )
-            };
-            let mut deserializer =
-                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
-            let api_raw_bytes = <Vec<u8>>::sse_decode(&mut deserializer);
-            let api_max_dimension = <u32>::sse_decode(&mut deserializer);
-            deserializer.end();
-            move |context| async move {
-                transform_result_sse::<_, String>(
-                    (move || async move {
-                        let output_ok = crate::api::imaging::optimize_avatar_png(
-                            api_raw_bytes,
-                            api_max_dimension,
-                        )
-                        .await?;
-                        std::result::Result::Ok(output_ok)
-                    })()
-                    .await,
-                )
-            }
-        },
-    )
-}
 fn wire__crate__api__imaging__optimize_avatar_png_pair_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -739,47 +663,6 @@ fn wire__crate__api__offline_store__replace_mutation_impl(
         },
     )
 }
-fn wire__crate__api__offline_store__search_records_impl(
-    port_: flutter_rust_bridge::for_generated::MessagePort,
-    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
-    rust_vec_len_: i32,
-    data_len_: i32,
-) {
-    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
-        flutter_rust_bridge::for_generated::TaskInfo {
-            debug_name: "search_records",
-            port: Some(port_),
-            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
-        },
-        move || {
-            let message = unsafe {
-                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
-                    ptr_,
-                    rust_vec_len_,
-                    data_len_,
-                )
-            };
-            let mut deserializer =
-                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
-            let api_scope = <String>::sse_decode(&mut deserializer);
-            let api_collection = <String>::sse_decode(&mut deserializer);
-            let api_query = <String>::sse_decode(&mut deserializer);
-            let api_limit = <u32>::sse_decode(&mut deserializer);
-            deserializer.end();
-            move |context| {
-                transform_result_sse::<_, String>((move || {
-                    let output_ok = crate::api::offline_store::search_records(
-                        api_scope,
-                        api_collection,
-                        api_query,
-                        api_limit,
-                    )?;
-                    std::result::Result::Ok(output_ok)
-                })())
-            }
-        },
-    )
-}
 fn wire__crate__api__offline_store__search_records_typed_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -814,45 +697,6 @@ fn wire__crate__api__offline_store__search_records_typed_impl(
                         api_collection,
                         api_query,
                         api_limit,
-                    )?;
-                    std::result::Result::Ok(output_ok)
-                })())
-            }
-        },
-    )
-}
-fn wire__crate__api__offline_store__upsert_records_impl(
-    port_: flutter_rust_bridge::for_generated::MessagePort,
-    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
-    rust_vec_len_: i32,
-    data_len_: i32,
-) {
-    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
-        flutter_rust_bridge::for_generated::TaskInfo {
-            debug_name: "upsert_records",
-            port: Some(port_),
-            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
-        },
-        move || {
-            let message = unsafe {
-                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
-                    ptr_,
-                    rust_vec_len_,
-                    data_len_,
-                )
-            };
-            let mut deserializer =
-                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
-            let api_scope = <String>::sse_decode(&mut deserializer);
-            let api_collection = <String>::sse_decode(&mut deserializer);
-            let api_rows_json = <String>::sse_decode(&mut deserializer);
-            deserializer.end();
-            move |context| {
-                transform_result_sse::<_, String>((move || {
-                    let output_ok = crate::api::offline_store::upsert_records(
-                        api_scope,
-                        api_collection,
-                        api_rows_json,
                     )?;
                     std::result::Result::Ok(output_ok)
                 })())
@@ -1326,74 +1170,64 @@ fn pde_ffi_dispatcher_primary_impl(
         3 => {
             wire__crate__api__receipt_pdf__build_receipt_pdf_impl(port, ptr, rust_vec_len, data_len)
         }
-        4 => wire__crate__api__core_health_ping_impl(port, ptr, rust_vec_len, data_len),
-        5 => wire__crate__api__scanner__decode_bgra_frame_impl(port, ptr, rust_vec_len, data_len),
-        6 => wire__crate__api__scanner__decode_luma_frame_impl(port, ptr, rust_vec_len, data_len),
-        7 => wire__crate__api__offline_store__delete_record_impl(port, ptr, rust_vec_len, data_len),
-        8 => wire__crate__api__offline_store__enqueue_mutation_impl(
+        4 => wire__crate__api__scanner__decode_bgra_frame_impl(port, ptr, rust_vec_len, data_len),
+        5 => wire__crate__api__scanner__decode_luma_frame_impl(port, ptr, rust_vec_len, data_len),
+        6 => wire__crate__api__offline_store__delete_record_impl(port, ptr, rust_vec_len, data_len),
+        7 => wire__crate__api__offline_store__enqueue_mutation_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        9 => wire__crate__api__csv_export__export_rent_ledger_csv_impl(
+        8 => wire__crate__api__csv_export__export_rent_ledger_csv_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        10 => wire__crate__api__offline_store__get_record_exact_impl(
+        9 => wire__crate__api__offline_store__get_record_exact_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        11 => wire__crate__api__init_app_impl(port, ptr, rust_vec_len, data_len),
-        12 => wire__crate__api__offline_store__init_store_impl(port, ptr, rust_vec_len, data_len),
+        10 => wire__crate__api__init_app_impl(port, ptr, rust_vec_len, data_len),
+        11 => wire__crate__api__offline_store__init_store_impl(port, ptr, rust_vec_len, data_len),
+        12 => wire__crate__api__imaging__optimize_avatar_png_pair_impl(
+            port,
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
         13 => {
-            wire__crate__api__imaging__optimize_avatar_png_impl(port, ptr, rust_vec_len, data_len)
-        }
-        14 => wire__crate__api__imaging__optimize_avatar_png_pair_impl(
-            port,
-            ptr,
-            rust_vec_len,
-            data_len,
-        ),
-        15 => {
             wire__crate__api__imaging__optimize_avatar_rgba_impl(port, ptr, rust_vec_len, data_len)
         }
-        16 => wire__crate__api__offline_store__peek_pending_mutations_impl(
+        14 => wire__crate__api__offline_store__peek_pending_mutations_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        17 => wire__crate__api__offline_store__replace_mutation_impl(
+        15 => wire__crate__api__offline_store__replace_mutation_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        18 => {
-            wire__crate__api__offline_store__search_records_impl(port, ptr, rust_vec_len, data_len)
-        }
-        19 => wire__crate__api__offline_store__search_records_typed_impl(
+        16 => wire__crate__api__offline_store__search_records_typed_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        20 => {
-            wire__crate__api__offline_store__upsert_records_impl(port, ptr, rust_vec_len, data_len)
-        }
-        21 => wire__crate__api__offline_store__upsert_records_typed_impl(
+        17 => wire__crate__api__offline_store__upsert_records_typed_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        22 => wire__crate__api__qr_crypto__verify_signed_qr_impl(port, ptr, rust_vec_len, data_len),
-        23 => wire__crate__api__offline_store__wipe_scope_impl(port, ptr, rust_vec_len, data_len),
+        18 => wire__crate__api__qr_crypto__verify_signed_qr_impl(port, ptr, rust_vec_len, data_len),
+        19 => wire__crate__api__offline_store__wipe_scope_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }

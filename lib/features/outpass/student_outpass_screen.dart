@@ -11,6 +11,7 @@ import '../../core/services/account_role.dart';
 import '../../core/services/time_service.dart';
 import '../../core/state/load_state.dart';
 import '../../core/state/refresh_coordinator.dart';
+import '../../core/state/tab_activity_scope.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/theme/motion.dart';
 import '../../shared/glass/frosted_glass_card.dart';
@@ -23,10 +24,6 @@ import 'outpass_help_sheet.dart';
 import 'outpass_history_card.dart';
 import 'outpass_request_form.dart';
 import 'outpass_segmented_control.dart';
-
-export 'outpass_history_card.dart' show OutpassHistoryCard;
-export 'outpass_painters.dart' show BarcodeCustomPainter, DashedLinePainter;
-export 'outpass_request_form.dart' show NewOutpassRequestForm;
 
 class _ChannelResyncState {
   bool hasSubscribedOnce = false;
@@ -42,10 +39,21 @@ class StudentOutpassScreen extends StatefulWidget {
   State<StudentOutpassScreen> createState() => _StudentOutpassScreenState();
 }
 
-class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
+class _StudentOutpassScreenState extends State<StudentOutpassScreen>
+    with WidgetsBindingObserver {
   static const int _adminActivePassLimit = 100;
   static const int _residentActivePassLimit = 20;
+  static final DateTime _fallbackSortDate = DateTime(2000);
   static const int _pastPassLimit = 50;
+
+  static const String _baseOutpassColumns =
+      'id, student_id, status, destination, purpose, leave_type, departure_time, return_time, created_at, profiles!outpasses_student_id_fkey(name, room_no)';
+  static const String _activeOutpassColumns =
+      'id, student_id, status, destination, purpose, leave_type, departure_time, return_time, created_at, qr_code_data, profiles!outpasses_student_id_fkey(name, room_no)';
+  static const String _activeStatusFilter =
+      'status.eq.pending,status.eq.approved,status.eq.Pending,status.eq.Approved';
+  static const String _pastStatusFilter =
+      'status.eq.completed,status.eq.rejected,status.eq.expired,status.eq.Completed,status.eq.Rejected,status.eq.Expired';
 
   SupabaseClient get _supabase => widget.client ?? Supabase.instance.client;
 
@@ -75,6 +83,8 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
   bool? _subscribedIsAdmin;
 
   Timer? _ticker;
+  bool _isTabActive = true;
+  bool _isResumed = true;
   int _fetchVersion = 0;
 
   Map<String, dynamic>? _profile;
@@ -85,6 +95,9 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
   @override
   void initState() {
     super.initState();
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    _isResumed = lifecycle == null || lifecycle == AppLifecycleState.resumed;
+    WidgetsBinding.instance.addObserver(this);
     _fetchData();
   }
 
@@ -92,6 +105,23 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     _refresh.bindTo(context);
+    final active = TabActivityScope.isActiveOf(context);
+    if (active != _isTabActive) {
+      _isTabActive = active;
+      _syncTicker();
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final resumed = state == AppLifecycleState.resumed;
+    if (resumed != _isResumed) {
+      _isResumed = resumed;
+      _syncTicker();
+      if (resumed && _isTabActive && _activeOutpass != null && !_isAdmin) {
+        setState(() {});
+      }
+    }
   }
 
   @override
@@ -109,6 +139,7 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _fetchVersion++;
     _ticker?.cancel();
     _ticker = null;
@@ -119,13 +150,17 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
   }
 
   void _syncTicker() {
-    if (!mounted || _activeOutpass == null || _isAdmin) {
+    if (!mounted ||
+        _activeOutpass == null ||
+        _isAdmin ||
+        !_isTabActive ||
+        !_isResumed) {
       _ticker?.cancel();
       _ticker = null;
       return;
     }
     _ticker ??= Timer.periodic(const Duration(minutes: 1), (_) {
-      if (mounted && _activeOutpass != null) {
+      if (mounted && _activeOutpass != null && _isTabActive && _isResumed) {
         setState(() {});
       }
     });
@@ -263,6 +298,46 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
     _subscribedIsAdmin = null;
   }
 
+  Future<List<Map<String, dynamic>>> _queryOutpasses({
+    required String columns,
+    required String statusFilter,
+    required bool isAdmin,
+    required String userId,
+    required int limit,
+  }) async {
+    var query = _supabase.from('outpasses').select(columns).or(statusFilter);
+    if (!isAdmin) {
+      query = query.eq('student_id', userId);
+    }
+    final rows = await query.order('created_at', ascending: false).limit(limit);
+    return List<Map<String, dynamic>>.from(rows);
+  }
+
+  Future<List<Map<String, dynamic>>> _fetchActiveOutpasses({
+    required bool isAdmin,
+    required String userId,
+  }) async {
+    final limit = isAdmin ? _adminActivePassLimit : _residentActivePassLimit;
+    try {
+      return await _queryOutpasses(
+        columns: _activeOutpassColumns,
+        statusFilter: _activeStatusFilter,
+        isAdmin: isAdmin,
+        userId: userId,
+        limit: limit,
+      );
+    } on PostgrestException catch (error) {
+      if (!isMissingColumnPostgrestError(error)) rethrow;
+      return _queryOutpasses(
+        columns: _baseOutpassColumns,
+        statusFilter: _activeStatusFilter,
+        isAdmin: isAdmin,
+        userId: userId,
+        limit: limit,
+      );
+    }
+  }
+
   Future<void> _fetchData() => _refresh.refresh();
 
   static List<Map<String, dynamic>> _deduplicateById(
@@ -315,34 +390,15 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
       }
       final isAdmin = isStaffRole(role);
 
-      var activeQuery = _supabase
-          .from('outpasses')
-          .select(
-            'id, student_id, status, destination, purpose, leave_type, departure_time, return_time, created_at, qr_code_data, qr_signature, signed_kid, profiles!outpasses_student_id_fkey(name, room_no)',
-          )
-          .or(
-            'status.eq.pending,status.eq.approved,status.eq.Pending,status.eq.Approved',
-          );
-
-      var pastQuery = _supabase
-          .from('outpasses')
-          .select(
-            'id, student_id, status, destination, purpose, leave_type, departure_time, return_time, created_at, profiles!outpasses_student_id_fkey(name, room_no)',
-          )
-          .or(
-            'status.eq.completed,status.eq.rejected,status.eq.expired,status.eq.Completed,status.eq.Rejected,status.eq.Expired',
-          );
-
-      if (!isAdmin) {
-        activeQuery = activeQuery.eq('student_id', user.id);
-        pastQuery = pastQuery.eq('student_id', user.id);
-      }
-
       final responses = await Future.wait([
-        activeQuery
-            .order('created_at', ascending: false)
-            .limit(isAdmin ? _adminActivePassLimit : _residentActivePassLimit),
-        pastQuery.order('created_at', ascending: false).limit(_pastPassLimit),
+        _fetchActiveOutpasses(isAdmin: isAdmin, userId: user.id),
+        _queryOutpasses(
+          columns: _baseOutpassColumns,
+          statusFilter: _pastStatusFilter,
+          isAdmin: isAdmin,
+          userId: user.id,
+          limit: _pastPassLimit,
+        ),
       ]).timeout(const Duration(seconds: 15));
 
       if (!mounted || version != _fetchVersion) return;
@@ -350,11 +406,11 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
         throw const AppSessionExpiredException();
       }
 
-      final fetchedActive = List<Map<String, dynamic>>.from(responses[0]);
-      final fetchedPast = List<Map<String, dynamic>>.from(responses[1]);
+      final fetchedActive = responses[0];
+      final fetchedPast = responses[1];
 
-      Map<String, dynamic>? active;
       final List<Map<String, dynamic>> allActive = [];
+      final List<Map<String, dynamic>> expiredArchived = [];
       final now = TimeService.nowUtc();
 
       for (final op in fetchedActive) {
@@ -368,26 +424,38 @@ class _StudentOutpassScreenState extends State<StudentOutpassScreen> {
               !returnTime.isAfter(now)) {
             final archived = Map<String, dynamic>.of(op)
               ..['status'] = status == 'approved' ? 'completed' : 'expired';
-            fetchedPast.insert(0, archived);
+            expiredArchived.add(archived);
             continue;
           }
         }
-        active ??= op;
         allActive.add(op);
       }
 
-      fetchedPast.sort((a, b) {
-        final dateA =
-            DateTime.tryParse(a['created_at']?.toString() ?? '') ??
-            DateTime(2000);
-        final dateB =
-            DateTime.tryParse(b['created_at']?.toString() ?? '') ??
-            DateTime(2000);
-        return dateB.compareTo(dateA);
-      });
+      final combinedPast = <Map<String, dynamic>>[
+        ...expiredArchived.reversed,
+        ...fetchedPast,
+      ];
+      final sortablePast =
+          [
+            for (var i = 0; i < combinedPast.length; i++)
+              (
+                op: combinedPast[i],
+                seq: i,
+                createdAt:
+                    DateTime.tryParse(
+                      combinedPast[i]['created_at']?.toString() ?? '',
+                    ) ??
+                    _fallbackSortDate,
+              ),
+          ]..sort((a, b) {
+            final cmp = b.createdAt.compareTo(a.createdAt);
+            return cmp != 0 ? cmp : a.seq.compareTo(b.seq);
+          });
 
       final dedupedActive = _deduplicateById(allActive);
-      final dedupedPast = _deduplicateById(fetchedPast);
+      final dedupedPast = _deduplicateById([
+        for (final entry in sortablePast) entry.op,
+      ]);
 
       setState(() {
         _profile = {

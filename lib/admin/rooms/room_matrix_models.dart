@@ -2,6 +2,9 @@ import 'dart:collection';
 
 import '../../shared/utils/bed_number.dart';
 
+export '../../shared/utils/phone_utils.dart'
+    show extractPhoneDigits, formatDialPhone;
+
 class BedDefinition {
   const BedDefinition({
     required this.rawIdentifier,
@@ -68,6 +71,9 @@ class RoomMatrixSnapshot {
     required this.residents,
     required this.occupantsByBed,
     required this.unassignedResidents,
+    this.precomputedTotalRooms,
+    this.precomputedTotalCapacity,
+    this.precomputedOccupiedBeds,
   });
 
   factory RoomMatrixSnapshot.empty() => const RoomMatrixSnapshot(
@@ -75,6 +81,9 @@ class RoomMatrixSnapshot {
     residents: [],
     occupantsByBed: {},
     unassignedResidents: [],
+    precomputedTotalRooms: 0,
+    precomputedTotalCapacity: 0,
+    precomputedOccupiedBeds: 0,
   );
 
   /// Reconstructs a [RoomMatrixSnapshot] from serialized offline cache JSON.
@@ -143,12 +152,20 @@ class RoomMatrixSnapshot {
       );
     }
 
+    final unmodifiableFloors = List<FloorDefinition>.unmodifiable(floors);
     final partitioned = _partitionResidents(residents);
+    final counts = _computeSnapshotCounts(
+      unmodifiableFloors,
+      partitioned.occupantsByBed,
+    );
     return RoomMatrixSnapshot(
-      floors: List.unmodifiable(floors),
+      floors: unmodifiableFloors,
       residents: partitioned.residents,
       occupantsByBed: partitioned.occupantsByBed,
       unassignedResidents: partitioned.unassignedResidents,
+      precomputedTotalRooms: counts.totalRooms,
+      precomputedTotalCapacity: counts.totalCapacity,
+      precomputedOccupiedBeds: counts.occupiedBeds,
     );
   }
 
@@ -186,27 +203,12 @@ class RoomMatrixSnapshot {
   final List<Map<String, dynamic>> residents;
   final Map<String, Map<String, dynamic>> occupantsByBed;
   final List<Map<String, dynamic>> unassignedResidents;
+  final int? precomputedTotalRooms;
+  final int? precomputedTotalCapacity;
+  final int? precomputedOccupiedBeds;
 
-  Map<String, dynamic>? occupantFor(String roomNo, String bedNo) {
-    final rKey = roomNo.trim().toUpperCase();
-    final trimmedBed = bedNo.trim();
-    if (rKey.isEmpty || trimmedBed.isEmpty) return null;
-    final canonical = normalizedBedNumber(trimmedBed);
-    if (occupantsByBed.containsKey('${rKey}_$canonical')) {
-      return occupantsByBed['${rKey}_$canonical'];
-    }
-    if (occupantsByBed.containsKey('${rKey}_$trimmedBed')) {
-      return occupantsByBed['${rKey}_$trimmedBed'];
-    }
-    final numVal = int.tryParse(canonical);
-    if (numVal != null && numVal >= 1 && numVal <= 26) {
-      final letter = String.fromCharCode(64 + numVal);
-      if (occupantsByBed.containsKey('${rKey}_$letter')) {
-        return occupantsByBed['${rKey}_$letter'];
-      }
-    }
-    return null;
-  }
+  Map<String, dynamic>? occupantFor(String roomNo, String bedNo) =>
+      _lookupOccupant(occupantsByBed, roomNo, bedNo);
 
   List<VacantBedSlot> allVacantBeds() {
     final vacant = <VacantBedSlot>[];
@@ -231,33 +233,28 @@ class RoomMatrixSnapshot {
   }
 
   int get totalRooms =>
-      floors.fold<int>(0, (sum, floor) => sum + floor.rooms.length);
+      precomputedTotalRooms ??
+      _computeSnapshotCounts(floors, occupantsByBed).totalRooms;
 
-  int get totalCapacity {
-    var total = 0;
-    for (final floor in floors) {
-      for (final room in floor.rooms) {
-        total += room.capacity;
-      }
+  int get totalCapacity =>
+      precomputedTotalCapacity ??
+      _computeSnapshotCounts(floors, occupantsByBed).totalCapacity;
+
+  int get occupiedBeds =>
+      precomputedOccupiedBeds ??
+      _computeSnapshotCounts(floors, occupantsByBed).occupiedBeds;
+
+  int get vacantBeds {
+    final cap = precomputedTotalCapacity;
+    final occ = precomputedOccupiedBeds;
+    if (cap != null && occ != null) {
+      return (cap - occ).clamp(0, cap);
     }
-    return total;
+    final summary = _computeSnapshotCounts(floors, occupantsByBed);
+    final resolvedCap = cap ?? summary.totalCapacity;
+    final resolvedOcc = occ ?? summary.occupiedBeds;
+    return (resolvedCap - resolvedOcc).clamp(0, resolvedCap);
   }
-
-  int get occupiedBeds {
-    var occupied = 0;
-    for (final floor in floors) {
-      for (final room in floor.rooms) {
-        for (final bed in room.beds) {
-          if (occupantFor(room.roomNumber, bed.bedNumber) != null) {
-            occupied++;
-          }
-        }
-      }
-    }
-    return occupied;
-  }
-
-  int get vacantBeds => (totalCapacity - occupiedBeds).clamp(0, totalCapacity);
 
   FloorDefinition? floorForRoom(String roomNumber) {
     final target = roomNumber.trim().toUpperCase();
@@ -280,19 +277,11 @@ class RoomMatrixSnapshot {
   }
 }
 
+final RegExp _naturalRoomPattern = RegExp(r'^([A-Za-z]*)(\d+)(.*)$');
+
 String? nonEmptyTrimmed(Object? value) {
   final text = value?.toString().trim() ?? '';
   return text.isEmpty ? null : text;
-}
-
-String extractPhoneDigits(String phone) =>
-    phone.replaceAll(RegExp(r'[^0-9]'), '');
-
-String formatDialPhone(String phone) {
-  final trimmed = phone.trim();
-  final digits = extractPhoneDigits(trimmed);
-  if (digits.isEmpty) return '';
-  return trimmed.startsWith('+') ? '+$digits' : digits;
 }
 
 String floorLabelForNumber(int floorNumber) {
@@ -325,8 +314,8 @@ int compareNaturalBed(String a, String b) {
 }
 
 int _compareNaturalRoom(String a, String b) {
-  final matchA = RegExp(r'^([A-Za-z]*)(\d+)(.*)$').firstMatch(a.trim());
-  final matchB = RegExp(r'^([A-Za-z]*)(\d+)(.*)$').firstMatch(b.trim());
+  final matchA = _naturalRoomPattern.firstMatch(a.trim());
+  final matchB = _naturalRoomPattern.firstMatch(b.trim());
   if (matchA != null && matchB != null) {
     final prefixCmp = matchA
         .group(1)!
@@ -524,10 +513,72 @@ RoomMatrixSnapshot buildRoomMatrixSnapshot({
         .toList(growable: false);
   }
 
+  final unmodifiableFloors = List<FloorDefinition>.unmodifiable(floors);
+  final unmodifiableOccupants = Map<String, Map<String, dynamic>>.unmodifiable(
+    occupants,
+  );
+  final counts = _computeSnapshotCounts(
+    unmodifiableFloors,
+    unmodifiableOccupants,
+  );
   return RoomMatrixSnapshot(
-    floors: List.unmodifiable(floors),
+    floors: unmodifiableFloors,
     residents: List.unmodifiable(normalizedResidents),
-    occupantsByBed: Map.unmodifiable(occupants),
+    occupantsByBed: unmodifiableOccupants,
     unassignedResidents: List.unmodifiable(unassigned),
+    precomputedTotalRooms: counts.totalRooms,
+    precomputedTotalCapacity: counts.totalCapacity,
+    precomputedOccupiedBeds: counts.occupiedBeds,
+  );
+}
+
+Map<String, dynamic>? _lookupOccupant(
+  Map<String, Map<String, dynamic>> occupantsByBed,
+  String roomNo,
+  String bedNo,
+) {
+  final rKey = roomNo.trim().toUpperCase();
+  final trimmedBed = bedNo.trim();
+  if (rKey.isEmpty || trimmedBed.isEmpty) return null;
+  final canonical = normalizedBedNumber(trimmedBed);
+  if (occupantsByBed.containsKey('${rKey}_$canonical')) {
+    return occupantsByBed['${rKey}_$canonical'];
+  }
+  if (occupantsByBed.containsKey('${rKey}_$trimmedBed')) {
+    return occupantsByBed['${rKey}_$trimmedBed'];
+  }
+  final numVal = int.tryParse(canonical);
+  if (numVal != null && numVal >= 1 && numVal <= 26) {
+    final letter = String.fromCharCode(64 + numVal);
+    if (occupantsByBed.containsKey('${rKey}_$letter')) {
+      return occupantsByBed['${rKey}_$letter'];
+    }
+  }
+  return null;
+}
+
+({int totalRooms, int totalCapacity, int occupiedBeds}) _computeSnapshotCounts(
+  List<FloorDefinition> floors,
+  Map<String, Map<String, dynamic>> occupantsByBed,
+) {
+  var totalRooms = 0;
+  var totalCapacity = 0;
+  var occupiedBeds = 0;
+  for (final floor in floors) {
+    totalRooms += floor.rooms.length;
+    for (final room in floor.rooms) {
+      totalCapacity += room.capacity;
+      for (final bed in room.beds) {
+        if (_lookupOccupant(occupantsByBed, room.roomNumber, bed.bedNumber) !=
+            null) {
+          occupiedBeds++;
+        }
+      }
+    }
+  }
+  return (
+    totalRooms: totalRooms,
+    totalCapacity: totalCapacity,
+    occupiedBeds: occupiedBeds,
   );
 }

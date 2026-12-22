@@ -68,18 +68,21 @@ class _LiquidGlassNavigationBarState extends State<LiquidGlassNavigationBar>
     _selection,
     _dragGlass,
     _edgeRefraction,
+    _dragFraction,
   ]);
   late Animation<double> _position;
   ui.FragmentShader? _shader;
   ui.ImageFilter? _cachedBarBlurFilter;
   double? _cachedBarBlurSigma;
+  ui.ImageFilter? _cachedPillBlurFilter;
+  double? _cachedPillBlurSigma;
   bool _reduceMotion = false;
   final _gestureKey = GlobalKey();
   final Set<int> _downPointers = <int>{};
   int? _activePointer;
   bool _dragAllowed = false;
-  double? _dragFraction;
-  int? _dragIndex;
+  final ValueNotifier<double?> _dragFraction = ValueNotifier<double?>(null);
+  final ValueNotifier<int?> _dragIndex = ValueNotifier<int?>(null);
   TextDirection? _dragDirection;
 
   double get _target => widget.currentIndex / (widget.destinations.length - 1);
@@ -110,10 +113,11 @@ class _LiquidGlassNavigationBarState extends State<LiquidGlassNavigationBar>
     _reduceMotion =
         AppMotion.reducedOf(context) ||
         MediaQuery.accessibleNavigationOf(context);
-    if (_dragFraction != null && _dragDirection != Directionality.of(context)) {
-      final fraction = _dragFraction!;
-      _dragFraction = null;
-      _dragIndex = null;
+    if (_dragFraction.value != null &&
+        _dragDirection != Directionality.of(context)) {
+      final fraction = _dragFraction.value!;
+      _dragFraction.value = null;
+      _dragIndex.value = null;
       _dragAllowed = false;
       _activePointer = null;
       _releaseDragGlass();
@@ -131,10 +135,10 @@ class _LiquidGlassNavigationBarState extends State<LiquidGlassNavigationBar>
   void didUpdateWidget(covariant LiquidGlassNavigationBar oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.destinations.length != widget.destinations.length &&
-        _dragFraction != null) {
-      final fraction = _dragFraction!;
-      _dragFraction = null;
-      _dragIndex = null;
+        _dragFraction.value != null) {
+      final fraction = _dragFraction.value!;
+      _dragFraction.value = null;
+      _dragIndex.value = null;
       _dragAllowed = false;
       _activePointer = null;
       _releaseDragGlass();
@@ -144,7 +148,7 @@ class _LiquidGlassNavigationBarState extends State<LiquidGlassNavigationBar>
     }
     if (oldWidget.currentIndex != widget.currentIndex ||
         oldWidget.destinations.length != widget.destinations.length) {
-      if (_dragFraction == null) _animateTo(_target);
+      if (_dragFraction.value == null) _animateTo(_target);
     }
   }
 
@@ -199,7 +203,7 @@ class _LiquidGlassNavigationBarState extends State<LiquidGlassNavigationBar>
   }
 
   void _prepareDrag(DragDownDetails details) {
-    if (_downPointers.length > 1 || _dragFraction != null) return;
+    if (_downPointers.length > 1 || _dragFraction.value != null) return;
     final box = _gestureKey.currentContext?.findRenderObject();
     if (box is! RenderBox || !box.hasSize) return;
     final position = box.globalToLocal(details.globalPosition);
@@ -222,7 +226,6 @@ class _LiquidGlassNavigationBarState extends State<LiquidGlassNavigationBar>
       _edgeRefraction.forward();
     }
     _dragDirection = Directionality.of(context);
-    _dragIndex = widget.currentIndex;
     final local = _barLocal(details.globalPosition);
     if (local != null) _updateDrag(local);
   }
@@ -232,34 +235,33 @@ class _LiquidGlassNavigationBarState extends State<LiquidGlassNavigationBar>
     final fraction = _fractionAt(position);
     if (fraction == null) return;
     final index = (fraction * (widget.destinations.length - 1)).round();
-    if (index != _dragIndex) HapticFeedback.selectionClick();
-    setState(() {
-      _dragFraction = fraction;
-      _dragIndex = index;
-    });
+    final currentVisualIndex = _dragIndex.value ?? widget.currentIndex;
+    if (index != currentVisualIndex) {
+      HapticFeedback.selectionClick();
+      _dragIndex.value = index;
+    }
+    _dragFraction.value = fraction;
   }
 
   void _finishDrag({bool cancelled = false}) {
     _dragAllowed = false;
     _activePointer = null;
     if (!mounted) return;
-    if (_dragFraction == null) {
+    final fraction = _dragFraction.value;
+    if (fraction == null) {
       _releaseDragGlass();
       _releaseEdgeRefraction();
       return;
     }
-    final fraction = _dragFraction!;
-    final index = _dragIndex!;
-    setState(() {
-      _dragFraction = null;
-      _dragIndex = null;
-      _releaseDragGlass();
-      _releaseEdgeRefraction();
-      _animateTo(
-        cancelled ? _target : index / (widget.destinations.length - 1),
-        from: fraction,
-      );
-    });
+    final index = _dragIndex.value ?? widget.currentIndex;
+    _dragFraction.value = null;
+    _dragIndex.value = null;
+    _releaseDragGlass();
+    _releaseEdgeRefraction();
+    _animateTo(
+      cancelled ? _target : index / (widget.destinations.length - 1),
+      from: fraction,
+    );
     if (!cancelled && index != widget.currentIndex) widget.onTap(index);
   }
 
@@ -281,15 +283,33 @@ class _LiquidGlassNavigationBarState extends State<LiquidGlassNavigationBar>
     }
   }
 
+  ui.ImageFilter _pillBlurFilter(double sigma) {
+    // Quantize to 0.02 sigma steps (1.2 at rest is exact) so steady and slow
+    // frames reuse a cached ImageFilter wrapper instead of allocating per frame.
+    final quantized = math.max(0.01, (sigma * 50).round() / 50.0);
+    if (_cachedPillBlurFilter != null && _cachedPillBlurSigma == quantized) {
+      return _cachedPillBlurFilter!;
+    }
+    _cachedPillBlurSigma = quantized;
+    return _cachedPillBlurFilter = ui.ImageFilter.blur(
+      sigmaX: quantized,
+      sigmaY: quantized,
+    );
+  }
+
   @override
   void dispose() {
     _downPointers.clear();
+    _dragFraction.dispose();
+    _dragIndex.dispose();
     _selection.dispose();
     _dragGlass.dispose();
     _edgeRefraction.dispose();
     _shader?.dispose();
     _cachedBarBlurFilter = null;
     _cachedBarBlurSigma = null;
+    _cachedPillBlurFilter = null;
+    _cachedPillBlurSigma = null;
     super.dispose();
   }
 
@@ -323,7 +343,7 @@ class _LiquidGlassNavigationBarState extends State<LiquidGlassNavigationBar>
                 onHorizontalDragDown: _prepareDrag,
                 onHorizontalDragStart: _startDrag,
                 onHorizontalDragUpdate: (details) {
-                  if (_dragFraction != null) {
+                  if (_dragFraction.value != null) {
                     final local = _barLocal(details.globalPosition);
                     if (local != null) _updateDrag(local);
                   }
@@ -351,31 +371,38 @@ class _LiquidGlassNavigationBarState extends State<LiquidGlassNavigationBar>
                   },
                   child: AnimatedBuilder(
                     animation: _barAnimation,
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        for (
-                          var index = 0;
-                          index < widget.destinations.length;
-                          index++
-                        )
-                          Expanded(
-                            child: _GlassTab(
-                              key: ValueKey('liquid-glass-tab-$index'),
-                              destination: widget.destinations[index],
-                              selected:
-                                  (_dragIndex ?? widget.currentIndex) == index,
-                              isDark: isDark,
-                              accent: accent,
-                              reduceMotion: _reduceMotion,
-                              onTap: () => _activate(index),
+                    child: ValueListenableBuilder<int?>(
+                      valueListenable: _dragIndex,
+                      builder: (context, dragIndex, _) => Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          for (
+                            var index = 0;
+                            index < widget.destinations.length;
+                            index++
+                          )
+                            Expanded(
+                              child: _GlassTab(
+                                key: ValueKey('liquid-glass-tab-$index'),
+                                destination: widget.destinations[index],
+                                selected:
+                                    (dragIndex ?? widget.currentIndex) == index,
+                                isDark: isDark,
+                                accent: accent,
+                                reduceMotion: _reduceMotion,
+                                onTap: () => _activate(index),
+                              ),
                             ),
-                          ),
-                      ],
+                        ],
+                      ),
                     ),
                     builder: (context, tabs) => LayoutBuilder(
                       builder: (context, constraints) {
-                        final fraction = _dragFraction ?? _position.value;
+                        final activeDragFraction = _dragFraction.value;
+                        final fraction = activeDragFraction ?? _position.value;
+                        final pixelRatio = MediaQuery.devicePixelRatioOf(
+                          context,
+                        );
                         final drag = highContrast || _reduceMotion
                             ? 0.0
                             : Curves.easeOutCubic.transform(_dragGlass.value);
@@ -423,9 +450,7 @@ class _LiquidGlassNavigationBarState extends State<LiquidGlassNavigationBar>
                               ui.ImageFilter.isShaderFilterSupported) {
                             bar = LiquidGlassBackdrop(
                               shader: _shader!,
-                              pixelRatio: MediaQuery.devicePixelRatioOf(
-                                context,
-                              ),
+                              pixelRatio: pixelRatio,
                               lensFraction: physicalFraction,
                               destinationCount: widget.destinations.length,
                               selectionLens: false,
@@ -502,9 +527,8 @@ class _LiquidGlassNavigationBarState extends State<LiquidGlassNavigationBar>
                                       ),
                                       child: pillBlurSigma > 0.001
                                           ? BackdropFilter(
-                                              filter: ui.ImageFilter.blur(
-                                                sigmaX: pillBlurSigma,
-                                                sigmaY: pillBlurSigma,
+                                              filter: _pillBlurFilter(
+                                                pillBlurSigma,
                                               ),
                                               child: pillFill,
                                             )
@@ -525,9 +549,7 @@ class _LiquidGlassNavigationBarState extends State<LiquidGlassNavigationBar>
                                 rect: lensBounds,
                                 child: IgnorePointer(
                                   child: LiquidGlassBubbleBackdrop(
-                                    pixelRatio: MediaQuery.devicePixelRatioOf(
-                                      context,
-                                    ),
+                                    pixelRatio: pixelRatio,
                                     lift: drag,
                                     refraction: highContrast || _reduceMotion
                                         ? 0
@@ -535,7 +557,8 @@ class _LiquidGlassNavigationBarState extends State<LiquidGlassNavigationBar>
                                             _edgeRefraction.value,
                                           ),
                                     motion:
-                                        _reduceMotion || _dragFraction != null
+                                        _reduceMotion ||
+                                            activeDragFraction != null
                                         ? 0
                                         : ((rtl ? -1 : 1) *
                                                   _selection.velocity *

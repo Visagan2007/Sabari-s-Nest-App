@@ -77,29 +77,29 @@ class AppPalette extends ThemeExtension<AppPalette> {
 
   static const AppPalette light = AppPalette(
     isDark: false,
-    surface: AppColors.surface,
-    surface0: AppColors.surface0,
-    surfaceContainer: AppColors.surfaceContainer,
-    surface50: AppColors.surface50,
-    surface100: AppColors.surface100,
+    surface: _LightColors.surface,
+    surface0: _LightColors.surface0,
+    surfaceContainer: _LightColors.surfaceContainer,
+    surface50: _LightColors.surface50,
+    surface100: _LightColors.surface100,
     brand700: AppColors.brand700,
     onBrand: Colors.white,
-    brand600: AppColors.brand600,
-    brand100: AppColors.brand100,
-    mint500: AppColors.mint500,
-    mint100: AppColors.mint100,
-    pink100: AppColors.pink100,
-    statusDanger: AppColors.statusDanger,
-    statusWarning: AppColors.statusWarning,
-    warningBg: AppColors.warningBg,
-    accentYellow: AppColors.accentYellow,
-    statusInfo: AppColors.statusInfo,
-    tertiary: AppColors.tertiary,
-    borderCard: AppColors.borderCard,
-    ink900: AppColors.ink900,
-    ink700: AppColors.ink700,
-    ink500: AppColors.ink500,
-    ink300: AppColors.ink300,
+    brand600: _LightColors.brand600,
+    brand100: _LightColors.brand100,
+    mint500: _LightColors.mint500,
+    mint100: _LightColors.mint100,
+    pink100: _LightColors.pink100,
+    statusDanger: _LightColors.statusDanger,
+    statusWarning: _LightColors.statusWarning,
+    warningBg: _LightColors.warningBg,
+    accentYellow: _LightColors.accentYellow,
+    statusInfo: _LightColors.statusInfo,
+    tertiary: _LightColors.tertiary,
+    borderCard: _LightColors.borderCard,
+    ink900: _LightColors.ink900,
+    ink700: _LightColors.ink700,
+    ink500: _LightColors.ink500,
+    ink300: _LightColors.ink300,
     cardColor: Colors.white,
   );
 
@@ -130,9 +130,6 @@ class AppPalette extends ThemeExtension<AppPalette> {
     ink300: Color(0xFF9CA6A1),
     cardColor: Color(0xFF19221E),
   );
-
-  static AppPalette? maybeOf(BuildContext context) =>
-      Theme.of(context).extension<AppPalette>();
 
   /// Resolves the scoped palette from [Theme.of], falling back cleanly when a
   /// test or host widget omits [buildAppTheme].
@@ -245,7 +242,7 @@ ThemeData buildAppTheme(Brightness brightness) {
         brightness: brightness,
         primary: palette.brand700,
         onPrimary: palette.onBrand,
-        surface: dark ? palette.surface : AppColors.surface0,
+        surface: dark ? palette.surface : _LightColors.surface0,
         onSurface: palette.ink900,
       ).copyWith(
         surfaceContainerLowest: palette.cardColor,
@@ -285,15 +282,18 @@ ThemeData buildAppTheme(Brightness brightness) {
   );
 }
 
-/// The default light palette. Use [AppPalette.of] or [ThemeColors] for adaptive colors.
+/// Shared brand colors. Use [AppPalette.of] for adaptive colors.
 class AppColors {
+  static const Color brand700 = Color(0xFF3A655B);
+}
+
+class _LightColors {
   static const Color surface = Color(0xFFFCF9F8);
   static const Color surface0 = Color(0xFFFFFFFF);
   static const Color surfaceContainer = Color(0xFFF0EDED);
   static const Color surface50 = Color(0xFFF8FAF9);
   static const Color surface100 = Color(0xFFF1F5F3);
 
-  static const Color brand700 = Color(0xFF3A655B);
   static const Color brand600 = Color(0xFF4C786D);
   static const Color brand100 = Color(0xFFDDEBE7);
 
@@ -341,41 +341,3 @@ final ValueNotifier<bool> isBlackAndWhiteTheme = ValueNotifier<bool>(
 final ValueNotifier<ThemeMode> appThemeMode = ValueNotifier<ThemeMode>(
   ThemeMode.system,
 );
-
-class ThemeColors {
-  static bool get isDark => isBlackAndWhiteTheme.value;
-  static AppPalette get _current => isDark ? AppPalette.dark : AppPalette.light;
-
-  static Color get surface => _current.surface;
-  static Color get surface0 => _current.surface0;
-  static Color get surfaceContainer => _current.surfaceContainer;
-  static Color get surface50 => _current.surface50;
-  static Color get surface100 => _current.surface100;
-
-  static Color get brand700 => _current.brand700;
-  static Color get onBrand => _current.onBrand;
-  static Color get brand600 => _current.brand600;
-  static Color get brand100 => _current.brand100;
-
-  static Color get mint500 => _current.mint500;
-  static Color get mint100 => _current.mint100;
-
-  static Color get pink100 => _current.pink100;
-
-  static Color get statusDanger => _current.statusDanger;
-  static Color get statusWarning => _current.statusWarning;
-  static Color get warningBg => _current.warningBg;
-
-  static Color get accentYellow => _current.accentYellow;
-  static Color get statusInfo => _current.statusInfo;
-
-  static Color get tertiary => _current.tertiary;
-  static Color get borderCard => _current.borderCard;
-
-  static Color get ink900 => _current.ink900;
-  static Color get ink700 => _current.ink700;
-  static Color get ink500 => _current.ink500;
-  static Color get ink300 => _current.ink300;
-
-  static Color get cardColor => _current.cardColor;
-}

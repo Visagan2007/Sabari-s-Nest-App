@@ -99,6 +99,7 @@ class OutpassVerifierService {
           .select('kid, public_key_b64')
           .eq('algorithm', 'ed25519')
           .eq('is_active', true)
+          .limit(100)
           .timeout(requestTimeout);
       if (StudentReadCache.scopeFor(client.auth.currentSession) != scope) {
         return trustedKeys;

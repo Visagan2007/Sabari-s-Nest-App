@@ -22,18 +22,6 @@ Future<void> initStore({
   accountScope: accountScope,
 );
 
-/// Atomically upserts cached records and updates their FTS5 index entries
-/// strictly partitioned by `scope` and `collection`.
-Future<int> upsertRecords({
-  required String scope,
-  required String collection,
-  required String rowsJson,
-}) => HostelRustCore.instance.api.crateApiOfflineStoreUpsertRecords(
-  scope: scope,
-  collection: collection,
-  rowsJson: rowsJson,
-);
-
 /// Atomically upserts typed cached records and updates their FTS5 index entries
 /// strictly partitioned by `scope` and `collection`.
 Future<int> upsertRecordsTyped({
@@ -81,20 +69,6 @@ Future<void> deleteRecord({
   scope: scope,
   collection: collection,
   recordId: recordId,
-);
-
-/// Runs a sanitized FTS5 prefix search scoped strictly to `scope` and `collection`.
-/// Empty or punctuation-only queries return `"[]"` safely without invoking `MATCH`.
-Future<String> searchRecords({
-  required String scope,
-  required String collection,
-  required String query,
-  required int limit,
-}) => HostelRustCore.instance.api.crateApiOfflineStoreSearchRecords(
-  scope: scope,
-  collection: collection,
-  query: query,
-  limit: limit,
 );
 
 /// Idempotently queues a pending offline mutation keyed by `(scope, op_id)`.

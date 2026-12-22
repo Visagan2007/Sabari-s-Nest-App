@@ -18,12 +18,18 @@ class AnimatedStartupSplash extends StatefulWidget {
 }
 
 class _AnimatedStartupSplashState extends State<AnimatedStartupSplash>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   late final AnimationController _animation = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 2400),
   );
   bool _animate = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
 
   @override
   void didChangeDependencies() {
@@ -32,7 +38,17 @@ class _AnimatedStartupSplashState extends State<AnimatedStartupSplash>
         !AppMotion.reducedOf(context) &&
         !MediaQuery.accessibleNavigationOf(context) &&
         TickerMode.valuesOf(context).enabled;
-    if (!_animate) {
+    _updateAnimation();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _updateAnimation(state);
+  }
+
+  void _updateAnimation([AppLifecycleState? lifecycle]) {
+    final state = lifecycle ?? WidgetsBinding.instance.lifecycleState;
+    if (!_animate || (state != null && state != AppLifecycleState.resumed)) {
       _animation.stop();
     } else if (!_animation.isAnimating) {
       _animation.repeat();
@@ -41,6 +57,7 @@ class _AnimatedStartupSplashState extends State<AnimatedStartupSplash>
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _animation.dispose();
     super.dispose();
   }

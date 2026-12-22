@@ -19,6 +19,8 @@ class ProfileDigitalIdCard extends StatelessWidget {
     this.signedToken,
   });
 
+  static final Barcode _qrBarcode = Barcode.qrCode();
+
   final String name;
   final String userId;
   final String? roomNo;
@@ -43,6 +45,7 @@ class ProfileDigitalIdCard extends StatelessWidget {
     };
 
     return FrostedGlassCard(
+      useBlur: false,
       padding: const EdgeInsets.all(16),
       borderRadius: 16,
       gradient: LinearGradient(
@@ -198,7 +201,7 @@ class ProfileDigitalIdCard extends StatelessWidget {
                                   key: const ValueKey('digital-id-qr-code'),
                                   painter: EncodedBarcodePainter(
                                     data: qrPayload,
-                                    barcode: Barcode.qrCode(),
+                                    barcode: _qrBarcode,
                                     color: isSignedQr
                                         ? Colors.black
                                         : Colors.black87,

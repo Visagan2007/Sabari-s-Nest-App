@@ -822,6 +822,128 @@ void main() {
       }
     },
   );
+
+  testWidgets(
+    'wide SliverGrid resolves O(1) findChildIndexCallback indices across reorders',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      await tester.binding.setSurfaceSize(const Size(1200, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      var tickets = [
+        sampleTicket(id: 't-1', displayId: 'TKT-101'),
+        sampleTicket(id: 't-2', displayId: 'TKT-102'),
+        sampleTicket(id: 't-3', displayId: 'TKT-103'),
+      ];
+
+      final transport = MockClient((request) async {
+        final table = request.url.pathSegments.last;
+        if (request.method == 'HEAD') {
+          return http.Response(
+            '',
+            200,
+            headers: {
+              'content-type': 'application/json',
+              'content-range': '0-0/3',
+            },
+            request: request,
+          );
+        }
+        if (table == 'categories') {
+          return http.Response(
+            jsonEncode([
+              {'name': 'Electrical'},
+            ]),
+            200,
+            headers: {'content-type': 'application/json'},
+            request: request,
+          );
+        }
+        return http.Response(
+          jsonEncode(tickets),
+          200,
+          headers: {'content-type': 'application/json'},
+          request: request,
+        );
+      });
+
+      await tester.runAsync(() async {
+        await Supabase.initialize(
+          url: 'https://example.supabase.co',
+          publishableKey: 'sb_publishable_test',
+          httpClient: transport,
+          postgrestOptions: const PostgrestClientOptions(retryEnabled: false),
+          authOptions: const FlutterAuthClientOptions(
+            autoRefreshToken: false,
+            persistSession: false,
+            detectSessionInUri: false,
+          ),
+          realtimeClientOptions: RealtimeClientOptions(
+            transport: (_, _) => throw StateError('Realtime disabled in test'),
+            disconnectOnEmptyChannelsAfter: Duration.zero,
+          ),
+        );
+      });
+
+      try {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(Brightness.light),
+            home: const AdminTicketsScreen(),
+          ),
+        );
+        await waitFor(tester, () => find.text('TKT-101').evaluate().isNotEmpty);
+        await tester.pumpAndSettle();
+
+        final grid = tester.widget<SliverGrid>(find.byType(SliverGrid));
+        final delegate = grid.delegate as SliverChildBuilderDelegate;
+        expect(delegate.findChildIndexCallback!(const ValueKey('t-1')), 0);
+        expect(delegate.findChildIndexCallback!(const ValueKey('t-2')), 1);
+        expect(delegate.findChildIndexCallback!(const ValueKey('t-3')), 2);
+        expect(
+          delegate.findChildIndexCallback!(const ValueKey('missing')),
+          isNull,
+        );
+        expect(
+          delegate.findChildIndexCallback!(const Key('non-value')),
+          isNull,
+        );
+
+        tickets = [
+          sampleTicket(id: 't-3', displayId: 'TKT-103'),
+          sampleTicket(id: 't-1', displayId: 'TKT-101'),
+        ];
+        await tester.tap(find.byTooltip('Refresh tickets'));
+        await waitFor(tester, () => find.text('TKT-102').evaluate().isEmpty);
+        await tester.pumpAndSettle();
+
+        final reorderedGrid = tester.widget<SliverGrid>(
+          find.byType(SliverGrid),
+        );
+        final reorderedDelegate =
+            reorderedGrid.delegate as SliverChildBuilderDelegate;
+        expect(
+          reorderedDelegate.findChildIndexCallback!(const ValueKey('t-3')),
+          0,
+        );
+        expect(
+          reorderedDelegate.findChildIndexCallback!(const ValueKey('t-1')),
+          1,
+        );
+        expect(
+          reorderedDelegate.findChildIndexCallback!(const ValueKey('t-2')),
+          isNull,
+        );
+        expect(tester.takeException(), isNull);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(() async {
+          await Supabase.instance.dispose();
+          transport.close();
+        });
+      }
+    },
+  );
 }
 
 class _TicketsMemoryStorage extends FlutterSecureStorage {
@@ -861,25 +983,10 @@ class _TicketsOfflineRustApi implements HostelRustApi {
   final Map<String, Map<String, List<OfflineRecordInput>>> records = {};
 
   @override
-  bool get isNativeAvailable => true;
-
-  @override
-  bool get isComputeAvailable => true;
-
-  @override
   bool get isOfflineStoreAvailable => true;
 
   @override
   Future<bool> ensureComputeAvailable() async => true;
-
-  @override
-  Future<String> ping() async => 'hostel_core:fake:0.1.0';
-
-  @override
-  Future<Uint8List> optimizeAvatarPng(
-    Uint8List bytes, {
-    int maxDimension = 512,
-  }) async => bytes;
 
   @override
   Future<AvatarAssetPair> optimizeAvatarRgba({
@@ -933,21 +1040,6 @@ class _TicketsOfflineRustApi implements HostelRustApi {
     required String hexKey,
     required String accountScope,
   }) async {}
-
-  @override
-  Future<int> upsertOfflineRecords({
-    required String scope,
-    required String collection,
-    required String rowsJson,
-  }) async => 0;
-
-  @override
-  Future<String> searchOfflineRecords({
-    required String scope,
-    required String collection,
-    required String query,
-    int limit = 20,
-  }) async => '[]';
 
   @override
   Future<int> upsertOfflineRecordsTyped({
