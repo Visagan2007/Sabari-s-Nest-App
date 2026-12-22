@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1120" height="56" viewBox="0 0 1120 56" role="img" aria-labelledby="stack-dark-title stack-dark-desc">
   <title id="stack-dark-title">Sabari's Nest technology stack</title>
-  <desc id="stack-dark-desc">Six brand-styled pills showing Flutter 3.50.3, Dart 3.14.3, Supabase, OneSignal, 6 Platforms, and Release v0.1.0+1.</desc>
+  <desc id="stack-dark-desc">Six brand-styled pills showing Flutter 3.50.3, Dart 3.14.3, Supabase, OneSignal, 6 Platforms, and Release v1.0.0+1.</desc>
   <g font-family="'Segoe UI', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif" font-size="14" font-weight="600">
     <!-- Pill 1: Flutter 3.50.3 (54..216) -->
     <rect x="54" y="8" width="162" height="40" rx="20" fill="#19221E" stroke="#83BBAE" stroke-opacity="0.32"/>
@@ -27,9 +27,9 @@
     <circle cx="735" cy="28" r="5" fill="#FFD54F"/>
     <text x="750" y="33" fill="#FFD54F">6 Platforms</text>
 
-    <!-- Pill 6: Release v0.1.0+1 (882..1066) -->
+    <!-- Pill 6: Release v1.0.0+1 (882..1066) -->
     <rect x="882" y="8" width="184" height="40" rx="20" fill="#19221E" stroke="#FFFFFF" stroke-opacity="0.16"/>
     <circle cx="903" cy="28" r="5" fill="#F5B3B5"/>
-    <text x="918" y="33" fill="#E0E0E0">Release v0.1.0+1</text>
+    <text x="918" y="33" fill="#E0E0E0">Release v1.0.0+1</text>
   </g>
 </svg>
